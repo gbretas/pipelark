@@ -14,6 +14,7 @@ Projects
 
 Pipelines and runs
   pipelines list         Inspect pipeline IDs and planning support
+  pipelines check        Check native plans and block sources offline
   pipelines plan <id>    Show block order and dependencies
   pipelines run <id>     Run a trusted pipeline
   runs list              Show the last 50 run events
@@ -37,6 +38,7 @@ Use --help with inspect, plan, run, history or serve for the original syntax.";
 
 const PIPELINES: &str = "Usage: pipelark pipelines <command> [--cwd <directory>]
 
+  check [--json]   Check native plans and sources without running blocks
   list [--json]    Inspect pipeline IDs and planning support
   plan <id> [--json] Show dependencies without running blocks
   run <id>         Execute a trusted pipeline
@@ -101,6 +103,7 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
             println!("{page}");
             return Ok(None);
         }
+        ["pipelines", "check", rest @ ..] => ("check", rest),
         ["pipelines", "list", rest @ ..] => ("inspect", rest),
         ["pipelines", "plan", rest @ ..] => ("plan", rest),
         ["pipelines", "run", rest @ ..] => ("run", rest),
@@ -117,7 +120,7 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
     let project = !matches!(command, "local" | "init");
     let supports_json = matches!(
         command,
-        "inspect" | "plan" | "history" | "status" | "agent-config"
+        "inspect" | "check" | "plan" | "history" | "status" | "agent-config"
     );
     let positional = if project && !grouped {
         " [project]"
@@ -164,6 +167,11 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
 
 fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> {
     Ok(match command {
+        "check" => (
+            "",
+            "Read local project metadata and compile native Python sources without executing them.",
+            " --cwd ./sales-demo --json",
+        ),
         "init" => (
             " <directory>",
             "Create a new directory with the daily_sales demo.",

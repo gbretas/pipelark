@@ -6,6 +6,7 @@ from collections import Counter
 from functools import cache, partial
 import inspect
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -27,7 +28,9 @@ LANGUAGES = {
 def invoke(fn, args, variables):
     parameters = inspect.signature(fn).parameters.values()
     if not any(p.kind == p.VAR_KEYWORD for p in parameters):
-        return fn(*args)
+        kwargs = {p.name: variables[p.name] for p in parameters
+                  if p.kind == p.KEYWORD_ONLY and p.name in variables}
+        return fn(*args, **kwargs)
     # Upstream arguments and test outputs take precedence over same-named variables.
     bound = {p.name for p, _ in zip(parameters, args) if p.kind == p.POSITIONAL_OR_KEYWORD}
     if not bound.isdisjoint(variables):
@@ -42,7 +45,7 @@ def register(collection):
     return decorator
 
 
-def prepare_python(path, block, parents):
+def prepare_python(path, block, parents, root):
     kind, uuid = block['type'], block['uuid']
     tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 
@@ -53,6 +56,13 @@ def prepare_python(path, block, parents):
             return node
 
         def visit_ImportFrom(self, node):
+            if node.module == 'mage_ai.settings.repo' and not node.level:
+                if any(a.name != 'get_repo_path' for a in node.names):
+                    raise ValueError(f'{uuid} requires the Mage runtime')
+                return [ast.copy_location(ast.Assign(
+                    targets=[ast.Name(id=a.asname or a.name, ctx=ast.Store())],
+                    value=ast.Name(id='__pipelark_repo_path', ctx=ast.Load())), node)
+                    for a in node.names]
             if node.module != 'mage_ai.data_preparation.decorators':
                 if (node.module or '').split('.')[0] == 'mage_ai':
                     raise ValueError(f'{uuid} requires the Mage runtime')
@@ -69,13 +79,13 @@ def prepare_python(path, block, parents):
                     aliases.append(ast.fix_missing_locations(ast.copy_location(binding, node)))
             return aliases or ast.copy_location(ast.Pass(), node)
 
-    code = compile(BindDecorators().visit(tree), str(path), 'exec')
-    return partial(execute_python, block, path, code, parents)
+    code = compile(ast.fix_missing_locations(BindDecorators().visit(tree)), str(path), 'exec')
+    return partial(execute_python, block, path, code, parents, root)
 
 
-def execute_python(block, path, code, parents, args, variables):
+def execute_python(block, path, code, parents, root, args, variables):
     functions, checks = [], []
-    scope = {'__file__': str(path), '__name__': block['uuid'],
+    scope = {'__pipelark_repo_path': lambda: str(root), '__file__': str(path), '__name__': block['uuid'],
              block['type']: register(functions), 'test': register(checks)}
     inputs = {f'df_{i}': value for i, value in enumerate(args, 1)}
     for key, value in zip(parents, args):
@@ -96,8 +106,11 @@ def execute_python(block, path, code, parents, args, variables):
     return outputs[0] if len(outputs) == 1 else outputs
 
 
-def reject_constant(value):
-    raise ValueError(f'Invalid JSON constant {value}')
+def finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError('Expected a finite JSON number')
+    return number
 
 
 def compiler_env(language):
@@ -154,7 +167,7 @@ def execute_external(root, path, language, tool, inputs, variables):
     else:
         output = run([tool, path])
     try:
-        return json.loads(output.decode('utf-8'), parse_constant=reject_constant)
+        return json.loads(output.decode('utf-8'), parse_float=finite_float, parse_constant=finite_float)
     except ValueError:
         raise ValueError(f'{path.name} must write one JSON value to stdout. Log to stderr.') from None
 
@@ -167,11 +180,13 @@ def prepare_block(root, block, toolchains, parents):
     extension, command = LANGUAGES[language]
     folder = 'custom' if kind == 'custom' else kind + 's'
     path = (root / folder / f'{uuid}.{extension}').resolve()
+    source = (block.get('configuration') or {}).get('file_source')
     if (not path.is_relative_to(root) or not path.is_file() or not os.access(path, os.R_OK)
-            or (block.get('configuration') or {}).get('file_source')):
+            or (source and (source != {'path': f'{folder}/{uuid}.{extension}'}
+                            or '/' in uuid or '\\' in uuid))):
         raise ValueError(f'Expected a readable local block file at {folder}/{uuid}.{extension}')
     if language == 'python':
-        return prepare_python(path, block, parents)
+        return prepare_python(path, block, parents, root)
     if language == 'sql':
         return prepare_sql(path, block)
     if language in ('go', 'rust') and language in toolchains:
@@ -181,6 +196,38 @@ def prepare_block(root, block, toolchains, parents):
         if not tool:
             raise ValueError(f'{uuid} requires {command} on PATH for {language}')
     return partial(execute_external, root, path, language, tool)
+
+
+def check_sources(project):
+    """Inspect local files only. Neither imports nor decorators in blocks are evaluated."""
+    root = Path(project)
+    findings = {}
+    for pipeline, blocks in json.load(sys.stdin).items():
+        issues = []
+        for block in blocks:
+            kind, key, language = block['type'], block['uuid'], block['language']
+            folder = kind if kind == 'custom' else kind + 's'
+            path = root / folder / f'{key}.{LANGUAGES[language][0]}'
+            try:
+                if '/' in key or '\\' in key or path.resolve() != path or not path.is_file():
+                    reason = 'Expected a regular local source file'
+                elif language == 'python':
+                    prepare_python(path, block, [], root)
+                    continue
+                elif language == 'sql' and not block['connection']:
+                    reason = 'Map the SQL connection to a Pipelark alias'
+                else:
+                    continue
+            except (OSError, RuntimeError, UnicodeError):
+                reason = 'Source is unreadable or not UTF-8'
+            except SyntaxError:
+                reason = 'Python syntax error'
+            except ValueError:
+                reason = 'Review unsupported Mage imports or decorators'
+            issues.append({'block': key, 'reason': reason})
+        if issues:
+            findings[pipeline] = issues
+    json.dump(findings, sys.stdout)
 
 
 def main(project, pipeline, partition):

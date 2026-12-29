@@ -32,3 +32,52 @@ capacity. Timings are diagnostic, not performance guarantees.
 The scripts exercise supported Mage conventions on synthetic blocks. They
 do not compare output with a running Mage server. The SQL suite uses
 SQLite and driver doubles. Live database integration is separate.
+
+## Extended rounds
+
+| Rounds | Scope |
+| --- | --- |
+| 26–33 | Local snapshot integrity, concurrent publication and simulated S3/R2 |
+| 34–41 | Mixed Python, SQLite and shell data, module reuse and serialization |
+| 42–49 | Vault rotation, mounted files and simulated providers |
+| 50–57 | Local Git sync, revision isolation, bad updates and recovery |
+| 58–69 | HTTP MCP protocol, authorization, queue pressure and history outages |
+| 70–75 | Editor writes, six source formats and concurrent SQLite runs |
+| 76–95 | Chromium, 203 pipelines, source review, graph, edits, runs and tabs |
+| 96–115 | Synthetic Mage migration, Python ports and rejected execution policies |
+| 116–135 | Official MCP client over both stdio and HTTP |
+| 136–155 | Disposable PostgreSQL 16, MySQL 8 and PostgreSQL run history |
+| 156–175 | Real SSH on container loopback, mismatch rejection and recovery |
+
+Use a Python 3.11 environment with cryptography, Git, Docker, Node and
+Playwright with Chromium. Run from the repository root. Reserve loopback
+port 7793 for the browser scenarios. See [SDK instructions](../docs/agents.md#query-with-the-python-mcp-sdk)
+for both transports. Each numbered case counts once across transports.
+
+```sh
+cargo build --release --locked
+python3 -B -S tests/stress_workspaces.py
+python3 -B -S tests/stress_data.py
+python3 -B tests/stress_rotation.py
+python3 -B -S tests/stress_git.py
+docker build -t pipelark:stress75 .
+docker run --rm --network none -i --entrypoint python pipelark:stress75 - < tests/stress_mcp.py
+docker run --rm --network none -i --entrypoint python pipelark:stress75 - < tests/stress_editor.py
+node tests/stress_ui.mjs target/release/pipelark
+python3 -B -S tests/stress_migration.py
+docker build --target executor -t pipelark:worker175 .
+docker run --rm --network none -i --entrypoint python pipelark:worker175 - < tests/stress_workers.py
+```
+
+For 136–155, stage the images and drivers before starting the isolated runs.
+The containers share only the disposable database's network namespace.
+The executor scenarios create short-lived SSH keys inside the container.
+Never mount a host SSH directory or a real project into these tests.
+
+```sh
+docker pull postgres:16-alpine
+docker pull mysql:8.0
+drivers=$(mktemp -d)
+uv pip install --target "$drivers" --python-version 3.11 'psycopg>=3,<4' PyMySQL typing_extensions
+python3 -B tests/stress_databases.py "$drivers"
+```

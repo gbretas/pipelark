@@ -76,6 +76,7 @@ export PATH="$PWD/target/release:$PATH"
 export PROJECT="$PWD/../sales-demo"
 pipelark init "$PROJECT"
 pipelark inspect "$PROJECT"
+pipelark pipelines check --cwd "$PROJECT" --json
 pipelark plan "$PROJECT" daily_sales
 pipelark run "$PROJECT" daily_sales
 pipelark history "$PROJECT"
@@ -140,8 +141,15 @@ Pipelark reads saved files directly.
 
 ## Coming from Mage
 
-Use the [migration skill](.agents/skills/migrate-mage/SKILL.md) or start with `inspect` and `plan` on a copy. Review imports separately. Standard
-block decorators work natively. Mage SDK helpers, stored variables, saved
+Use the [migration skill](.agents/skills/migrate-mage/SKILL.md) or start with `inspect` and `plan` on a copy. Run `pipelark pipelines check --cwd ./project --json` to find unsupported
+native settings, missing files, incompatible Mage imports and SQL blocks
+that need connection aliases. In a local native Pipe Studio workspace,
+choose **Check sources** next to the refresh button, then **Review**.
+The check uses an isolated Python interpreter to compile saved blocks without
+running them. It checks local files, including unsynchronized Git edits.
+It does not install packages, verify credentials or test business results.
+
+Standard block decorators work natively. Mage SDK helpers, stored variables, saved
 triggers, persisted outputs and project or block retries require compatibility mode.
 
 Keep streaming, dynamic fan-out, sensors, callbacks, legacy Mage SQL templates, R, remote executors

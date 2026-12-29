@@ -48,13 +48,22 @@ async fn output(cmd: &mut Command, operation: &str) -> Result<String> {
 
 async fn check_tree(root: &Path, sha: &str) -> Result<()> {
     let tracked = output(
-        git(root).args(["ls-tree", "-r", "-z", "--name-only", sha]),
+        git(root).args(["ls-tree", "-r", "-z", sha]),
         "tracked path inventory",
     )
     .await?;
     let mut metadata = false;
     let mut pipelines = false;
-    for path in tracked.split_terminator('\0') {
+    for entry in tracked.split_terminator('\0') {
+        let (info, path) = entry.split_once('\t').context("Invalid Git tree entry")?;
+        if path == "metadata.yaml"
+            || (path.starts_with("pipelines/") && path.ends_with("/metadata.yaml"))
+        {
+            ensure!(
+                info.starts_with("100644 ") || info.starts_with("100755 "),
+                "Project and pipeline metadata must be a regular file in Git"
+            );
+        }
         metadata |= path == "metadata.yaml";
         pipelines |= path.starts_with("pipelines/");
         ensure!(
@@ -103,21 +112,41 @@ async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf)> {
 }
 
 async fn branch_head(root: &Path, branch: &str) -> Result<String> {
+    // Read the repository prefix, commit and full branch name in one Git process.
+    let head = output(
+        git(root).args([
+            "rev-parse",
+            "--show-prefix",
+            "HEAD",
+            "--symbolic-full-name",
+            "HEAD",
+        ]),
+        "current branch",
+    )
+    .await?;
+    let (sha, name) = head
+        .strip_prefix('\n')
+        .context("Git sync requires the repository root")?
+        .split_once('\n')
+        .context("Cannot resolve the current branch")?;
+    ensure!(
+        name == format!("refs/heads/{branch}"),
+        "Check out the configured branch first"
+    );
+    Ok(sha.to_owned())
+}
+
+async fn ensure_clean(root: &Path) -> Result<()> {
     ensure!(
         output(
-            git(root).args(["rev-parse", "--show-prefix"]),
-            "project root"
+            git(root).args(["status", "--porcelain", "--untracked-files=normal"]),
+            "status"
         )
         .await?
         .is_empty(),
-        "Git sync requires the repository root"
+        "Local edits present. Git sync paused."
     );
-    ensure!(
-        output(git(root).args(["symbolic-ref", "HEAD"]), "current branch").await?
-            == format!("refs/heads/{branch}"),
-        "Check out the configured branch first"
-    );
-    output(git(root).args(["rev-parse", "HEAD"]), "revision").await
+    Ok(())
 }
 
 pub async fn sync(root: &Path, branch: &str) -> Result<String> {
@@ -140,6 +169,7 @@ pub async fn sync(root: &Path, branch: &str) -> Result<String> {
     )
     .await?;
     if before != sha {
+        ensure_clean(root).await?;
         output(
             git(root).args(["merge-base", "--is-ancestor", &before, &sha]),
             "fast-forward check",
@@ -150,15 +180,7 @@ pub async fn sync(root: &Path, branch: &str) -> Result<String> {
             branch_head(root, branch).await? == before,
             "Local revision changed during fetch"
         );
-        ensure!(
-            output(
-                git(root).args(["status", "--porcelain", "--untracked-files=normal"]),
-                "status"
-            )
-            .await?
-            .is_empty(),
-            "Local edits present. Git sync paused."
-        );
+        ensure_clean(root).await?;
         output(
             git(root).args(["merge", "--ff-only", "--no-overwrite-ignore", &sha]),
             "fast-forward",

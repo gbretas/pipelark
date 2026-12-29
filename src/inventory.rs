@@ -12,7 +12,33 @@ fn regular_file(path: &Path) -> bool {
 // Inventory is also exposed to agents. Avoid echoing raw metadata or parser context.
 fn reason(error: &anyhow::Error) -> &'static str {
     let message = error.to_string();
+    if message.contains("uses file_source") {
+        return "File source differs from the standard block path. Review the project files.";
+    }
+    if message.contains("retries require the Mage runtime") {
+        return "Review the retry policy on the project or block before switching runtimes.";
+    }
     for (prefix, hint) in [
+        (
+            "Unresolved merge conflict",
+            "Resolve Git conflict markers in the pipeline metadata.yaml.",
+        ),
+        (
+            "Use Mage for pipeline-level retries",
+            "Pipeline retries require review. Keep the retry policy until recovery is configured.",
+        ),
+        (
+            "Use Mage for pipelines with callbacks",
+            "Callbacks require review. Check success and failure handlers.",
+        ),
+        (
+            "Use Mage for pipelines with conditionals",
+            "Conditionals require review. Check when each block should run.",
+        ),
+        (
+            "Use Mage for the executor",
+            "Review the executor. Map the target to an available worker pool.",
+        ),
         (
             "Dependency cycle",
             "Dependency cycle. Check upstream_blocks for a loop.",
@@ -24,6 +50,14 @@ fn reason(error: &anyhow::Error) -> &'static str {
         (
             "Duplicate input",
             "Duplicate input. List each upstream block only once.",
+        ),
+        (
+            "In-memory outputs require",
+            "In-memory outputs require run_pipeline_in_one_process.",
+        ),
+        (
+            "Unknown downstream block",
+            "Unknown downstream block. Check downstream_blocks for stale IDs.",
         ),
         (
             "Block ",
@@ -50,6 +84,18 @@ fn reason(error: &anyhow::Error) -> &'static str {
 }
 
 pub fn report(root: &Path) -> Result<serde_json::Value> {
+    inventory(root, false)
+}
+
+pub fn inventory(root: &Path, native: bool) -> Result<serde_json::Value> {
+    scan(root, native, None)
+}
+
+fn scan(
+    root: &Path,
+    native: bool,
+    mut inputs: Option<&mut serde_json::Map<String, serde_json::Value>>,
+) -> Result<serde_json::Value> {
     // Check each component before looking below it, including in the supplied path.
     let mut prefix = PathBuf::new();
     for component in root.components() {
@@ -81,8 +127,25 @@ pub fn report(root: &Path) -> Result<serde_json::Value> {
             continue;
         }
         let (blocks, reason) = if regular_file(&dir.join("metadata.yaml")) {
-            match crate::plan::load(root, &id) {
+            match crate::plan::load(root, &id).and_then(|blocks| {
+                if native {
+                    crate::plan::native_parameters(root, &id, &blocks)?;
+                }
+                Ok(blocks)
+            }) {
                 Ok(plan) => {
+                    if let Some(map) = inputs.as_deref_mut() {
+                        let sources: Vec<_> = plan
+                            .iter()
+                            .map(|b| {
+                                json!({
+                                    "uuid": b.uuid, "type": b.kind(), "language": b.language(),
+                                    "connection": b.has_connection()
+                                })
+                            })
+                            .collect();
+                        map.insert(id.clone(), json!(sources));
+                    }
                     plannable += 1;
                     (Some(plan.len()), None)
                 }
@@ -134,5 +197,45 @@ pub fn report(root: &Path) -> Result<serde_json::Value> {
             "Symbolic links, hidden directories, __pycache__ and non-UTF-8 directory names are skipped.",
         ],
     });
+    Ok(report)
+}
+
+pub async fn check(project: &crate::Project) -> Result<serde_json::Value> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let mut inputs = serde_json::Map::new();
+    let mut report = scan(&project.root, true, Some(&mut inputs))?;
+    // Exclude the secret loader, project imports and interpreter startup hooks.
+    let script = concat!(
+        "__name__ = 'preflight'\n",
+        include_str!("../native.py"),
+        "\ncheck_sources(sys.argv[1])"
+    );
+    let mut child = tokio::process::Command::new(&project.python)
+        .args(["-I", "-S", "-B", "-W", "ignore", "-c", script])
+        .arg(&project.root)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&inputs)?)
+        .await?;
+    let output = child.wait_with_output().await?;
+    ensure!(
+        output.status.success(),
+        "Source check failed. Verify PIPELARK_PYTHON."
+    );
+    let findings: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&output.stdout)?;
+    report["summary"]["source_issues"] = json!(findings.len());
+    report["source_issues"] = json!(findings);
+    report["limitations"] = json!([
+        "Checks local native plans, block files, Python compilation and SQL alias presence only. Dependencies, data, credentials and external systems are not tested."
+    ]);
     Ok(report)
 }

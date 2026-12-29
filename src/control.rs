@@ -4,32 +4,10 @@ use serde_json::{Value, json};
 use std::env;
 
 pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
-    let branch = env::var("PIPELARK_GIT_BRANCH").ok();
     match name {
         "inspect" => return inventory::report(&project.root),
         "history" => return storage::recent(&project.root),
-        "status" => {
-            let revision = match &branch {
-                Some(b) => source::accepted(&project.root, b).await.ok(),
-                None => None,
-            };
-            let events = storage::recent(&project.root);
-            let latest = events
-                .as_ref()
-                .ok()
-                .and_then(|v| v["events"].as_array())
-                .and_then(|rows| rows.iter().max_by_key(|row| row["timestamp_ms"].as_u64()));
-            return Ok(json!({
-                "history_available":events.is_ok(),
-                "history_backend":if env::var_os("PIPELARK_PG_SERVICE").is_some() {"postgresql"}else{"local"},
-                "last_event":latest,
-                "version": env!("CARGO_PKG_VERSION"),
-                "runtime": project.runtime, "block_limit_seconds":project.block_limit,
-                "branch": branch, "revision": revision,
-                "mcp_write":false,
-                "sync_required": branch.is_some() && revision.is_none()
-            }));
-        }
+        "status" => return Ok(status(project, storage::recent(&project.root).ok().as_ref()).await),
         "plan" => (),
         _ => bail!("Unknown operation"),
     }
@@ -47,9 +25,31 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
             .collect();
     let mut result = json!({"pipeline":id,"revision":revision.sha,"blocks":graph});
     if project.runtime == "native" {
-        let config = plan::native_parameters(&project.root, id, &blocks)?;
+        let config = plan::native_parameters(&revision.project.root, id, &blocks)?;
         result["toolchains"] = json!(config.toolchains);
         result["executor"] = json!(config.executor.as_deref().unwrap_or("local"));
     }
     Ok(result)
+}
+
+pub async fn status(project: &Project, events: Option<&Value>) -> Value {
+    let branch = env::var("PIPELARK_GIT_BRANCH").ok();
+    let revision = match &branch {
+        Some(b) => source::accepted(&project.root, b).await.ok(),
+        None => None,
+    };
+
+    let latest = events
+        .and_then(|v| v["events"].as_array())
+        .and_then(|rows| rows.iter().max_by_key(|row| row["timestamp_ms"].as_u64()));
+    json!({
+        "history_available":events.is_some(),
+        "history_backend":if env::var_os("PIPELARK_PG_SERVICE").is_some() {"postgresql"}else{"local"},
+        "last_event":latest,
+        "version": env!("CARGO_PKG_VERSION"),
+        "runtime": project.runtime, "block_limit_seconds":project.block_limit,
+        "branch": branch, "revision": revision,
+        "mcp_write":false,
+        "sync_required": branch.is_some() && revision.is_none()
+    })
 }

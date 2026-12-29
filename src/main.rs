@@ -300,12 +300,16 @@ fn remote_worker(root: &str, id: &str, partition: &str) -> Result<()> {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.as_slice() == ["__expression"] {
         return code_mode::evaluate();
     }
+    run_cli(args)
+}
+
+#[tokio::main]
+async fn run_cli(args: Vec<String>) -> Result<()> {
     if let [cmd, root, id, partition] = args.as_slice()
         && cmd == "worker"
     {
@@ -403,6 +407,10 @@ async fn main() -> Result<()> {
                     "PIPELARK_PYTHON":project.python}
             }}});
             println!("{config:#}");
+            Ok(())
+        }
+        [cmd, _] if cmd == "check" => {
+            println!("{:#}", inventory::check(&project).await?);
             Ok(())
         }
         [cmd, _] if cmd == "mcp" => mcp::serve(project).await,

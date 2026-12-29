@@ -58,9 +58,22 @@ h2 { font-size:18px }
 .search input { font-size:13px; background:none; border:0; padding:0; flex:1; min-width:0; outline:none; box-shadow:none; color:var(--ink) }
 ::placeholder { color:#818b98; opacity:1 }
 .search kbd { padding:0 5px; border:1px solid var(--line); border-radius:4px }
-.nav-title { margin:20px 3px 7px 10px; gap:7px }
+#filters { margin:9px 4px 0; padding:3px; background:var(--bg); border:1px solid var(--edge); border-radius:9px; gap:3px }
+#filters button { flex:1; min-height:28px; font-size:12px; border:0; background:none; padding:0 5px; gap:5px; color:var(--muted) }
+#filters button:hover { color:var(--ink) }
+#filters button[aria-pressed=true] { background:var(--edge); color:var(--ink); box-shadow:0 1px 3px #0004 }
+#filters small { color:var(--amber); font:11px var(--mono) }
+#filters svg { width:14px; height:14px; color:var(--amber) }
+#emptySearch { gap:12px; padding:26px 8px }
+#planMessage strong { color:var(--amber); font-size:15px }
+.nav-title { margin:12px 3px 7px 10px; gap:7px }
 #count { font:11px var(--mono); background:#272c30; padding:2px 5px; border-radius:5px; color:var(--soft) }
-#refresh { margin-left:auto }
+#check { margin-left:auto }
+#check[hidden] + #refresh { margin-left:auto }
+#check svg { width:16px }
+#scanResult { margin:0 6px 10px; font-size:12px; color:var(--soft) }
+#reviewSource { background:#30271d; color:var(--amber); padding:8px 16px; font-size:12px; overflow-wrap:anywhere }
+#reviewSource button { font:12px var(--mono); min-height:24px; max-width:100%; overflow:hidden; vertical-align:middle; margin-right:8px }
 #refresh svg { width:15px }
 nav { overflow:auto; flex:1; margin-bottom:14px }
 .pipeline { background:none; border:1px solid transparent; width:100%; height:39px; padding:0 10px; gap:10px; justify-content:flex-start; margin-bottom:3px }
@@ -95,7 +108,11 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 #empty p { color:var(--soft); margin:10px 0 24px; max-width:350px; text-wrap:balance }
 #empty button { min-height:40px; padding:0 18px }
 .illustration { width:min(410px,95%); height:auto; overflow:visible; stroke:none }
-#workspace { flex:1; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:clamp(248px,36vh,420px) minmax(0,1fr); min-height:0 }
+#workspace { flex:1; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:var(--graph-size,clamp(248px,36vh,420px)) minmax(0,1fr); min-height:0 }
+#split { position:absolute; left:0; right:0; bottom:-6px; height:12px; z-index:1; cursor:row-resize; touch-action:none; display:grid; place-items:center }
+#split::after { content:""; width:42px; height:4px; border-radius:6px; background:#475158; transition:width .15s }
+#split:hover::after, #split:focus-visible::after, #split.drag::after { background:var(--teal); width:72px }
+@media (max-width:760px), (max-height:670px) { #split { display:none } }
 #map { display:flex; flex-direction:column; min-height:0; position:relative; border-bottom:1px solid var(--edge) }
 .toolbar { padding:14px 20px 0; gap:12px; flex:none }
 .segment { display:flex; padding:3px; background:#15181a; border:1px solid var(--edge); border-radius:9px; box-shadow:0 2px 4px #0002 }
@@ -111,7 +128,16 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 #space { position:relative; margin:auto }
 #graph { position:absolute; inset:0 auto auto 0; transform-origin:0 0 }
 #edges { position:absolute; width:100%; height:100%; stroke:#57636a; stroke-width:1.6; overflow:visible }
-#edges .linked { stroke:#58b8a7 }
+#edges .linked { stroke:#58b8a7; stroke-width:2 }
+.node:has(.status[data-state=failed]) { border-color:var(--red) }
+.node:has(.status[data-state=running]) { border-color:var(--blue) }
+.node .status::after { content:attr(data-lang); margin-left:auto; font:10px var(--mono); color:var(--soft); letter-spacing:.06em }
+.node.long { gap:5px; padding:9px 14px }
+.node.long .block-name { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; overflow-wrap:anywhere; font-size:13px; line-height:17px }
+@media (prefers-reduced-motion:no-preference) {
+  @keyframes flowPulse { to { stroke-dashoffset:-20 } }
+  #graph:has([data-state=running]) .linked { stroke-dasharray:6 4; animation:flowPulse 1s linear infinite }
+}
 .node {
   position:absolute; display:flex; flex-direction:column; align-items:stretch; gap:9px; padding:12px 14px;
   border-radius:11px; border-color:#3b4349; background:#1c2024; box-shadow:0 4px 12px #0003; text-align:left;
@@ -300,12 +326,18 @@ dialog .notice { margin-top:14px; border-radius:6px }
     <button id="closeNav" class="icon" aria-label="Close pipelines"><svg><use href="#close"/></svg></button>
   </div>
   <label class="row search"><svg><use href="#searchIcon"/></svg>
-    <input type="search" id="search" placeholder="Search pipelines" aria-label="Search pipelines" autocomplete="off" spellcheck="false"><kbd>/</kbd>
+    <input type="search" id="search" disabled placeholder="Search pipelines" aria-label="Search pipelines" autocomplete="off" spellcheck="false"><kbd>/</kbd>
   </label>
+  <div class="row" id="filters" role="group" aria-label="Pipeline filters" hidden>
+    <button id="allPlans" aria-pressed="true">All</button>
+    <button id="issues" aria-pressed="false" title="Review plan and source issues"><svg><use href="#issue"/></svg>Review <small id="issueCount"></small></button>
+  </div>
   <div class="row nav-title"><span class="eyebrow">Pipelines</span><span id="count">0</span>
+    <button id="check" hidden class="icon" aria-label="Check sources" title="Check saved sources without running blocks"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 12l3 3 5-6"/></svg></button>
     <button id="refresh" class="icon" title="Reload workspace" aria-label="Reload workspace"><svg><use href="#refreshIcon"/></svg></button>
   </div>
   <div class="notice" id="inventoryError" role="alert"></div>
+  <div id="scanResult" role="status" hidden></div>
   <nav id="pipelines" aria-label="Pipelines"></nav>
   <button id="new" disabled><svg><use href="#plus"/></svg>New pipeline</button>
   <button id="connectAgent" class="ghost" style="margin:8px 4px 0">Connect agent · MCP</button>
@@ -370,9 +402,11 @@ dialog .notice { margin-top:14px; border-radius:6px }
           <button id="fit" title="Fit graph" aria-label="Fit graph"><svg><use href="#fitIcon"/></svg></button>
         </div>
       </div>
+      <div id="reviewSource" hidden></div>
       <div id="viewport" hidden><div id="space"><div id="graph"></div></div></div>
       <div id="order" hidden></div>
-      <div id="planMessage" class="center"><p id="planText" role="status"></p><button id="retryPlan" hidden>Reload plan</button></div>
+      <div id="planMessage" class="center"><strong id="reviewTitle" hidden>Review this pipeline</strong><p id="planText" role="status"></p><button id="retryPlan" hidden>Reload plan</button></div>
+      <div id="split" tabindex="0" role="separator" aria-orientation="horizontal" aria-label="Graph height" aria-controls="map" aria-valuemin="25" aria-valuemax="65" aria-valuenow="40" title="Drag or use arrow keys to resize · Double-click to reset"></div>
     </section>
     <div class="lower">
       <section id="editor" aria-label="Block editor">
@@ -535,7 +569,7 @@ async function api(path, method = 'GET', body, action = 'studio', revision) {
     const reason = await response.text();
     throw Error(reason || (response.status === 409 ? 'The worker is busy or the run has changed.' : 'Request failed (' + response.status + ').'));
   }
-  if (method === 'GET') return response.json();
+  if (method === 'GET' || path === '/api/check') return response.json();
 }
 
 let inventory, current, plan, run, file, timer;
@@ -557,6 +591,8 @@ function controls() {
   $('new').disabled = $('createFirst').disabled = !canWrite() || locked || inspecting;
   $('new').title = gitMode() ? 'Git mode is read-only' : 'Create a pipeline';
   $('refresh').disabled = inspecting || locked;
+  $('check').hidden = !inventory?.can_check;
+  $('check').disabled = inspecting || locked || dirty();
   $('source').disabled = !inventory;
   $('start').hidden = !current || running();
   $('start').disabled = !canRun;
@@ -585,19 +621,33 @@ $('menu').onclick = () => navigation(true);
 $('closeNav').onclick = $('shade').onclick = () => navigation(false);
 const compact = matchMedia('(max-width:960px)');
 compact.addEventListener('change', () => navigation(false));
+let reviewOnly = false;
+function filterPlans(review) {
+  reviewOnly = review;
+  listPipelines();
+}
+$('issues').onclick = () => filterPlans(true);
+$('allPlans').onclick = () => filterPlans(false);
 function listPipelines() {
   const query = $('search').value.trim().toLowerCase();
   const items = inventory?.pipelines ?? [];
-  $('count').textContent = items.length;
+  const issues = items.filter(p => p.verdict !== 'plannable' || p.findings).length;
+  if (!issues) reviewOnly = false;
+  $('filters').hidden = !issues;
+  $('issueCount').textContent = issues;
+  $('issues').setAttribute('aria-pressed', reviewOnly);
+  $('allPlans').setAttribute('aria-pressed', !reviewOnly);
   const nav = $('pipelines');
   nav.replaceChildren();
   for (const p of items) {
-    if (![p.uuid,...(p.groups || [])].some(v=>v.toLowerCase().includes(query))) continue;
+    if (reviewOnly && p.verdict === 'plannable' && !p.findings) continue;
+    const terms = [p.uuid, ...(p.groups || []), p.reason || '', ...(p.findings || []).map(f => f.block + ' ' + f.reason)].join(' ').toLowerCase().replace(/[_-]/g,' ');
+    if (!terms.includes(query.replace(/[_-]/g,' '))) continue;
     const button = element('button', 'pipeline');
     button.setAttribute('aria-current', p.uuid === current?.uuid);
     button.append(icon('flow'), element('span', 'clip', p.uuid));
     button.title = [...(p.groups || []),p.uuid].join(' / ') + ' · ' + (p.reason || countLabel(p.executable_blocks));
-    if (p.verdict === 'plannable') button.append(element('small', '', p.executable_blocks));
+    if (p.verdict === 'plannable' && !p.findings) button.append(element('small', '', p.executable_blocks));
     else {
       const warning = icon('issue');
       warning.classList.add('issue');
@@ -610,7 +660,17 @@ function listPipelines() {
     };
     nav.append(button);
   }
-  if (!nav.childElementCount) nav.append(element('p', 'center', items.length ? 'No matching pipelines' : 'No pipelines yet'));
+  $('count').textContent = nav.childElementCount;
+  if (!nav.childElementCount) {
+    const empty = element('div', 'center', items.length ? 'No matching pipelines' : 'No pipelines yet');
+    empty.id = 'emptySearch';
+    if (items.length) {
+      const clear = element('button', 'ghost', 'Clear filters');
+      clear.onclick = () => { $('search').value = ''; filterPlans(false); $('search').focus(); };
+      empty.append(clear);
+    }
+    nav.append(empty);
+  }
 }
 $('search').oninput = listPipelines;
 $('search').onkeydown = event => {
@@ -650,19 +710,31 @@ function selectPipeline(p) {
   window.scrollTo(0, 0);
   status();
 }
-async function inspect(preferred) {
+$('check').onclick = () => inspect(null, true);
+async function inspect(preferred, check = false) {
   if (inspecting) return;
   inspecting = true;
   $('inventoryError').textContent = '';
   controls();
   try {
-    const result = await api('/api/inspect');
+    const message = $('scanResult');
+    message.hidden = !check;
+    if (check) message.textContent = 'Checking saved files…';
+    const result = check ? await api('/api/check', 'POST') : await api('/api/inspect');
+    if (check) {
+      result.can_check = true;
+      for (const p of result.pipelines) p.findings = Object.hasOwn(result.source_issues, p.uuid) ? result.source_issues[p.uuid] : null;
+      const s = result.summary;
+      message.textContent = s.total + ' checked · ' + s.not_plannable + ' plan issues · ' + s.source_issues + ' with source issues';
+    }
     if (!preferred && !canLeave()) return;
     inventory = result;
+    $('search').disabled = false;
     const items = inventory.pipelines;
     const id = preferred ?? current?.uuid;
     selectPipeline(items.find(p => p.uuid === id) ?? items.find(p => p.verdict === 'plannable') ?? items[0]);
   } catch (error) {
+    $('scanResult').hidden = true;
     $('inventoryError').textContent = error.message;
     if (!current) {
       $('welcome').textContent = 'Could not open workspace';
@@ -698,6 +770,7 @@ $('createForm').onsubmit = async event => {
     await api('/api/create', 'POST', JSON.stringify({ pipeline, language:$('language').value, connection:$('connection').value }));
     $('createDialog').close();
     $('search').value = '';
+    reviewOnly = false;
     await inspect(pipeline);
   } catch (error) {
     $('createError').textContent = error.message;
@@ -733,6 +806,8 @@ async function loadPlan(expected, selected) {
   resetPlan();
   const request = planRequest;
   $('planMessage').hidden = false;
+  $('reviewTitle').hidden = true;
+  $('reviewSource').hidden = true;
   $('planText').textContent = 'Loading plan…';
   $('useRevision').hidden = true;
   controls();
@@ -747,11 +822,28 @@ async function loadPlan(expected, selected) {
     $('showOrder').disabled = $('showGraph').disabled = false;
     drawPlan();
     showOrder(false);
-    openBlock(cards.has(selected) ? selected : plan.blocks[0].uuid);
+    const findings = current.findings || [];
+    let index = 0;
+    function showFinding() {
+      const issue = findings[index];
+      const link = element('button', '', issue.block);
+      link.onclick = () => { if (canLeave()) openBlock(issue.block); };
+      const banner = $('reviewSource');
+      banner.hidden = false;
+      banner.replaceChildren(link, document.createTextNode(issue.reason));
+      if (findings.length > 1) {
+        const next = element('button', 'ghost', (index + 1) + '/' + findings.length + ' →');
+        next.onclick = () => { index = (index + 1) % findings.length; showFinding(); };
+        banner.append(' ', next);
+      }
+    }
+    if (findings.length) showFinding();
+    openBlock(cards.has(selected) ? selected : findings[0]?.block ?? plan.blocks[0].uuid);
   } catch (error) {
     if (request !== planRequest) return;
     plan = null;
-    $('planText').textContent = error.message || current.reason;
+    $('reviewTitle').hidden = false;
+    $('planText').textContent = current.reason || error.message;
     $('planMessage').hidden = $('retryPlan').hidden = false;
   }
   showProgress();
@@ -807,7 +899,10 @@ function drawPlan() {
     card.node = element('button', 'node');
     card.step = element('button', 'step');
     const inputs = parents.length ? 'From ' + block.upstream.join(', ') : 'No inputs';
-    card.node.append(header, name, element('span', 'status'));
+    const status = element('span', 'status');
+    status.dataset.lang = block.extension?.toUpperCase() || '';
+    card.node.classList.toggle('long', block.uuid.length > 21);
+    card.node.append(header, name, status);
     card.step.append(number.cloneNode(true), type.cloneNode(true), name.cloneNode(true),
       element('small', 'clip', inputs), element('span', 'status'));
     for (const button of [card.node, card.step]) {
@@ -851,11 +946,40 @@ function layout(scale = zoom) {
   $('out').disabled = zoom <= .2;
   $('in').disabled = zoom >= 1.6;
 }
+const split = $('split');
+function sizeGraph(percent) {
+  const workspace = $('workspace');
+  if (percent == null) workspace.style.removeProperty('--graph-size');
+  else workspace.style.setProperty('--graph-size', Math.max(25, Math.min(65, percent)) + '%');
+}
+split.onpointerdown = event => {
+  if (event.button !== 0) return;
+  split.setPointerCapture(event.pointerId);
+  split.classList.add('drag');
+};
+split.onlostpointercapture = () => split.classList.remove('drag');
+split.onpointermove = event => {
+  if (!split.hasPointerCapture(event.pointerId)) return;
+  const rect = $('workspace').getBoundingClientRect();
+  sizeGraph(100 * (event.clientY - rect.top) / rect.height);
+};
+split.ondblclick = () => sizeGraph(null);
+split.onkeydown = event => {
+  const size = Number(split.getAttribute('aria-valuenow'));
+  const keys = {ArrowUp:size-5, ArrowDown:size+5, Home:25, End:65, Enter:null};
+  if (!Object.hasOwn(keys, event.key)) return;
+  event.preventDefault();
+  sizeGraph(keys[event.key]);
+};
+new ResizeObserver(() => {
+  const height = $('workspace').clientHeight;
+  if (height && $('map').clientHeight) split.setAttribute('aria-valuenow', Math.round(100 * $('map').clientHeight / height));
+}).observe($('map'));
 new ResizeObserver(() => layout()).observe(viewport);
 $('fit').onclick = () => layout(0);
 $('scale').onclick = () => layout(1);
-$('in').onclick = () => layout(zoom + .1);
-$('out').onclick = () => layout(zoom - .1);
+$('in').onclick = () => layout((Math.round(zoom * 100) + 10) / 100);
+$('out').onclick = () => layout((Math.round(zoom * 100) - 10) / 100);
 viewport.onpointerdown = event => {
   if (event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest('button')) return;
   viewport.setPointerCapture(event.pointerId);

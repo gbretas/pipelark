@@ -78,10 +78,13 @@ the file. Pipelark passes parameters separately to the driver and does no
 template expansion.
 
 - Scalar run variables bind by name. Objects and arrays in run variables are skipped.
+  Floating-point parameters must be finite. Convert NaN or infinity to `None`
+  in Python if the intended SQL value is `NULL`.
 - Upstream outputs bind as `input_0`, `input_1` and so on in `upstream_blocks`
   order. These names take precedence over matching run variables. Lists,
   tuples and dictionaries become compact JSON text and must be JSON-serializable.
-  Parse the JSON instead of relying on spaces between values.
+  Unicode text is preserved directly. Parse the JSON instead of relying on
+  whitespace or character escapes.
 - Queries return a list of dictionaries, including `[]` for zero rows.
   Give each result column a unique name. Statements without a result set
   return `{"rowcount": n}` using the driver's count, which can be `-1` when unknown.
@@ -90,7 +93,8 @@ template expansion.
 
 The native worker reuses the parsed alias map while `PIPELARK_CONNECTIONS`
 is unchanged. It resolves each referenced variable, checks MySQL option
-types and imports drivers before the first block runs. It opens a fresh
+types and imports drivers before the first block runs. Empty SQL files and
+files containing a NUL byte stop the run at this stage. It opens a fresh
 connection when each SQL block starts. A plan does not verify credentials,
 connectivity or SQL syntax.
 
@@ -101,8 +105,9 @@ connectivity or SQL syntax.
   and temporary tables shared between blocks are unsupported. The driver
   controls which statements it accepts.
 - Successful blocks commit independently. Errors trigger rollback where
-  supported. If rollback also fails, the SQLite, PostgreSQL and MySQL
-  adapters report the original error type. Some DDL commits implicitly.
+  supported. The SQLite, PostgreSQL and MySQL adapters preserve the original
+  error type even if rollback or closing the cursor or connection also fails.
+  Some DDL commits implicitly.
   Cancellation and downstream failures cannot undo completed writes.
   Check the database before retrying.
 - Use trusted projects and least-privilege accounts. Aliases do not isolate
@@ -117,3 +122,7 @@ The script uses a temporary SQLite directory and Python doubles for PyMySQL
 and Psycopg. It checks alias resolution, JSON transfer, transaction recovery,
 MySQL option validation and driver cleanup. It prints timings and exits
 with a nonzero status on failure. No server or credentials are required.
+
+For Python and SQL together, run `python3 -B -S tests/stress_data.py`.
+[Mixed-block rounds 34–41](languages.md#data-and-execution) include Unicode
+JSON, binary parameters, signed integer limits and failures during cleanup.

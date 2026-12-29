@@ -108,7 +108,16 @@ Each direct consumer of `total` receives `{"cents":750}` as one input.
 Use one function decorated with the block type and any number of `@test`
 checks. The worker supplies these decorators. Block files can also import
 them from `mage_ai.data_preparation.decorators`, including with aliases or
-inside a `globals()` guard. Other Mage SDK imports require compatibility mode.
+inside a `globals()` guard. A direct import of `get_repo_path` from
+`mage_ai.settings.repo` returns the absolute project directory as a string
+when called without arguments. This also works with an import alias.
+Other Mage SDK imports require compatibility mode or a port.
+
+The native worker accepts a `configuration.file_source` mapping containing
+only `path` when it exactly matches the standard local path, such as
+`data_loaders/orders.py` for the Python loader `orders`. Review redirected
+sources manually. SQL blocks still require a connection alias as their
+only configuration field.
 
 ```python
 from mage_ai.data_preparation.decorators import transformer as transform, test as check
@@ -135,6 +144,11 @@ Runtime values take precedence over run variables. A positional input or
 test output takes precedence over a variable with the same parameter name.
 Checks receive each item of a returned list or tuple as a separate argument.
 
+To request specific variables without accepting `**kwargs`, declare keyword-only
+parameters in the block or check. For example, `def scale(rows, *, factor, offset=1)`
+receives the upstream rows and the run variable `factor`. The default for `offset`
+applies when the variable is absent.
+
 The project directory and its parent are on the Python import path. For a
 project named `demo`, import a helper as `from helpers import clean` or
 `from demo.helpers import clean`. Use the same import path throughout the
@@ -152,9 +166,10 @@ run overrides in that order. Keep secrets out of variables and logs.
 Exit successfully and write exactly one UTF-8 JSON value to stdout. Use
 `null` for no result and stderr for logs. An array stays one value, including
 a single-element array. Empty output, extra log lines on stdout, invalid JSON
-or a nonzero exit status fail the block. The worker buffers inputs and outputs
-in memory. Convert data frames, dates and other non-JSON values before passing
-them to an external process.
+or a nonzero exit status fail the block. Floating-point output must be finite.
+The worker rejects numbers such as `1e999` that overflow a Python float.
+The worker buffers inputs and outputs in memory. Convert data frames, dates
+and other non-JSON values before passing them to an external process.
 
 Python-to-Python values stay in memory without JSON conversion. SQL uses
 the [connection driver and bound parameters](connections.md).
@@ -171,3 +186,8 @@ From the Pipelark checkout with Python 3.11 active, run
 Python projects. The script calls
 `native.py` directly and checks the worker protocol without a Rust build,
 Mage installation or external services.
+
+Run `python3 -B -S tests/stress_data.py` for mixed-block rounds 34–41.
+It assembles the same Python sources as the embedded worker and uses temporary
+projects, in-memory SQLite and POSIX sh. It prints the load and elapsed time
+for each round and returns a nonzero exit status on failure.

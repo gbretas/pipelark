@@ -17,8 +17,9 @@ The binary embeds [workspace.py](../workspace.py) at build time.
    other files the project needs. Review the entire tree, including
    untracked files. The publisher does not apply Git ignore rules.
 2. Set `PIPELARK_WORKSPACES` in the publisher's environment, outside the
-   project. Each alias points to **one** file or object. For a local copy,
-   use an existing private parent directory.
+   project. Each alias points to **one** file or object. Duplicate aliases
+   or repeated JSON settings invalidate the map. For a local copy, use an
+   existing private parent directory.
 
    ```sh
    export PIPELARK_WORKSPACES='{
@@ -31,6 +32,11 @@ The binary embeds [workspace.py](../workspace.py) at build time.
    next revision under a new key or path, for example `sales-v2.tar`.
    Pipelark refuses to replace an existing snapshot. Restrict other
    writers and deletion at the storage layer as well.
+
+Keep the export idle throughout publication. Pipelark checks each file's
+size and modification and status-change timestamps while reading it. If a
+change is detected, export a stable copy and retry. These checks cannot
+guarantee that every file came from the same revision.
 
 ## Pull from an agent
 
@@ -111,7 +117,16 @@ never falls back to an unconditional upload.
   virtual environments outside the export. A rejected entry fails the
   whole transfer.
 
-Pull checks the digest and validates the archive before creating the
+Pull rejects files and objects with a reported size over 64 MiB before
+reading their contents. It collects short reads up to the archive limit
+and checks the byte count against the reported size when available.
+It checks the digest and validates the archive before creating the
 destination. Existing directories, even empty ones, are refused. An I/O
 failure during extraction can leave a partial directory. Use only a copy
 from a successful pull and choose a fresh destination for a retry.
+
+## Reproduce the offline stress rounds
+
+Run `python3 -B -S tests/stress_workspaces.py` from the checkout with
+Python 3.11. Rounds 26–33 use temporary projects, concurrent local writers
+and simulated S3 and R2 clients. They require no credentials or network.

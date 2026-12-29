@@ -48,18 +48,22 @@ def _aws_secret(ref, clients, cache):
     return secret["fields"][ref["json_key"]]
 
 
-def _open_vault(*, create=False):
-    try:
-        from cryptography.fernet import Fernet
-    except ImportError:
-        raise SystemExit("The local vault requires the cryptography package") from None
-
+def _vault_paths():
     path = Path(os.environ.pop("PIPELARK_VAULT_FILE", ""))
     key = Path(os.environ.pop("PIPELARK_VAULT_KEY_FILE", ""))
     if not path.is_absolute() or not key.is_absolute() or path == key:
         raise SystemExit(
             "Set distinct absolute PIPELARK_VAULT_FILE and PIPELARK_VAULT_KEY_FILE paths"
         )
+    return path, key
+
+
+def _open_vault(path, key, *, create=False):
+    try:
+        from cryptography.fernet import Fernet
+    except ImportError:
+        raise SystemExit("The local vault requires the cryptography package") from None
+
     info = key.stat()
     if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) not in (0o400, 0o600):
         raise SystemExit("The vault key must be a private file with mode 0400 or 0600")
@@ -67,26 +71,26 @@ def _open_vault(*, create=False):
     if create and path.is_symlink():
         raise SystemExit("Refusing to write a vault through a symbolic link")
     if create and not path.exists():
-        return path, cipher, {}
+        return cipher, {}
     if not path.is_file():
         raise ValueError
     entries = json.loads(cipher.decrypt(path.read_bytes()), object_pairs_hook=_unique_object)
     if not isinstance(entries, dict):
         raise ValueError
-    return path, cipher, entries
+    return cipher, entries
 
 
-def _put_secret():
+def _update_vault(name, value):
+    import fcntl
     from tempfile import NamedTemporaryFile
 
-    if len(sys.argv) != 3 or sys.argv[1] != "put" or not sys.argv[2]:
-        raise SystemExit("Usage: python3 secret_files.py put NAME < private-file")
-    if sys.stdin.isatty():
-        raise SystemExit("Pipe or redirect the value to stdin")
+    path, key = _vault_paths()
+    # The directory stays stable across replacements of the vault inode.
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        value = _secret_input(sys.stdin.buffer.read())
-        path, cipher, entries = _open_vault(create=True)
-        entries[sys.argv[2]] = value
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        cipher, entries = _open_vault(path, key, create=True)
+        entries[name] = value
         token = cipher.encrypt(json.dumps(entries).encode("utf-8"))
         output = NamedTemporaryFile(dir=path.parent, delete=False)
         try:
@@ -95,6 +99,18 @@ def _put_secret():
             os.replace(output.name, path)
         finally:
             Path(output.name).unlink(missing_ok=True)
+    finally:
+        os.close(directory)
+
+
+def _put_secret():
+    if len(sys.argv) != 3 or sys.argv[1] != "put" or not sys.argv[2]:
+        raise SystemExit("Usage: python3 secret_files.py put NAME < private-file")
+    if sys.stdin.isatty():
+        raise SystemExit("Pipe or redirect the value to stdin")
+    try:
+        value = _secret_input(sys.stdin.buffer.read())
+        _update_vault(sys.argv[2], value)
     except Exception:
         raise SystemExit("Cannot update vault. Check input, paths, permissions and key.") from None
 
@@ -110,14 +126,9 @@ def load_secret_files():
         raise SystemExit("Invalid PIPELARK_SECRET_FILES JSON or duplicate key") from None
     if not isinstance(refs, dict):
         raise SystemExit("Expected an object mapping environment names to secret references")
-    files = {}
-    clients = {}
-    aws = {}
-    vault = None
-    resolved = {}
-    for key, ref in refs.items():
-        if key == "DEFAULT_OWNER_PASSWORD" and not is_server:
-            continue
+    if not is_server:
+        refs.pop("DEFAULT_OWNER_PASSWORD", None)
+    for key in refs:
         if (
             not key.isascii()
             or not key.isidentifier()
@@ -125,6 +136,13 @@ def load_secret_files():
             or key in os.environ
         ):
             raise SystemExit("Invalid or conflicting secret mapping")
+
+    files = {}
+    clients = {}
+    aws = {}
+    vault = None
+    resolved = {}
+    for key, ref in refs.items():
         try:
             if isinstance(ref, str):
                 if ref not in files:
@@ -142,7 +160,7 @@ def load_secret_files():
                 value = _aws_secret(ref, clients, aws)
             elif ref.keys() == {"vault"}:
                 if vault is None:
-                    _, _, vault = _open_vault()
+                    _, vault = _open_vault(*_vault_paths())
                 value = vault[ref["vault"]]
             else:
                 raise ValueError

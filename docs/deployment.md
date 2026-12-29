@@ -111,6 +111,23 @@ Pipelark fetches from `origin` every 60 seconds by default. Set
 Fast-forwards update the host checkout. Pipelark runs use committed snapshots,
 so uncommitted editor changes are excluded in this mode.
 
+Run `pipelark sync "$PIPELARK_PROJECT" "$PIPELARK_GIT_BRANCH"` before
+the first CLI plan. Check the accepted commit with
+`pipelark status "$PIPELARK_PROJECT"`. The migration inventory from
+`inspect` reads the working directory, so it can include local edits.
+
+Keep project and pipeline `metadata.yaml` files as regular files in Git.
+A candidate with symbolic links for metadata or tracked local state such
+as `.env`, `.pipelark` or `secrets/` is rejected before the checkout moves.
+After a failed update, plans can still use the previous accepted commit
+while the checked-out branch and HEAD match it. Fix the source in a new
+commit and sync again.
+
+To share local configuration with snapshots, set `PIPELARK_LOCAL_FILES`
+to `io_config.yaml`, `.env` or both separated by a comma. Keep the files
+untracked and ignored in the dedicated clone. These links refer to the
+live files, so local configuration changes are independent of Git revisions.
+
 Git and the OpenSSH client are installed. For a private SSH remote, use a
 local Compose override to mount a dedicated SSH directory read-only at
 `/home/pipelark/.ssh`. Provide a repository-scoped read-only deploy key and
@@ -125,3 +142,11 @@ local Compose override. For blocks that require an environment variable,
 See [credential handling](../.agents/skills/migrate-mage/references/credentials.md)
 for the supported sources, environment visibility and rotation behavior.
 Never pass a secret value as a Docker build argument or pipeline variable.
+
+### A second local Studio
+
+Use `PIPELARK_BIND=127.0.0.1:7793 pipelark dev --cwd ./another-project`
+to leave the default port free. Open the exact URL printed on startup and
+append `/mcp` for Code Mode. Studio checks Host and Origin against the
+selected loopback port. The container wildcard bind remains limited to
+`0.0.0.0:7788`. The static client configuration uses the default 7788.

@@ -1,4 +1,4 @@
-use crate::{Project, access::Access, control, studio};
+use crate::{Project, access::Access, control, inventory, storage, studio};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -14,16 +14,26 @@ pub fn tools() -> Value {
     ]})
 }
 
+static ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 pub async fn call(project: &Project, access: Option<&Access>, params: &Value) -> Result<Value> {
     let args = &params["arguments"];
+    ensure!(
+        args.is_object() || params.get("arguments").is_none(),
+        "Expected an arguments object"
+    );
     if params["name"] == "search" {
+        ensure!(
+            args.as_object()
+                .is_none_or(|obj| obj.iter().all(|(k, v)| k == "query" && v.is_string())),
+            "Use only an optional query string"
+        );
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
         let fields = [
             "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?}>",
             "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, timestamp_ms, revision, block}>. Recent run events including failed and completed.",
-            "status: {runtime, version, branch, revision, last_event, history_backend, sync_required}",
+            "status: {history_available, runtime, version, branch, revision, last_event, history_backend, sync_required}",
             "plan: null or {pipeline, revision, executor, toolchains, blocks: Array<{uuid, kind, language, extension, upstream, timeout}>}. Supply pipeline to execute.",
         ];
         return Ok(json!(
@@ -34,36 +44,52 @@ pub async fn call(project: &Project, access: Option<&Access>, params: &Value) ->
         ));
     }
     ensure!(params["name"] == "execute", "Unknown Code Mode tool");
-    let _slot = SLOTS.try_acquire().context("Code Mode busy")?;
+    ensure!(
+        args.as_object().is_some_and(|obj| obj
+            .keys()
+            .all(|k| matches!(k.as_str(), "code" | "pipeline"))),
+        "Expected code and optional pipeline"
+    );
     let code = args["code"].as_str().context("Expected an expression")?;
     ensure!(
         !code.is_empty() && code.len() <= 8192,
         "Expected 1 to 8192 bytes"
     );
-    let mut data = json!({"plan":null});
-    for name in ["inspect", "history", "status", "plan"] {
-        if name == "plan" {
-            if args.get("pipeline").is_none() {
-                continue;
-            }
-            let id = args["pipeline"]
-                .as_str()
-                .context("Expected a pipeline ID")?;
-            ensure!(access.is_none_or(|a| a.allows(id, "view")), "Access denied");
+    let pipeline = args
+        .get("pipeline")
+        .map(|v| {
+            v.as_str()
+                .filter(|s| !s.is_empty())
+                .context("Expected a pipeline ID")
+        })
+        .transpose()?;
+    if let Some(id) = pipeline {
+        ensure!(access.is_none_or(|a| a.allows(id, "view")), "Access denied");
+    }
+    let _admission = ADMISSION.try_acquire().context("Code Mode queue full")?;
+    let _slot = tokio::time::timeout(Duration::from_secs(2), SLOTS.acquire())
+        .await
+        .context("Code Mode queue timed out")??;
+    let root = project.root.clone();
+    let (report, mut events) = tokio::task::spawn_blocking(move || {
+        (inventory::report(&root), storage::recent(&root).ok())
+    })
+    .await?;
+    let mut report = report?;
+    if let Some(a) = access {
+        studio::scope(&mut report, a);
+        if let Some(history) = &mut events {
+            studio::scope(history, a);
         }
-        let mut row = control::call(project, name, json!({"pipeline":args["pipeline"]})).await?;
-        if let Some(a) = access {
-            studio::scope(&mut row, a);
-        }
-        match name {
-            "inspect" => data["pipelines"] = row["pipelines"].take(),
-            "history" => data["history"] = row["events"].take(),
-            "status" => {
-                row["mcp_write"] = json!(false);
-                data[name] = row;
-            }
-            _ => data[name] = row,
-        }
+    }
+    let status = control::status(project, events.as_ref()).await;
+    let history = events
+        .map(|mut h| h["events"].take())
+        .unwrap_or_else(|| json!([]));
+    let mut data = json!({"plan":null,"history":history,"status":status});
+    data["pipelines"] = report["pipelines"].take();
+    if let Some(id) = pipeline {
+        data["plan"] = control::call(project, "plan", json!({"pipeline":id})).await?;
     }
     let payload = serde_json::to_vec(&(code, data))?;
     ensure!(

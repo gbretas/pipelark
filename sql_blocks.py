@@ -1,8 +1,9 @@
 """Prepare native SQL blocks without opening database connections."""
 
-from contextlib import closing, suppress
+from contextlib import contextmanager, suppress
 from functools import lru_cache, partial
 import json
+import math
 import os
 from pathlib import Path
 
@@ -43,10 +44,23 @@ def _sql_rows(columns, rows):
     return [dict(zip(columns, row)) for row in rows]
 
 
+@contextmanager
+def _sql_closing(resource):
+    try:
+        yield resource
+    except BaseException:
+        # A disconnected driver can also fail cleanup. Keep the original error.
+        with suppress(Exception):
+            resource.close()
+        raise
+    else:
+        resource.close()
+
+
 def _sql_execute(connect, statement, params):
-    with closing(connect()) as connection:
+    with _sql_closing(connect()) as connection:
         try:
-            with closing(connection.cursor()) as cursor:
+            with _sql_closing(connection.cursor()) as cursor:
                 cursor.execute(statement, params)
                 if cursor.description is None:
                     result = {'rowcount': cursor.rowcount}
@@ -55,7 +69,6 @@ def _sql_execute(connect, statement, params):
             connection.commit()
             return result
         except Exception:
-            # A disconnected driver can also fail rollback. Keep the original error.
             with suppress(Exception):
                 connection.rollback()
             raise
@@ -113,6 +126,8 @@ def _sql_runner(driver, value, statement):
 def prepare_sql(path, block):
     driver, value = _sql_connection(block)
     statement = path.read_text(encoding='utf-8').strip()
+    if '\0' in statement:
+        raise ValueError(f'{path.name} contains a NUL byte')
     if not statement:
         raise ValueError('Expected a nonempty SQL block')
     try:
@@ -127,8 +142,10 @@ def prepare_sql(path, block):
                       if val is None or isinstance(val, (str, int, float, bytes))}
             for index, val in enumerate(inputs):
                 if isinstance(val, (dict, list, tuple)):
-                    val = json.dumps(val, allow_nan=False, separators=(',', ':'))
+                    val = json.dumps(val, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
                 params[f'input_{index}'] = val
+            if any(isinstance(val, float) and not math.isfinite(val) for val in params.values()):
+                raise ValueError('Expected finite SQL parameters')
             return run(params)
         except Exception as error:
             raise RuntimeError(

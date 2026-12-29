@@ -77,4 +77,71 @@ QuickJS receives data in a separate process with an empty environment
 and no host bindings for network, files, commands or pipeline writes.
 The JavaScript heap limit is 16 MiB. The interrupt deadline is 300 ms,
 with a two-second process timeout and a 64 KiB JSON result limit.
+Each server process admits up to 32 evaluations including two active
+workers. Calls waiting more than two seconds for a worker return a tool
+error. If history is unavailable, `status.history_available` is false,
+`status.last_event` is null and `history` is empty. Check availability before
+interpreting an empty list as evidence that no runs occurred.
 Use trusted local clients only. A subprocess shares the service OS identity.
+
+## Query with the Python MCP SDK
+
+With an initialized `ClientSession`, check `isError` before decoding the JSON
+in the first text block. A tool error arrives as a result. An unsupported
+protocol method such as `resources/list` raises `McpError`.
+
+```python
+import json
+
+async def unmatched_starts(session):
+    result = await session.call_tool("execute", {"code": """
+        history.filter(start => start.state === 'running' && !history.some(end =>
+            end.pipeline === start.pipeline && end.partition === start.partition &&
+            end.state !== 'running'
+        )).map(start => [start.pipeline, start.partition])
+    """})
+    if result.isError:
+        raise RuntimeError(result.content[0].text)
+    return json.loads(result.content[0].text)
+```
+
+Match both identifiers because pipelines can share a partition. An unmatched
+start only means the visible history contains no terminal event for that run.
+
+<details>
+<summary>Reproduce SDK scenarios 116–135 over stdio and Streamable HTTP</summary>
+
+[The standalone client](../tests/stress_client.py) uses a temporary project
+and synthetic events. It never runs blocks. From the checkout, use the
+existing release binary for stdio. The client reads its launch parameters
+from `pipelark agent-config`.
+
+```sh
+uv run --isolated --no-project --no-config --no-cache --python 3.11 --with mcp==1.30.0 python -B tests/stress_client.py
+```
+
+For HTTP, use a local Studio image tagged `pipelark:stress75`. The host stages
+Linux wheels in a temporary directory. Both client and server run inside the
+same offline container with no published port. For an amd64 image, replace
+`aarch64` with `x86_64`.
+
+```sh
+python3 - <<'PY'
+import subprocess
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as sdk, open('tests/stress_client.py') as script:
+    subprocess.run([
+        'uv', 'pip', 'install', '--no-cache', '--no-config', '--target', sdk,
+        '--python-version', '3.11', '--python-platform', 'aarch64-manylinux_2_36',
+        '--only-binary', ':all:', 'mcp==1.30.0',
+    ], check=True)
+    subprocess.run([
+        'docker', 'run', '--rm', '--network', 'none', '-i', '-v', sdk + ':/sdk:ro',
+        '-e', 'PYTHONPATH=/sdk', '--entrypoint', 'python', 'pipelark:stress75',
+        '-B', '-', '--http',
+    ], stdin=script, check=True)
+PY
+```
+
+</details>

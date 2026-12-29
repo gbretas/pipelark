@@ -96,7 +96,12 @@ containing the encrypted JSON map of names to values.
    input, reads UTF-8 from stdin with one trailing line ending removed and
    prints no value. It creates the vault on first use or authenticates the
    existing vault before replacing it atomically with a private encrypted
-   file. Use one writer at a time. Repeat `put` to rotate an entry.
+   file. Repeat `put` to rotate an entry. On a local filesystem that supports
+   `flock` on directories, concurrent `put` processes take turns updating
+   vaults in the same directory. Updates to different entries survive. For
+   the same entry, the last successful write wins. Readers see a complete
+   version without taking the lock. Use this writer for all updates since
+   the lock is advisory.
 3. Pass both absolute paths to Pipelark and map the entry to a variable.
    Mount the key and vault read-only for the runtime.
 
@@ -108,10 +113,12 @@ containing the encrypted JSON map of names to values.
 
 - Combine mounts, AWS and vault references in **one** JSON object. Each
   example above replaces the previous map. Use ASCII environment identifiers
-  outside the reserved `PIPELARK_` prefix. Existing variables are never
-  overwritten. Duplicate keys in the mapping, reference objects, vault or
-  AWS JSON used for field selection stop startup. Missing references, empty
-  values and NUL bytes also stop startup. The loader resolves all values
+  outside the reserved `PIPELARK_` prefix. The loader checks all active
+  variable names for conflicts before contacting providers or reading
+  files. Existing variables are never overwritten. Duplicate keys in the
+  mapping, reference objects, vault or AWS JSON used for field selection
+  stop startup. Missing references, empty values and NUL bytes also stop
+  startup. The loader resolves all values
   before exporting them and rolls back partial exports if an assignment fails.
 - Workers resolve references before block imports and SQL connection setup.
   The Mage server also resolves them at startup. Only the server loads
@@ -130,9 +137,25 @@ From the checkout, use Python 3.11 with `cryptography` available.
 
 ```sh
 python3 -B tests/stress_secrets.py
+python3 -B tests/stress_rotation.py
 ```
 
 Rounds 6–10 cover repeated file reads and rotation, invalid inputs, vault
 updates, AWS field selection and a failed environment update followed by a
 retry. The script uses disposable files, a generated vault key and an
 in-memory substitute for Boto3. It needs no AWS credentials or network.
+
+Rounds 42–49 use the same offline setup. Run on a local filesystem with
+directory locking and symbolic links. The script reports elapsed time
+and workload per round.
+
+| Round | Check |
+| --- | --- |
+| 42 | Twelve concurrent writers add distinct entries to a vault with 2,048 existing entries. |
+| 43 | During 80 encrypted vault replacements, 96 aliases agree on one version per load. |
+| 44 | 200 simulated SDK client and fetch failures expose no provider details or partial exports. |
+| 45 | 240 malformed provider responses fail without exposing the payload. |
+| 46 | A reserved variable at position 513 prevents all provider calls. |
+| 47 | 64 vaults encrypted with another key fail to load, each followed by a successful recovery. |
+| 48 | During 80 mounted symlink replacements, 96 aliases agree on one version per load. |
+| 49 | 64 failed atomic replacements preserve the original vault and leave no temporary files. |

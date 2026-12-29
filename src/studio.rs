@@ -34,15 +34,17 @@ pub fn local_workspace() -> Result<PathBuf> {
 }
 
 async fn protect(
-    State(policy): State<Option<Policy>>,
+    State((policy, port)): State<(Option<Policy>, u16)>,
     Path(params): Path<std::collections::HashMap<String, String>>,
     mut req: Request,
     next: Next,
 ) -> Response {
     let h = req.headers();
-    if !h.get(header::HOST).is_some_and(|v| v == "127.0.0.1:7788")
+    if !h
+        .get(header::HOST)
+        .is_some_and(|v| v == &format!("127.0.0.1:{port}"))
         || h.get(header::ORIGIN)
-            .is_some_and(|v| v != "http://127.0.0.1:7788")
+            .is_some_and(|v| v != &format!("http://127.0.0.1:{port}"))
         || (req.uri().path() != "/"
             && (h
                 .get("sec-fetch-site")
@@ -262,13 +264,47 @@ pub fn scope(data: &mut serde_json::Value, access: &Access) {
 }
 
 async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
-    respond(inventory::report(&project.root).map(|mut data| {
-        if let Some(Extension(a)) = access {
-            scope(&mut data, &a);
-        }
-        data["git_branch"] = json!(env::var("PIPELARK_GIT_BRANCH").ok());
-        Json(data)
-    }))
+    respond(
+        inventory::inventory(&project.root, project.runtime == "native").map(|mut data| {
+            data["can_check"] = json!(
+                access.is_none()
+                    && project.runtime == "native"
+                    && env::var_os("PIPELARK_GIT_BRANCH").is_none()
+            );
+            if let Some(Extension(a)) = access {
+                scope(&mut data, &a);
+            }
+            data["git_branch"] = json!(env::var("PIPELARK_GIT_BRANCH").ok());
+            Json(data)
+        }),
+    )
+}
+
+async fn check(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
+    if access.is_some()
+        || project.runtime != "native"
+        || env::var_os("PIPELARK_GIT_BRANCH").is_some()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(_permit) = SLOT.try_acquire() else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        inventory::check(&project),
+    )
+    .await
+    {
+        Ok(Ok(data)) => Json(data).into_response(),
+        Ok(Err(_)) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Check project files and the Python interpreter.",
+        )
+            .into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 async fn history(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
@@ -347,8 +383,11 @@ async fn save_block(
 
 pub async fn serve(project: Project) -> Result<()> {
     let bind = env::var("PIPELARK_BIND").unwrap_or_else(|_| "127.0.0.1:7788".into());
+    let bind = bind
+        .parse::<std::net::SocketAddrV4>()
+        .context("Invalid bind address")?;
     ensure!(
-        matches!(bind.as_str(), "127.0.0.1:7788" | "0.0.0.0:7788"),
+        *bind.ip() == std::net::Ipv4Addr::LOCALHOST || bind.to_string() == "0.0.0.0:7788",
         "Invalid bind address"
     );
     let limit = env::var("PIPELARK_MAX_RUNS")
@@ -368,10 +407,12 @@ pub async fn serve(project: Project) -> Result<()> {
         );
     }
     let listener = tokio::net::TcpListener::bind(bind).await?;
+    let port = listener.local_addr()?.port();
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("studio.html")) }))
         .route("/mcp", post(crate::mcp::http))
         .route("/api/inspect", get(inspect))
+        .route("/api/check", post(check))
         .route("/api/history", get(history))
         .route("/api/plan/{id}", get(graph))
         .route("/api/create", post(create_pipeline))
@@ -380,9 +421,9 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/_pipelark/status/{id}", get(runs::status))
         .route("/_pipelark/cancel/{id}/{partition}", post(runs::cancel))
         .with_state((project, runs::Runs::new(limit)))
-        .route_layer(middleware::from_fn_with_state(policy, protect));
-    eprintln!("Pipe Studio ready at http://127.0.0.1:7788");
-    eprintln!("MCP Code Mode at http://127.0.0.1:7788/mcp");
+        .route_layer(middleware::from_fn_with_state((policy, port), protect));
+    eprintln!("Pipe Studio ready at http://127.0.0.1:{port}");
+    eprintln!("MCP Code Mode at http://127.0.0.1:{port}/mcp");
     axum::serve(listener, app).await?;
     Ok(())
 }

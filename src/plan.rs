@@ -40,8 +40,30 @@ impl Block {
     pub fn kind(&self) -> &str {
         self.meta["type"].as_str().unwrap_or_default()
     }
+    pub fn has_connection(&self) -> bool {
+        let config = &self.meta["configuration"];
+        config.as_mapping().is_some_and(|m| m.len() == 1)
+            && config["connection"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
+    }
     pub fn external_file(&self) -> bool {
-        enabled(&self.meta["configuration"]["file_source"])
+        let source = &self.meta["configuration"]["file_source"];
+        if !enabled(source) {
+            return false;
+        }
+        let Ok(ext) = extension(self.language()) else {
+            return true;
+        };
+        let folder = if self.kind() == "custom" {
+            "custom".to_string()
+        } else {
+            format!("{}s", self.kind())
+        };
+        let local = format!("{folder}/{}.{ext}", self.uuid);
+        self.uuid.contains(['/', '\\'])
+            || source.as_mapping().is_none_or(|m| m.len() != 1)
+            || source["path"] != local
     }
 }
 
@@ -65,9 +87,12 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
     project.apply_merge()?;
     validate_retry(&project["retry_config"])?;
     let path = root.join("pipelines").join(id).join("metadata.yaml");
-    let mut doc: Value = serde_yaml_ng::from_str(
-        &fs::read_to_string(path).context("Cannot read pipeline metadata")?,
-    )?;
+    let text = fs::read_to_string(path).context("Cannot read pipeline metadata")?;
+    ensure!(
+        !text.lines().any(|line| line.starts_with("<<<<<<< ")),
+        "Unresolved merge conflict in pipeline metadata"
+    );
+    let mut doc: Value = serde_yaml_ng::from_str(&text)?;
     doc.apply_merge()?;
     ensure!(
         doc["uuid"].is_null() || doc["uuid"] == id,
@@ -354,6 +379,11 @@ pub fn native_parameters(root: &Path, id: &str, blocks: &[Block]) -> Result<Nati
     );
     let mut specs = HashMap::new();
     for b in blocks {
+        ensure!(
+            !b.external_file(),
+            "Block {} uses file_source. Move it to a local block file or use the Mage runtime",
+            b.uuid
+        );
         ensure!(
             !enabled(&b.meta["retry_config"]["retries"]),
             "Block retries require the Mage runtime"

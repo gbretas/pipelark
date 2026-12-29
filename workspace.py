@@ -40,9 +40,16 @@ def local_path(value):
     return path
 
 
+def unique_settings(pairs):
+    settings = dict(pairs)
+    if len(settings) != len(pairs):
+        raise SystemExit("Duplicate workspace alias or setting")
+    return settings
+
+
 def workspace(alias):
     try:
-        aliases = json.loads(os.environ["PIPELARK_WORKSPACES"])
+        aliases = json.loads(os.environ["PIPELARK_WORKSPACES"], object_pairs_hook=unique_settings)
         config = aliases[alias]
     except (KeyError, TypeError, ValueError):
         raise SystemExit("Set PIPELARK_WORKSPACES to a JSON object containing this alias") from None
@@ -127,7 +134,12 @@ def snapshot(project):
                 else:
                     with os.fdopen(fd, "rb", closefd=False) as source:
                         data = source.read(size + 1)
-                    if len(data) != size:
+                    after = os.fstat(fd)
+                    if (
+                        len(data) != size or after.st_size != size
+                        or after.st_mtime_ns != info.st_mtime_ns
+                        or after.st_ctime_ns != info.st_ctime_ns
+                    ):
                         raise SystemExit("Source changed while reading")
                     output.write(data)
                     output.write(bytes(-size % BLOCK))
@@ -181,14 +193,35 @@ def validate(data):
     return entries.values()
 
 
+def read_snapshot(source, size):
+    if size is not None and size > MAX_ARCHIVE:
+        raise SystemExit("Snapshot too large")
+    limit = MAX_ARCHIVE if size is None else size
+    output = io.BytesIO()
+    while output.tell() <= limit:
+        chunk = source.read(min(1024 * 1024, limit + 1 - output.tell()))
+        if not chunk:
+            break
+        output.write(chunk)
+    if output.tell() > MAX_ARCHIVE:
+        raise SystemExit("Snapshot too large")
+    if size is not None and output.tell() != size:
+        raise SystemExit("Incomplete or inconsistent snapshot transfer")
+    return output.getvalue()
+
+
 def transfer(config, data=None):
     if "path" in config:
         path = config["path"]
         if data is None:
             if not path.is_file():
                 raise SystemExit("Expected a regular snapshot file")
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
-                return source.read(MAX_ARCHIVE + 1)
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(path, flags), "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise SystemExit("Expected a regular snapshot file")
+                return read_snapshot(source, info.st_size)
         with NamedTemporaryFile(dir=path.parent) as output:
             output.write(data)
             output.flush()
@@ -210,8 +243,9 @@ def transfer(config, data=None):
     client = boto3.client("s3", config=sdk, **options)
     target = {"Bucket": config["bucket"], "Key": config["key"]}
     if data is None:
-        with closing(client.get_object(**target)["Body"]) as body:
-            return body.read(MAX_ARCHIVE + 1)
+        response = client.get_object(**target)
+        with closing(response["Body"]) as body:
+            return read_snapshot(body, response.get("ContentLength"))
     try:
         client.put_object(**target, Body=data, IfNoneMatch="*")
     except ClientError as error:
