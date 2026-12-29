@@ -312,6 +312,10 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
     respond(
         inventory::inventory(&project.root, project.runtime == "native").map(|mut data| {
             data["version"] = json!(env!("CARGO_PKG_VERSION"));
+            data["team_access"] = json!(access.is_some());
+            data["runtime"] = json!(project.runtime);
+            data["block_limit_seconds"] = json!(project.block_limit);
+            data["mcp_write"] = json!(crate::code_mode::writable());
             data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(
                 access.is_none()

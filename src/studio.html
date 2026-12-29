@@ -84,6 +84,10 @@ nav { overflow:auto; flex:1; margin-bottom:14px }
 .pipeline small { font:11px var(--mono); margin-left:auto; color:inherit; opacity:.75 }
 .pipeline .issue { margin-left:auto; color:var(--amber) }
 #new { min-height:38px; margin:0 4px }
+#connectAgent, #openSettings { margin:4px 4px 0; justify-content:flex-start; padding:0 10px; gap:10px }
+#connectAgent { margin-top:10px }
+#connectAgent svg, #openSettings svg { color:var(--muted) }
+#openSettings small { margin-left:auto; font:10px var(--mono) }
 #shade, #menu, #closeNav { display:none }
 main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 .top { min-height:74px; background:#15181a; border-bottom:1px solid var(--edge); padding:0 24px; gap:16px; flex:none }
@@ -105,8 +109,17 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 .dots { background-color:#101315; background-image:radial-gradient(#293034 .85px,transparent 1px); background-size:18px 18px }
 #empty { flex:1; overflow:auto; padding:32px 20px; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:safe center }
 #empty h2 { margin-top:14px; font-size:clamp(24px,2vw,32px); letter-spacing:-.045em }
-#empty p { color:var(--soft); margin:10px 0 24px; max-width:350px; text-wrap:balance }
-#empty button { min-height:40px; padding:0 18px }
+#empty p { color:var(--soft); margin:10px 0 22px; max-width:430px; text-wrap:balance; overflow-wrap:anywhere }
+#setupActions { justify-content:center; flex-wrap:wrap }
+#setupActions button { min-height:40px; padding:0 16px }
+#setupStatus { flex-wrap:wrap; justify-content:center; margin-top:14px; gap:8px 18px }
+#setupStatus .status { font-weight:450 }
+#projectSetup { width:min(460px,100%); margin-top:24px; color:var(--soft); font-size:13px }
+#projectSetup summary:hover { color:var(--ink) }
+#projectSetup[open] { padding:16px; background:var(--panel); border-radius:12px; border:1px solid var(--line); text-align:left }
+#projectSetup[open] summary { color:var(--ink); font-weight:600 }
+#projectSetup p { margin:16px 0 6px; text-wrap:initial }
+#empty .illustration { max-width:340px; flex:none }
 .illustration { width:min(410px,95%); height:auto; overflow:visible; stroke:none }
 #workspace { flex:1; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:var(--graph-size,clamp(248px,36vh,420px)) minmax(0,1fr); min-height:0 }
 #split { position:absolute; left:0; right:0; bottom:-6px; height:12px; z-index:1; cursor:row-resize; touch-action:none; display:grid; place-items:center }
@@ -273,7 +286,58 @@ dialog p { font-size:13px; color:var(--soft); margin:12px 0 20px }
 dialog label { display:block; font-size:13px; font-weight:580 }
 dialog .actions { margin-top:24px; justify-content:flex-end }
 dialog .notice { margin-top:14px; border-radius:6px }
-#sourceInfo { padding:15px; border-radius:7px; background:var(--bg) }
+#settingsDialog { width:min(760px,96vw); max-width:96vw; max-height:92dvh; padding:0; overflow:hidden }
+#settingsDialog[open] { display:flex; flex-direction:column }
+#settingsDialog header { flex:none; border-bottom:1px solid var(--edge); padding:15px 20px }
+#settingsDialog header > svg { color:var(--teal); width:20px; height:20px }
+#settingsDialog header small { font:11px var(--mono); margin-left:auto }
+.settings-layout { display:grid; grid-template-columns:174px minmax(0,1fr); min-height:0; height:min(480px,75dvh) }
+#settingsNav { padding:16px 10px; background:#131618; border-right:1px solid var(--edge); overflow:auto }
+#settingsNav button { color:var(--soft); width:100%; justify-content:flex-start; margin-bottom:4px; padding:0 11px; min-height:38px }
+#settingsNav button[aria-pressed=true] { color:var(--teal); background:var(--green) }
+#settingsBody { overflow:auto; overscroll-behavior:contain; padding:24px; overflow-wrap:anywhere }
+#settingsBody h3 { font-size:19px; letter-spacing:-.035em; margin:0; line-height:1.3 }
+#settingsBody p { margin:7px 0 16px; line-height:1.6 }
+#settingsBody .eyebrow { display:block; margin:22px 0 9px }
+#settingsBody dl, .preferences { margin:0; padding:12px 15px; background:var(--surface); border:1px solid var(--edge); border-radius:10px; gap:11px 12px }
+#settingsBody dt { color:var(--soft) }
+#settingsBody dl + p { margin-top:16px }
+#settingsBody .actions { flex-wrap:wrap; margin-top:16px; justify-content:flex-start }
+.preferences label { min-height:38px; font-weight:500; color:var(--soft) }
+.preferences select, #createDialog select, #connection, #accessToken {
+  padding:8px 10px; border:1px solid var(--line); border-radius:7px; color:var(--ink); background:#101315; font:inherit;
+}
+.preferences select { width:min(45%,145px) }
+#preferenceNote { display:block; margin-top:7px }
+.copy-line { gap:6px; padding:6px; margin:7px 0; background:var(--bg); border:1px solid var(--line); border-radius:8px }
+.copy-line :is(input,textarea) { padding:4px 5px; min-width:0; width:100%; background:none; border:0; color:var(--ink); font:12px/1.6 var(--mono); resize:none }
+.copy-line :is(input,textarea):focus { outline:1px solid var(--teal); box-shadow:none }
+.copy-line button { font-size:12px; min-height:30px; padding:0 10px }
+#settingsBody .notice { padding:10px 12px }
+#signIn input, #createDialog select, #connection { display:block; width:100%; margin:7px 0 }
+#signIn button { margin-top:12px; width:100% }
+#createDialog label:not(:first-of-type) { margin-top:16px }
+#createDialog small { display:block; overflow-wrap:anywhere }
+#loaderPath { margin-top:16px; gap:8px; padding:10px; font:12px var(--mono); color:var(--teal); border-radius:8px; background:var(--bg); overflow-wrap:anywhere }
+@media (max-width:655px) {
+  #settingsDialog header { padding:12px 14px; gap:7px }
+  #settingsDialog header > svg { display:none }
+  .settings-layout { grid-template-columns:100%; grid-template-rows:auto minmax(0,1fr); height:min(640px,80dvh) }
+  #settingsNav { display:flex; flex-wrap:wrap; gap:4px; padding:8px; border:0; border-bottom:1px solid var(--edge) }
+  #settingsNav button { flex:auto; width:auto; margin:0; font-size:12px; min-height:34px; padding:0 7px; justify-content:center; gap:5px }
+  #settingsBody { padding:18px 14px }
+  #settingsBody dl { grid-template-columns:minmax(0,1fr) minmax(0,1.5fr); padding:11px }
+  .preferences select, #createDialog select { font-size:16px }
+  #empty { padding:20px 14px }
+  #setupActions { max-width:300px }
+  #setupActions button { width:100% }
+  #setupStatus { gap:6px 12px }
+}
+@media (max-height:490px) {
+  #sidebar { overflow:auto }
+  #pipelines { min-height:82px }
+  #empty .illustration { max-width:200px }
+}
 @media (max-width:960px) {
   body { grid-template-columns:minmax(0,1fr) }
   #menu, #closeNav { display:inline-flex }
@@ -349,6 +413,9 @@ dialog .notice { margin-top:14px; border-radius:6px }
     <symbol id="transformer" viewBox="0 0 24 24"><path d="M3 6h3c5 0 7 12 12 12h3M3 18h3q2 0 4-3M14 9q2-3 4-3h3m-3-3 3 3-3 3m0 6 3 3-3 3"/></symbol>
     <symbol id="issue" viewBox="0 0 24 24"><path d="M12 8v5m0 3v.1"/><circle cx="12" cy="12" r="9"/></symbol>
     <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+    <symbol id="sliders" viewBox="0 0 24 24"><path d="M3 6h4m5 0h9M3 18h10m5 0h3"/><circle cx="9.5" cy="6" r="2.5"/><circle cx="15.5" cy="18" r="2.5"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M4 5l8-3 8 3v6q0 7-8 11-8-4-8-11zM9 12l2 2 4-5"/></symbol>
+    <symbol id="plug" viewBox="0 0 24 24"><path d="M9 3v5m6-5v5M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v4"/></symbol>
   </defs>
 </svg>
 <button id="shade" tabindex="-1" aria-label="Close pipelines"></button>
@@ -371,7 +438,8 @@ dialog .notice { margin-top:14px; border-radius:6px }
   <div id="scanResult" role="status" hidden></div>
   <nav id="pipelines" aria-label="Pipelines"></nav>
   <button id="new" disabled><svg><use href="#plus"/></svg>New pipeline</button>
-  <button id="connectAgent" class="ghost" style="margin:8px 4px 0">Connect agent · MCP</button>
+  <button id="connectAgent" class="ghost" aria-haspopup="dialog"><svg><use href="#plug"/></svg>Connect agent · MCP</button>
+  <button id="openSettings" class="ghost" aria-haspopup="dialog" aria-controls="settingsDialog"><svg><use href="#sliders"/></svg>Settings</button>
 </aside>
 <main>
   <header class="row top">
@@ -413,10 +481,32 @@ dialog .notice { margin-top:14px; border-radius:6px }
       <use href="#data_exporter" x="324" y="105" width="22" height="22" stroke="#f4c179"/>
       <path stroke="#72cfbb" d="M122 23v10m-5-5h10m146 115v12m-6-6h12"/>
     </svg>
+    <div class="row" id="setupStatus" hidden>
+      <span class="status" data-state="ready" id="setupRuntime"></span>
+      <span class="status" id="setupSource"></span>
+      <span class="status" id="setupAccess"></span>
+    </div>
     <h2 id="welcome">Opening your workspace…</h2>
     <p id="intro"></p>
-    <button class="primary" id="createFirst" hidden><svg><use href="#plus"/></svg>Create pipeline</button>
-    <button id="retryInspect" hidden>Reload workspace</button>
+    <div class="row" id="setupActions">
+      <button class="primary" id="createFirst" hidden><svg><use href="#plus"/></svg>Create pipeline</button>
+      <button id="retryInspect" hidden><svg><use href="#refreshIcon"/></svg>Reload workspace</button>
+      <button id="setupSettings" aria-haspopup="dialog" hidden><svg><use href="#sliders"/></svg>Workspace settings</button>
+    </div>
+    <details id="projectSetup" hidden>
+      <summary>Try a demo or open an existing project</summary>
+      <p>Stop Studio with Ctrl+C. For a four-block example, run this in a directory where <code>sales-demo</code> does not exist yet.</p>
+      <div class="row copy-line">
+        <textarea readonly rows="2" aria-label="Create and open a demo" spellcheck="false">pipelark init sales-demo &amp;&amp;
+pipelark dev --cwd sales-demo</textarea>
+        <button aria-label="Copy demo command">Copy</button>
+      </div>
+      <p>For an existing project, run this from the folder containing <code>metadata.yaml</code> and <code>pipelines/</code>.</p>
+      <div class="row copy-line">
+        <input readonly aria-label="Open the current project" value="pipelark dev">
+        <button aria-label="Copy project command">Copy</button>
+      </div>
+    </details>
   </section>
   <div id="workspace" hidden>
     <section id="map" class="dots" aria-label="Pipeline plan">
@@ -531,48 +621,144 @@ dialog .notice { margin-top:14px; border-radius:6px }
     <input id="pipelineName" required maxlength="96" pattern="[a-zA-Z0-9_]+" title="Use letters, numbers and underscores" placeholder="daily_orders" autofocus autocomplete="off" spellcheck="false" autocapitalize="off">
     <small>Use letters, numbers and underscores.</small>
     <label for="language">Language</label>
-    <select id="language" style="padding:8px;background:var(--panel);color:inherit">
+    <select id="language">
       <option value="python">Python</option><option value="go">Go</option><option value="rust">Rust</option>
       <option value="typescript">TypeScript</option><option value="shell">Shell</option><option value="sql">SQL</option>
     </select>
-    <input id="connection" aria-label="SQL connection alias" placeholder="Connection alias" hidden>
+    <small id="languageHint"></small>
+    <label for="connection" id="connectionLabel" hidden>SQL connection alias</label>
+    <input id="connection" aria-label="SQL connection alias" pattern="[a-zA-Z0-9_\-]+" placeholder="Alias only" autocomplete="off" spellcheck="false" hidden>
+    <div class="row" id="loaderPath" hidden><svg><use href="#fileIcon"/></svg><span></span></div>
     <div id="createError" class="notice" role="alert"></div>
     <div class="row actions"><button type="button" class="ghost" id="cancelCreate">Cancel</button><button id="submitCreate" class="primary">Create pipeline</button></div>
   </form>
 </dialog>
-<dialog id="agentDialog" aria-labelledby="agentTitle">
-  <h2 id="agentTitle">Connect an agent</h2>
-  <p>Choose Streamable HTTP in your MCP client and paste this local URL. Keep Pipe Studio running.</p>
-  <input id="agentUrl" readonly aria-label="MCP server URL" style="width:100%">
-  <p>Code Mode offers search and execute. Block editing requires explicit operator access.</p>
-  <div class="row actions"><button id="closeAgent">Done</button><button class="primary" id="copyAgent">Copy URL</button></div>
-</dialog>
-<dialog id="sourceDialog" aria-labelledby="sourceTitle">
-  <h2 id="sourceTitle">Pipeline source</h2>
-  <p id="sourceText"></p>
-  <dl id="sourceInfo"></dl>
-  <div class="notice warn" id="sourceError"></div>
-  <div class="row actions"><button id="checkSource">Refresh status</button><button id="closeSource" class="primary">Done</button></div>
+<dialog id="settingsDialog" aria-labelledby="settingsTitle">
+  <header class="row">
+    <svg><use href="#sliders"/></svg><h2 id="settingsTitle">Workspace settings</h2>
+    <small class="clip" id="settingsVersion"></small>
+    <button class="icon" id="closeSettings" aria-label="Close settings" autofocus><svg><use href="#close"/></svg></button>
+  </header>
+  <div class="settings-layout">
+    <div id="settingsNav" role="group" aria-label="Settings sections">
+      <button class="ghost" aria-controls="workspaceSettings"><svg><use href="#folder"/></svg>Workspace</button>
+      <button class="ghost" aria-controls="runtimeSettings"><svg><use href="#activity"/></svg>Runtime</button>
+      <button class="ghost" aria-controls="sourceDialog"><svg><use href="#branch"/></svg>Git sync</button>
+      <button class="ghost" aria-controls="accessSettings"><svg><use href="#shield"/></svg>Access</button>
+      <button class="ghost" aria-controls="agentDialog"><svg><use href="#plug"/></svg>Agent · MCP</button>
+    </div>
+    <div id="settingsBody">
+      <div class="notice warn" id="settingsError" role="alert"></div>
+      <section id="workspaceSettings">
+        <div class="row spread"><h3>Workspace</h3><span class="status" id="setupState" role="status"></span></div>
+        <p id="setupHint"></p>
+        <dl id="workspaceInfo"></dl>
+        <div class="row actions">
+          <button id="settingsCreate" class="primary"><svg><use href="#plus"/></svg>Create pipeline</button>
+          <button id="settingsCheck" title="Check saved files without running blocks">Check sources</button>
+          <button id="settingsReview">Review issues</button>
+          <button id="settingsReload">Reload workspace</button>
+        </div>
+        <span class="eyebrow">Browser preferences</span>
+        <div class="preferences">
+          <label class="row spread">Default plan view<select id="defaultView"><option value="graph">Graph</option><option value="order">Order</option></select></label>
+          <label class="row spread" id="languagePreference">New pipeline language<select id="defaultLanguage"></select></label>
+        </div>
+        <small role="status" id="preferenceNote">Changes apply automatically in this browser.</small>
+      </section>
+      <section id="runtimeSettings" hidden>
+        <h3>Runtime</h3>
+        <p>Blocks run with the worker’s permissions. Check the selected pipeline before running it.</p>
+        <dl id="runtimeInfo"></dl>
+        <div class="row actions" id="scheduleAction"><button id="settingsSchedule"></button></div>
+        <span class="eyebrow">Server configuration</span>
+        <p>Set <code>PIPELARK_PYTHON</code> to the worker interpreter and <code>PIPELARK_BLOCK_LIMIT</code> to a timeout in seconds. A shorter block timeout takes priority.</p>
+        <p>For schedules, set <code>PIPELARK_SCHEDULE_FILE</code> outside the project and run a single Studio process. Start with <code>pipelark dev</code> in the project folder to load these settings.</p>
+      </section>
+      <section id="sourceDialog" hidden>
+        <h3 id="sourceTitle">Pipeline source</h3>
+        <p id="sourceText"></p>
+        <dl id="sourceInfo"></dl>
+        <div class="notice warn" id="sourceError"></div>
+        <div class="row actions"><button id="checkSource">Refresh status</button><button id="closeSource">Done</button></div>
+        <span class="eyebrow">Git sync</span>
+        <p>Use a clean, dedicated clone with an <code>origin</code> remote. Set <code>PIPELARK_GIT_BRANCH</code> to the checked-out branch before starting <code>pipelark dev</code>. Studio only fast-forwards clean checkouts.</p>
+        <p>Keep <code>PIPELARK_GIT_WRITE</code> off unless trusted editors should push changes directly to the branch.</p>
+      </section>
+      <section id="accessSettings" hidden>
+        <h3>Team access</h3>
+        <p id="accessHint"></p>
+        <dl id="accessInfo"></dl>
+        <span class="eyebrow">Access policy</span>
+        <p>Store the policy outside the project. Grant each team only the actions it needs for its pipeline IDs and environment. Restart Studio to apply changes.</p>
+        <div id="policySetup">
+          <p>Example for a staging policy. Adjust the path and environment before starting Studio.</p>
+          <div class="row copy-line">
+            <textarea readonly rows="3" spellcheck="false" aria-label="Example team access configuration">export PIPELARK_ACCESS_FILE=/etc/pipelark/access.yaml
+export PIPELARK_ENVIRONMENT=staging</textarea>
+            <button aria-label="Copy access configuration">Copy</button>
+          </div>
+        </div>
+        <small>Only token hashes belong in the policy. Keep credentials out of URLs, source files and run variables.</small>
+      </section>
+      <section id="agentDialog" hidden>
+        <h3 id="agentTitle">Connect an agent</h3>
+        <p>Choose Streamable HTTP in your MCP client. Keep Studio running while the agent uses this workspace.</p>
+        <label for="agentUrl">Server URL</label>
+        <div class="row copy-line">
+          <input class="mono" id="agentUrl" readonly aria-label="MCP server URL">
+          <button class="primary" id="copyAgent">Copy URL</button>
+        </div>
+        <label for="agentConfig" class="eyebrow">Client JSON</label>
+        <div class="row copy-line">
+          <textarea readonly rows="4" id="agentConfig" spellcheck="false"></textarea>
+          <button id="copyConfig">Copy JSON</button>
+        </div>
+        <p id="agentAccess"></p>
+        <small>Code Mode exposes <code>search</code> and <code>execute</code>. Use Studio or the CLI to start runs.</small>
+        <div class="row actions"><button id="closeAgent">Done</button></div>
+      </section>
+    </div>
+  </div>
 </dialog>
 <script type="module">
 const $ = id => document.getElementById(id);
-$('connectAgent').onclick = () => {
-  $('agentUrl').value = new URL('/mcp', location.origin).href;
-  $('copyAgent').textContent = 'Copy URL';
-  $('agentDialog').showModal();
-};
-$('closeAgent').onclick = () => $('agentDialog').close();
-$('copyAgent').onclick = async () => {
-  const field = $('agentUrl');
+const agentUrl = new URL('/mcp', location.origin).href;
+$('agentUrl').value = agentUrl;
+$('agentConfig').value = JSON.stringify({mcpServers:{pipelark:{url:agentUrl}}}, null, 2);
+for (const button of document.querySelectorAll('.copy-line button')) {
+  const field = button.previousElementSibling, caption = button.textContent;
+  let reset;
+  button.onclick = async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(field.value);
+      button.textContent = 'Copied';
+    } catch {
+      field.focus();
+      field.select();
+      button.textContent = 'Copy manually';
+    }
+    reset = setTimeout(() => button.textContent = caption, 2200);
+  };
+}
+$('defaultLanguage').replaceChildren(...Array.from($('language').options, item => item.cloneNode(true)));
+for (const select of [$('defaultView'), $('defaultLanguage')]) {
+  const key = 'pipelark.' + select.id;
   try {
-    await navigator.clipboard.writeText(field.value);
-    $('copyAgent').textContent = 'Copied';
-  } catch {
-    field.focus();
-    field.select();
-    $('copyAgent').textContent = 'Copy manually';
-  }
-};
+    const saved = localStorage.getItem(key);
+    if (Array.from(select.options).some(item => item.value === saved)) select.value = saved;
+  } catch {}
+  select.onchange = () => {
+    if (select === $('defaultView')) showOrder(select.value === 'order');
+    try {
+      localStorage.setItem(key, select.value);
+      $('preferenceNote').textContent = 'Saved in this browser.';
+    } catch {
+      $('preferenceNote').textContent = 'Browser storage unavailable. Changes apply to this tab until reload.';
+    }
+  };
+}
 const code = $('code'), variables = $('variables'), viewport = $('viewport');
 const svgNS = 'http://www.w3.org/2000/svg';
 const segment = encodeURIComponent;
@@ -613,9 +799,23 @@ $('accessForm').onsubmit = event => {
   $('signIn').close();
   inspect();
 };
-$('language').onchange = () => {
-  $('connection').hidden = $('language').value !== 'sql';
-  $('connection').required = !$('connection').hidden;
+const loaders = {
+  python:['py','Uses the Python interpreter configured for this workspace.'],
+  go:['go','The worker needs the Go toolchain.'],
+  rust:['rs','The worker needs the Rust toolchain.'],
+  typescript:['ts','The worker needs a supported TypeScript runtime.'],
+  shell:['sh','Runs a shell script with the worker’s permissions.'],
+  sql:['sql','Use an alias from PIPELARK_CONNECTIONS. Start with pipelark dev to load connection settings.']
+};
+$('pipelineName').oninput = $('language').onchange = () => {
+  const language = $('language').value, name = $('pipelineName');
+  const [ext, hint] = loaders[language];
+  $('languageHint').textContent = hint;
+  $('connectionLabel').hidden = $('connection').hidden = language !== 'sql';
+  $('connection').disabled = language !== 'sql';
+  $('connection').required = language === 'sql';
+  $('loaderPath').hidden = !name.validity.valid;
+  $('loaderPath').lastElementChild.textContent = 'data_loaders/load_' + name.value + '.' + ext;
 };
 async function api(path, method = 'GET', body, action = 'studio', revision) {
   const headers = { 'X-Pipelark': action };
@@ -652,7 +852,7 @@ function controls() {
   const canRun = current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
     (!gitMode() || (run.sync.revision && !changed()));
   $('new').disabled = $('createFirst').disabled = !canWrite() || inventory?.can_create === false || locked || inspecting;
-  $('new').title = gitMode() ? 'Create new pipelines in the source repository' : 'Create a pipeline';
+  $('new').title = gitMode() ? 'Create new pipelines in the source repository' : inventory?.can_create === false ? 'Creation is restricted by your team policy' : 'Create a pipeline';
   $('refresh').disabled = inspecting || locked;
   $('check').hidden = !inventory?.can_check;
   $('check').disabled = inspecting || locked || dirty();
@@ -661,8 +861,8 @@ function controls() {
   $('start').disabled = !canRun;
   $('start').title = dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
     : plan?.revision ? 'Run ' + short(plan.revision) : 'Run saved block files';
-  $('stop').hidden = !running();
-  $('stop').disabled = locked || run?.state !== 'running' || !online;
+  $('stop').hidden = !running() || current?.run === false;
+  $('stop').disabled = current?.run === false || locked || run?.state !== 'running' || !online;
   $('update').disabled = $('checkSource').disabled = !current || submitting;
   variables.disabled = $('runFields').disabled = submitting || running();
   $('reloadCode').disabled = !file || locked;
@@ -675,6 +875,7 @@ function controls() {
   $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
     : !file?.loaded ? '' : canPublish() ? 'Git · ' + gitBranch() : gitMode() ? 'Read-only · Git' : run?.editing_locked ? 'Read-only during run'
     : !online ? 'Read-only · offline' : file.saved ? 'Saved' : 'Saved on disk';
+  if ($('settingsDialog').open) renderSettings();
 }
 function navigation(open) {
   document.body.classList.toggle('nav-open', open);
@@ -766,11 +967,18 @@ function selectPipeline(p, selected) {
   showSource();
   controls();
   if (!p) {
-    $('welcome').textContent = gitMode() ? 'No pipelines in this checkout' : 'Create your first pipeline';
-    $('intro').textContent = gitMode() ? 'Add a pipeline to the source repository and reload your workspace.'
-      : 'Start with a data loader. Edit the code and run it right here.';
-    $('createFirst').hidden = gitMode();
-    $('retryInspect').hidden = !gitMode();
+    const create = inventory.can_create && !gitMode();
+    $('setupStatus').hidden = $('setupSettings').hidden = false;
+    $('setupRuntime').textContent = label(inventory.runtime) + ' runtime';
+    $('setupSource').textContent = gitMode() ? 'Git sync' : 'Local files';
+    $('setupAccess').textContent = inventory.team_access ? 'Team access' : 'No sign-in';
+    $('welcome').textContent = create ? 'Set up your workspace' : inventory.team_access ? 'No visible pipelines' : 'No pipelines in this checkout';
+    $('intro').textContent = create ? (inventory.team_access ? 'Create a pipeline using an ID assigned to your team.' : 'Choose a language for your first data loader. Review the starter code before you run it.')
+      : inventory.team_access ? 'Ask your operator to check your team’s pipeline IDs and view permissions.'
+      : 'Add a pipeline to the source repository and reload your workspace.';
+    $('createFirst').hidden = !create;
+    $('retryInspect').hidden = create;
+    $('projectSetup').hidden = !!inventory.team_access || gitMode();
     return;
   }
   window.scrollTo(0, 0);
@@ -786,7 +994,7 @@ async function inspect(preferred, check = false) {
     const message = $('scanResult');
     message.hidden = !check;
     if (check) message.textContent = 'Checking saved files…';
-    const result = check ? await api('/api/check', 'POST') : await api('/api/inspect');
+    const result = check ? {...inventory, ...await api('/api/check', 'POST')} : await api('/api/inspect');
     if (check) {
       result.can_check = true;
       for (const p of result.pipelines) p.findings = Object.hasOwn(result.source_issues, p.uuid) ? result.source_issues[p.uuid] : null;
@@ -803,6 +1011,8 @@ async function inspect(preferred, check = false) {
     $('scanResult').hidden = true;
     $('inventoryError').textContent = error.message;
     if (!current) {
+      $('setupStatus').hidden = $('projectSetup').hidden = $('createFirst').hidden = true;
+      $('setupSettings').hidden = false;
       $('welcome').textContent = 'Could not open workspace';
       $('intro').textContent = error.message;
       $('retryInspect').hidden = false;
@@ -814,9 +1024,11 @@ async function inspect(preferred, check = false) {
 }
 $('refresh').onclick = $('retryInspect').onclick = () => inspect();
 $('new').onclick = $('createFirst').onclick = () => {
-  if (!canWrite()) return;
+  if (!canWrite() || !inventory.can_create) return;
   navigation(false);
-  $('createError').textContent = $('pipelineName').value = '';
+  $('createError').textContent = $('pipelineName').value = $('connection').value = '';
+  $('language').value = $('defaultLanguage').value;
+  $('language').onchange();
   $('createDialog').showModal();
 };
 $('cancelCreate').onclick = () => $('createDialog').close();
@@ -824,7 +1036,7 @@ $('createDialog').oncancel = event => { if (creating) event.preventDefault(); };
 $('createForm').onsubmit = async event => {
   event.preventDefault();
   if (creating || !canLeave()) return;
-  if (!canWrite()) {
+  if (!canWrite() || !inventory.can_create) {
     $('createError').textContent = 'This workspace is currently read-only.';
     return;
   }
@@ -833,7 +1045,7 @@ $('createForm').onsubmit = async event => {
   creating = $('submitCreate').disabled = $('cancelCreate').disabled = $('pipelineName').disabled = true;
   controls();
   try {
-    await api('/api/create', 'POST', JSON.stringify({ pipeline, language:$('language').value, connection:$('connection').value }));
+    await api('/api/create', 'POST', JSON.stringify({ pipeline, language:$('language').value, connection:$('connection').disabled ? '' : $('connection').value }));
     $('createDialog').close();
     $('search').value = '';
     reviewOnly = false;
@@ -887,7 +1099,7 @@ async function loadPlan(expected, selected) {
     $('blocksLabel').textContent = countLabel(plan.blocks.length);
     $('showOrder').disabled = $('showGraph').disabled = false;
     drawPlan();
-    showOrder(false);
+    showOrder($('defaultView').value === 'order');
     const findings = current.findings || [];
     let index = 0;
     function showFinding() {
@@ -1232,8 +1444,103 @@ function showSource() {
       ? new Date(sync.checked_at * 1000).toLocaleString('en') : 'Waiting for sync'
   } : { ...runtime, Source:'Local files', 'Git sync':'Off', Repository:inventory?.git ? 'Detected' : 'Not detected' });
 }
-$('source').onclick = () => $('sourceDialog').showModal();
-$('closeSource').onclick = () => $('sourceDialog').close();
+const settings = $('settingsDialog'), sections = $('settingsNav').querySelectorAll('button');
+function openSettings(id) {
+  for (const button of sections) {
+    const section = $(button.getAttribute('aria-controls'));
+    section.hidden = section.id !== id;
+    button.setAttribute('aria-pressed', !section.hidden);
+  }
+  renderSettings();
+  if (!settings.open) settings.showModal();
+  $('settingsBody').scrollTop = 0;
+}
+function renderSettings() {
+  const loaded = !!inventory && !$('inventoryError').textContent;
+  const create = loaded && inventory.can_create && !gitMode();
+  const issues = inventory?.pipelines.filter(p => p.verdict !== 'plannable' || p.findings).length || 0;
+  const total = inventory?.pipelines.length || 0;
+  const review = issues || run?.sync?.error || changed() || (current && !plan && !$('retryPlan').hidden);
+  const waiting = inspecting || (current && (!online || !plan));
+  $('settingsError').textContent = loaded ? '' : 'Workspace data unavailable. Reload the workspace to check the connection.';
+  $('settingsVersion').textContent = loaded ? 'v' + inventory.version : '';
+  $('setupState').textContent = !loaded ? 'Unavailable' : review ? 'Review' : waiting ? 'Checking' : total ? 'Plans ready' : 'Connected';
+  $('setupState').dataset.state = !loaded ? 'failed' : review ? 'busy' : waiting ? 'waiting' : 'ready';
+  $('setupHint').textContent = !loaded ? 'Check your connection and access to this workspace.'
+    : !total ? $('intro').textContent
+    : issues ? issues + (issues === 1 ? ' pipeline needs' : ' pipelines need') + ' review. Check the plan and saved source files.'
+    : review ? 'Review the selected plan and its source before running.'
+    : 'Plans describe execution order. They do not verify dependencies or credentials.';
+  $('workspaceInfo').hidden = !loaded;
+  if (loaded) details($('workspaceInfo'), {
+    'Pipeline plans': inventory.summary.plannable + ' of ' + total + ' plannable',
+    'Saved sources': inventory.source_issues ? inventory.summary.source_issues + ' pipelines with issues' : 'Not checked',
+    Source:gitMode() ? 'Git · ' + gitBranch() : 'Local files',
+    Access:inventory.team_access ? 'Team policy' : 'No sign-in'
+  });
+  $('settingsCreate').hidden = !create;
+  $('settingsCreate').disabled = $('new').disabled;
+  $('settingsCheck').hidden = !loaded || !inventory.can_check || !total;
+  $('settingsCheck').disabled = $('check').disabled;
+  $('settingsReview').hidden = !loaded || !issues;
+  $('settingsReload').hidden = loaded && (create || !!issues || (inventory.can_check && total));
+  $('settingsReload').disabled = $('refresh').disabled || dirty();
+  $('languagePreference').hidden = !create;
+  $('scheduleAction').hidden = !loaded || $('scheduleBox').hidden;
+  $('settingsSchedule').textContent = $('scheduleEdit').textContent;
+  $('policySetup').hidden = !loaded || inventory.team_access;
+  $('agentAccess').textContent = !loaded ? 'Check your workspace access before connecting.'
+    : (inventory.mcp_write ? 'Block editing is enabled on this server. Pipeline permissions apply.' : 'Agents have read-only access.')
+      + (inventory.team_access ? ' Configure bearer authentication in your client’s secure header settings.' : '');
+  for (const button of sections) {
+    button.disabled = !loaded && !['workspaceSettings','agentDialog'].includes(button.getAttribute('aria-controls'));
+  }
+  if (!loaded) {
+    if ($('workspaceSettings').hidden && $('agentDialog').hidden) openSettings('workspaceSettings');
+    return;
+  }
+  const canSchedule = current && inventory.scheduling && current.schedule !== false;
+  details($('runtimeInfo'), {
+    Runtime:label(inventory.runtime),
+    'Global block limit':inventory.block_limit_seconds ? inventory.block_limit_seconds + ' s' : 'Off',
+    Pipeline:current?.uuid, Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust,
+    Scheduling:!inventory.scheduling ? 'Off' : !current ? 'Enabled' : !canSchedule ? 'Restricted'
+      : $('scheduleBox').hidden ? 'Enabled' : $('scheduleState').textContent + ' · ' + zone
+  });
+  $('accessHint').textContent = inventory.team_access
+    ? 'Your team policy limits which pipelines and actions you can use in this environment.'
+    : 'No sign-in is required. Keep Studio on loopback with one trusted operator.';
+  const permissions = ['View'];
+  if (current?.run !== false) permissions.push('Run');
+  if (current?.edit !== false && !gitMode()) permissions.push('Edit');
+  if (canPublish()) permissions.push('Publish');
+  if (canSchedule) permissions.push('Schedule');
+  details($('accessInfo'), {
+    'Team policy':inventory.team_access ? 'Enabled' : 'Off',
+    'Create pipelines':create ? inventory.team_access ? 'Assigned IDs only' : 'Allowed' : gitMode() ? 'Managed in Git' : 'Restricted',
+    Pipeline:current?.uuid, Groups:current?.groups?.join(', ') || null,
+    'Pipeline actions':current ? permissions.join(' · ') : null
+  });
+}
+for (const button of sections) button.onclick = () => openSettings(button.getAttribute('aria-controls'));
+$('openSettings').onclick = $('setupSettings').onclick = () => openSettings('workspaceSettings');
+$('connectAgent').onclick = () => openSettings('agentDialog');
+$('source').onclick = () => openSettings('sourceDialog');
+$('closeSource').onclick = $('closeAgent').onclick = $('closeSettings').onclick = () => settings.close();
+for (const [button, action] of [['settingsCreate','new'], ['settingsCheck','check'], ['settingsSchedule','scheduleEdit'], ['settingsReload','refresh']]) {
+  $(button).onclick = () => {
+    settings.close();
+    navigation(false);
+    $(action).click();
+  };
+}
+$('settingsReview').onclick = () => {
+  settings.close();
+  $('search').value = '';
+  filterPlans(true);
+  navigation(compact.matches);
+  $('pipelines').querySelector('button')?.focus();
+};
 $('checkSource').onclick = () => status();
 $('useRevision').onclick = () => {
   if (!canLeave() || busy() || !changed()) return;
@@ -1397,6 +1704,7 @@ async function loadSchedule(p, refresh = false) {
     $('scheduleToggle').hidden = !schedule.times.length;
     $('scheduleToggle').textContent = schedule.enabled ? 'Pause' : 'Resume';
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
+    if (settings.open) renderSettings();
   } catch (e) { if (current === p) $('actionError').textContent = e.message; }
 }
 function editFields(target, error) {

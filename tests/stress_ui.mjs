@@ -145,7 +145,7 @@ async function exercise(context) {
   assert.equal(await find('#agentUrl').inputValue(), origin + '/mcp');
   assert(!(await find('#agentUrl').isEditable()));
   await page.keyboard.press('Escape');
-  assert(await find('#agentDialog').isHidden());
+  assert(await find('#settingsDialog').isHidden());
   assert.equal(await find('#title').textContent(), 'broken');
   pass(82, 'MCP dialog follows the isolated origin and preserves selection');
 
