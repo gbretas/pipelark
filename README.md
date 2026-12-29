@@ -53,6 +53,38 @@ Python and the tools for the languages you select.
 
 ## CLI benchmarks
 
+### From CSV to a committed database report
+
+One million orders, two pandas branches and a SQLite transaction.
+**Pipelark Beta 3 finished in 415 ms** on an Apple M4 Pro. We checked
+the net sales, order count and missing regions for all 10,000 customers.
+
+| Orders | Pipelark Beta 3 | Mage AI 0.9.78 | Mage time ÷ Pipelark time |
+| --- | ---: | ---: | ---: |
+| 100,000 | 337 ms | 1,349 ms | 4.0× |
+| 1,000,000 | 415 ms | 1,520 ms | 3.7× |
+
+Each number is the median of six fresh CLI processes after a warm-up.
+On one million rows, CSV read through database close took 129 ms and
+252 ms respectively. Pipelark spent another 216 ms importing pandas
+inside the loader. Mage loaded it before entering the block.
+[Method](benchmarks/README.md#csv-to-sqlite) · [Raw timings](benchmarks/orders-results.txt)
+
+### What does reusing a database session save?
+
+On main, [session reuse](docs/connections.md) keeps one connection open
+for 40 SQL blocks in a run. Each block commits separately. We verified
+the server session IDs and all 40 writes on a private Docker network.
+
+| Database | 40 connections | One connection | Reduction in total CLI time |
+| --- | ---: | ---: | ---: |
+| PostgreSQL 16.16 | 321 ms | 227 ms | 29% |
+| MySQL 8.0.46 | 140 ms | 133 ms | 5% |
+
+[Reproduce the comparison](benchmarks/README.md#database-session-reuse) · [Raw timings](benchmarks/sessions-results.txt) · [VPC and private DNS](docs/networking.md)
+
+### Small jobs and startup cost
+
 How long does it take to run four Python blocks from a fresh terminal process?
 On an Apple M4 Pro, Pipelark reached the first block in **about 33 ms**.
 Both CLIs produced the same verified sum and even-number count.

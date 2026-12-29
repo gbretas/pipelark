@@ -81,3 +81,54 @@ matched the expected results in all 13 cases.
 These are CLI replays with in-memory output caching. They do not establish
 equivalence for persisted Mage variables, production datasets, database
 transactions, external services or recovery after a partial write.
+
+## CSV to SQLite
+
+[orders.py](orders.py) uses the published macOS ARM64 Beta 3 executable
+(`0d171f0`) and Mage AI 0.9.78 on the same M4 Pro and Python 3.11.18
+environment as above, with pandas 2.3.3 and SQLite 3.53.1. From the
+repository root, pass the absolute path to the installed binary.
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/python" -B benchmarks/orders.py "$HOME/.local/bin/pipelark"
+```
+
+Both engines read the same synthetic CSV of orders with refunds and
+nullable regions. Two pandas branches sum integer cents, count orders and
+count missing regions. The exporter joins them and commits a fresh SQLite
+table of 10,000 customers. An independent Python accumulator checks every
+customer ID, total and both counts after the process exits. Generation and
+verification are outside the timer. The file cache is warm.
+
+[Raw times](orders-results.txt) are milliseconds. Trial 0 is discarded.
+The next six pairs alternate order. Each column has its own median.
+Startup runs through entry into the loader. Import measures the explicit
+`import pandas` inside the loader. Mage has already imported it by then.
+Read-to-commit covers CSV ingestion, both branches, intermediate handling,
+the join and database commit and close. Shutdown includes the end marker
+and remaining bookkeeping. The full wall clock includes all phases.
+Clock markers add a small amount of file I/O.
+
+## Database session reuse
+
+[sessions.py](sessions.py) compares two Pipelark configurations on the
+same Linux ARM64 Docker host. Use the repository root with local images
+`postgres:16-alpine` and `mysql:8.0`. The Dockerfile installs the drivers
+into a disposable image. The benchmark creates an internal network per
+database, publishes no ports and uses synthetic credentials.
+
+```sh
+docker build --target studio -t pipelark:studio .
+docker build -f benchmarks/database.Dockerfile -t pipelark:dbbench .
+python3 -B benchmarks/sessions.py pipelark:dbbench
+```
+
+Each new CLI process runs 40 SQL blocks using one private DNS name and a
+non-admin database user. Each block inserts one row and commits. Every row
+includes its server session ID. A separate connection checks all 40 row
+IDs and counts distinct sessions after the timer stops. The comparison
+uses a fresh session per block versus one session per alias for that run.
+Trial 0 warms each setting. The next six pairs alternate order.
+[Raw times](sessions-results.txt) are total milliseconds including worker
+startup. The databases use memory-backed volumes. These are local network
+measurements, with no WAN, managed database or durability benchmark implied.
