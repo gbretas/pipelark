@@ -26,6 +26,12 @@ struct Run {
 #[derive(Clone, Default)]
 pub struct Runs(Arc<Mutex<Run>>, Arc<tokio::sync::Mutex<()>>);
 
+impl Runs {
+    pub fn edit(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, tokio::sync::TryLockError> {
+        self.1.clone().try_lock_owned()
+    }
+}
+
 pub async fn start(
     State((project, runs)): State<(Project, Runs)>,
     Path(id): Path<String>,
@@ -43,7 +49,7 @@ pub async fn start(
         )
             .into_response();
     }
-    let Ok(permit) = runs.1.clone().try_lock_owned() else {
+    let Ok(permit) = runs.edit() else {
         return (StatusCode::CONFLICT, "Another run is active").into_response();
     };
     let revision = match project.revision().await {

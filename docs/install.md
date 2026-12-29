@@ -1,8 +1,8 @@
 # Install Pipelark on macOS or Linux
 
 Use a trusted clone of Pipelark and keep your Mage project outside it. Install
-a current stable Rust toolchain (`cargo` and `rustc`), a C toolchain (`cc`) and
-[uv](https://docs.astral.sh/uv/getting-started/installation/) on your `PATH`.
+a stable Rust toolchain (`cargo` and `rustc`), a C toolchain (`cc`) and
+Python 3.11 with any packages imported by your blocks.
 On macOS, the Xcode Command Line Tools provide `cc`. On Linux, use your
 distribution's build tools. You also need Git to clone the repository or
 sync a project. The first install needs network access.
@@ -16,6 +16,34 @@ Run this command from the root of the Pipelark clone as your regular user.
 ```
 
 The script builds `target/release/pipelark` with `cargo build --release --locked`.
+
+Run `target/release/pipelark local` to open Studio on
+[127.0.0.1:6789](http://127.0.0.1:6789). It creates a separate workspace
+in `~/.local/share/pipelark/studio` and inherits only HOME, PATH, LANG and
+PIPELARK_PYTHON. Select a trusted interpreter. To work on an existing
+project, use `target/release/pipelark serve /absolute/project`. This inherits
+the calling environment. Studio assumes a trusted, single-user machine.
+It has no login screen. Never expose it on a shared network. The native
+path does not install Mage, Node or a database.
+
+## Explore a working graph
+
+Create a new directory outside the checkout. The command refuses an
+existing path. The generated `daily_sales` pipeline uses only Python's
+standard library. It reads three fictional orders, calculates revenue and
+unique customers in separate blocks and combines both in a summary.
+No files are exported. Open the terminal running Studio to see the report.
+
+```sh
+target/release/pipelark init ../sales-demo
+target/release/pipelark serve ../sales-demo
+```
+
+## Optional compatibility installation
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run
+`./install.sh --compat` for projects that still need Mage. Only the
+compatibility wrapper below selects that runtime automatically.
 It uses uv to create a Python 3.11 environment in `.local/venv` and install
 [requirements.txt](../requirements.txt). If uv needs to download Python, it
 stores it in `.local/python`. Cargo and uv can reuse their usual caches.
@@ -25,7 +53,7 @@ virtual environment it marked with `.pipelark-managed`. If another environment
 occupies `.local/venv`, use a clean clone. The installer leaves an existing
 `.venv`, your shell configuration and your Mage project alone.
 
-## Local workspace
+## Legacy local workspace
 
 Run `./.local/bin/pipelark local` from the checkout to open the persistent
 workspace without selecting a data project. This mode is provided by the

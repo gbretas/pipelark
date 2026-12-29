@@ -7,6 +7,7 @@ mod plan;
 mod runs;
 mod source;
 mod storage;
+mod studio;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::process::Stdio;
@@ -223,10 +224,34 @@ impl Project {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "Usage: pipelark <inspect|status|history|agent-config|mcp> PROJECT | pipelark serve PROJECT | pipelark sync PROJECT BRANCH | pipelark <plan|run> PROJECT PIPELINE";
+    let local = args.as_slice() == ["local"];
+    if local {
+        #[cfg(unix)]
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new(env::current_exe()?);
+        cmd.env_clear().arg("serve").arg(studio::local_workspace()?);
+        for key in ["HOME", "PATH", "LANG", "PIPELARK_PYTHON"] {
+            if let Some(value) = env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        #[cfg(unix)]
+        return Err(cmd.exec().into());
+        #[cfg(not(unix))]
+        {
+            ensure!(cmd.status()?.success(), "Studio exited with an error");
+            return Ok(());
+        }
+    }
+    let usage = "Usage: pipelark local | pipelark init PROJECT | pipelark <inspect|status|history|agent-config|mcp> PROJECT | pipelark serve PROJECT | pipelark sync PROJECT BRANCH | pipelark <plan|run> PROJECT PIPELINE";
     if matches!(args.as_slice(),[cmd] if cmd=="--help" || cmd=="-h") {
         println!("{usage}");
         return Ok(());
+    }
+    if let [cmd, root] = args.as_slice()
+        && cmd == "init"
+    {
+        return studio::init(std::path::Path::new(root));
     }
     if let [cmd, root] = args.as_slice()
         && cmd == "inspect"
@@ -240,7 +265,7 @@ async fn main() -> Result<()> {
         "Expected an existing Mage project"
     );
     let project = Project {
-        runtime: env::var("PIPELARK_RUNTIME").unwrap_or_else(|_| "mage".into()),
+        runtime: env::var("PIPELARK_RUNTIME").unwrap_or_else(|_| "native".into()),
         block_limit: env::var("PIPELARK_BLOCK_LIMIT")
             .ok()
             .map(|v| v.parse())
@@ -277,7 +302,11 @@ async fn main() -> Result<()> {
                 ensure!(seconds >= 10, "Use a sync interval of at least 10 seconds");
                 tokio::spawn(source::watch(project.clone(), branch, seconds));
             }
-            gateway::serve(project).await
+            match project.runtime.as_str() {
+                "native" => studio::serve(project).await,
+                "mage" => gateway::serve(project).await,
+                _ => bail!("PIPELARK_RUNTIME must be native or mage"),
+            }
         }
         [cmd, _, branch] if cmd == "sync" => {
             println!("{}", source::sync(&project.root, branch).await?);

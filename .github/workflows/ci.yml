@@ -28,7 +28,14 @@ jobs:
           persist-credentials: false
 
       - name: Check embedded editor syntax
-        run: node --check src/editor.js
+        run: |
+          node --check src/editor.js
+          node - <<'JS'
+          const html = require('node:fs').readFileSync('src/studio.html', 'utf8');
+          const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
+          if (!scripts.length) throw new Error('Missing Studio script');
+          for (const [, source] of scripts) new (require('node:vm').Script)(source);
+          JS
 
       - name: Check Rust formatting
         run: cargo fmt --all --check

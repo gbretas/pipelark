@@ -1,0 +1,1170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pipelark Studio</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --bg:#101214; --panel:#171a1d; --surface:#1d2125; --edge:#2c3136; --line:#383e44;
+  --ink:#eff3f5; --soft:#b6c0c8; --muted:#919da7; --teal:#56dfc7; --green:#1f3937;
+  --amber:#f4c179; --red:#ff908d; --blue:#86bcff; --purple:#b8a5ff;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased;
+}
+* { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:#43494e transparent }
+[hidden], .notice:empty { display:none !important }
+body, h1, h2, p, pre { margin:0 }
+body { display:grid; grid-template-columns:clamp(228px,18vw,286px) minmax(0,1fr); height:100vh; height:100dvh; overflow:hidden }
+button, input, textarea { color:inherit; font:inherit }
+button, input { border-radius:7px }
+button {
+  display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:34px;
+  padding:0 12px; border:1px solid var(--line); background:var(--surface); color:var(--soft);
+  font-size:13px; font-weight:550; cursor:pointer; white-space:nowrap; transition:background .14s,color .14s,border-color .14s;
+}
+button:hover:not(:disabled) { background:#292f34; color:white; border-color:#49525a }
+button:disabled { cursor:default; opacity:.47 }
+:focus-visible { outline:2px solid var(--teal); outline-offset:2px }
+svg { display:block; flex:none; width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
+.primary { background:var(--teal); color:#0a2823; border-color:#7cebd5; font-weight:650; box-shadow:0 1px 3px #0003 }
+.primary:hover:not(:disabled) { background:#7aeed9; color:#08241e; border-color:#98fbe9 }
+.danger { color:var(--red); background:#391f22; border-color:#75383b }
+.ghost, .icon { background:transparent; border-color:transparent }
+.icon { padding:0; width:30px; min-height:30px; color:var(--muted); flex:none }
+.icon:hover:not(:disabled), .ghost:hover:not(:disabled) { border-color:transparent }
+.row { display:flex; align-items:center; gap:10px; min-width:0 }
+.spread { justify-content:space-between }
+.clip { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0 }
+.muted, small { color:var(--muted) }
+small { font-size:12px }
+.mono, kbd { font-family:var(--mono) }
+kbd { font-size:11px; color:var(--muted); font-weight:400 }
+h1, h2 { line-height:1.25; font-weight:620; letter-spacing:-.035em; font-size:21px }
+h2 { font-size:18px }
+.eyebrow { font-size:11px; color:var(--muted); font-weight:650; text-transform:uppercase; letter-spacing:.095em }
+.notice { background:#2c2022; color:#ffa5a0; font-size:13px; padding:10px 16px; overflow-wrap:anywhere; max-height:120px; overflow:auto; flex:none }
+.notice.warn { background:#30271d; color:var(--amber) }
+.center { display:grid; place-items:center; text-align:center; padding:24px; color:var(--muted); font-size:13px; overflow-wrap:anywhere }
+#sidebar { background:var(--panel); border-right:1px solid var(--edge); display:flex; flex-direction:column; padding:0 12px 16px; min-height:0 }
+.brand { height:74px; padding:0 7px; font-size:21px; font-weight:690; letter-spacing:-.045em; gap:7px }
+.brand svg { width:36px; height:36px; stroke:none }
+.brand .eyebrow { margin:6px 0 0 2px; font-size:10px; font-weight:600; color:var(--teal); letter-spacing:.12em }
+.search { background:#101315; border:1px solid var(--edge); padding:0 10px; height:36px; border-radius:8px; margin:4px; color:var(--muted); flex:none }
+.search:focus-within, input:focus, #variables:focus { outline:none; border-color:var(--teal); box-shadow:0 0 0 3px #56dfc710 }
+.search input { font-size:13px; background:none; border:0; padding:0; flex:1; min-width:0; outline:none; box-shadow:none; color:var(--ink) }
+::placeholder { color:#818b98; opacity:1 }
+.search kbd { padding:0 5px; border:1px solid var(--line); border-radius:4px }
+.nav-title { margin:20px 3px 7px 10px; gap:7px }
+#count { font:11px var(--mono); background:#272c30; padding:2px 5px; border-radius:5px; color:var(--soft) }
+#refresh { margin-left:auto }
+#refresh svg { width:15px }
+nav { overflow:auto; flex:1; margin-bottom:14px }
+.pipeline { background:none; border:1px solid transparent; width:100%; height:39px; padding:0 10px; gap:10px; justify-content:flex-start; margin-bottom:3px }
+.pipeline:hover:not(:disabled) { background:#202428; border-color:transparent }
+.pipeline[aria-current=true], .pipeline[aria-current=true]:hover { color:#82efda; background:#203633; border-color:#27423e }
+.pipeline > svg { color:var(--muted) }
+.pipeline[aria-current=true] > svg { color:var(--teal) }
+.pipeline small { font:11px var(--mono); margin-left:auto; color:inherit; opacity:.75 }
+.pipeline .issue { margin-left:auto; color:var(--amber) }
+#new { min-height:38px; margin:0 4px }
+#shade, #menu, #closeNav { display:none }
+main { display:flex; flex-direction:column; min-height:0; min-width:0 }
+.top { min-height:74px; background:#15181a; border-bottom:1px solid var(--edge); padding:0 24px; gap:16px; flex:none }
+.top h1 { margin-right:auto }
+#source { max-width:32%; font-size:12px; gap:7px }
+#source.attention { color:var(--amber); background:#362a1c }
+#start, #stop { min-height:37px; padding:0 16px }
+.status { display:inline-flex; align-items:center; gap:7px; font-size:12px; color:var(--soft); font-weight:550; white-space:nowrap }
+.status::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none }
+[data-state=completed], [data-state=ready] { color:var(--teal) }
+[data-state=running] { color:var(--blue) }
+[data-state=failed] { color:var(--red) }
+[data-state=cancelled], [data-state=stopping], [data-state=busy] { color:var(--amber) }
+[data-state=waiting], [data-state=skipped] { color:var(--muted) }
+.status[data-state=running]::before { box-shadow:0 0 0 4px #86bcff25 }
+#revisionBar { padding:8px 22px; background:#2e271d; color:var(--amber); font-size:13px; flex:none }
+#revisionBar button { color:inherit; border-color:#65533a; background:transparent }
+#revisionNote { overflow-wrap:anywhere; max-height:76px; overflow:auto }
+.dots { background-color:#101315; background-image:radial-gradient(#293034 .85px,transparent 1px); background-size:18px 18px }
+#empty { flex:1; overflow:auto; padding:32px 20px; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:safe center }
+#empty h2 { margin-top:14px; font-size:clamp(24px,2vw,32px); letter-spacing:-.045em }
+#empty p { color:var(--soft); margin:10px 0 24px; max-width:350px; text-wrap:balance }
+#empty button { min-height:40px; padding:0 18px }
+.illustration { width:min(410px,95%); height:auto; overflow:visible; stroke:none }
+#workspace { flex:1; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:clamp(248px,36vh,420px) minmax(0,1fr); min-height:0 }
+#map { display:flex; flex-direction:column; min-height:0; position:relative; border-bottom:1px solid var(--edge) }
+.toolbar { padding:14px 20px 0; gap:12px; flex:none }
+.segment { display:flex; padding:3px; background:#15181a; border:1px solid var(--edge); border-radius:9px; box-shadow:0 2px 4px #0002 }
+.segment button { background:none; border:0; font-size:12px; border-radius:5px; padding:0 10px; min-height:27px; color:var(--muted); gap:6px }
+.segment button[aria-pressed=true] { background:#2a3034; color:#f4f5f6; box-shadow:0 1px 3px #0004 }
+.segment svg { width:15px; height:15px }
+#zoom { margin-left:auto }
+#zoom button { padding:0; width:29px }
+#zoom #scale { width:49px; color:var(--soft); font:11px var(--mono) }
+#zoom #fit { border-radius:0 5px 5px 0; border-left:1px solid var(--line); margin-left:3px }
+#viewport { overflow:auto; flex:1; position:relative; cursor:grab; scrollbar-gutter:stable both-edges }
+#viewport.panning { cursor:grabbing; user-select:none }
+#space { position:relative; margin:auto }
+#graph { position:absolute; inset:0 auto auto 0; transform-origin:0 0 }
+#edges { position:absolute; width:100%; height:100%; stroke:#57636a; stroke-width:1.6; overflow:visible }
+#edges .linked { stroke:#58b8a7 }
+.node {
+  position:absolute; display:flex; flex-direction:column; align-items:stretch; gap:9px; padding:12px 14px;
+  border-radius:11px; border-color:#3b4349; background:#1c2024; box-shadow:0 4px 12px #0003; text-align:left;
+}
+.node[aria-pressed=true], .node[aria-pressed=true]:hover {
+  background:#1a2b2a; border-color:var(--teal); box-shadow:0 0 0 3px #56dfc718,0 6px 18px #0004;
+}
+.node.input::before, .node.output::after {
+  content:""; position:absolute; width:7px; height:7px; background:#15191c; border:1.5px solid #64737b;
+  border-radius:50%; top:50%; transform:translateY(-50%);
+}
+.node.input::before { left:-13px; border-radius:1px; transform:translateY(-50%) rotate(45deg); border-width:2px 2px 0 0 }
+.node.output::after { right:-5px }
+.node[aria-pressed=true]::before, .node[aria-pressed=true]::after { border-color:var(--teal); background:var(--green) }
+.node.input::before { background:transparent }
+.block-symbol { display:grid; place-items:center; width:26px; height:26px; border-radius:7px; color:var(--teal); background:#24423f; flex:none }
+[data-kind=data_loader] { color:var(--blue); background:#25394f }
+[data-kind=transformer] { color:var(--purple); background:#37314e }
+[data-kind=data_exporter] { color:var(--amber); background:#473929 }
+.node .row { gap:8px }
+.kind { font-size:12px; font-weight:520; color:var(--soft) }
+.index { font:11px var(--mono); color:var(--muted); margin-left:auto }
+.block-name { font-size:14px; font-weight:600; letter-spacing:-.015em; color:var(--ink) }
+.node .status { font-size:11px; font-weight:450 }
+.node .status::before { width:5px; height:5px }
+#order { flex:1; overflow:auto; margin:14px 20px; border:1px solid var(--edge); background:var(--panel); border-radius:9px }
+.step { display:grid; width:100%; grid-template-columns:24px 26px minmax(120px,1fr) minmax(90px,1fr) auto; text-align:left; padding:6px 12px; border:0; border-radius:0; border-bottom:1px solid var(--edge); align-items:center; gap:10px; background:none }
+.step:last-child { border-bottom:0 }
+.step[aria-pressed=true] { background:var(--green) }
+.step .index { margin:0 }
+#planMessage { flex:1; place-content:center; gap:12px; overflow:auto }
+#planMessage p { max-width:540px; color:var(--soft) }
+.lower { display:grid; grid-template-columns:minmax(0,1fr) clamp(292px,25vw,390px); min-height:0; background:#141719 }
+#editor { display:flex; flex-direction:column; min-height:0; min-width:0 }
+.pane-head { height:54px; padding:0 18px; border-bottom:1px solid var(--edge); background:var(--panel); flex:none; gap:9px }
+.pane-head .file { color:var(--teal); width:18px; height:18px }
+#filename { font:13px var(--mono); margin-right:auto }
+#dirty { width:7px; height:7px; background:var(--amber); border-radius:50%; flex:none }
+#save { min-height:30px; font-size:12px; padding:0 10px }
+#save:not(:disabled) { background:var(--green); color:var(--teal); border-color:#35675f }
+#save kbd { color:inherit; opacity:.75 }
+#editorMessage { flex:1; place-content:center; gap:12px; overflow:auto }
+#buffer { flex:1; position:relative; min-height:0; overflow:hidden; display:flex; --lh:23px }
+#gutter, #paint, #code {
+  margin:0; padding:17px 14px; border:0; font:13px/var(--lh) var(--mono); tab-size:4;
+  white-space:pre; text-align:left; font-variant-ligatures:none; letter-spacing:0; word-spacing:0;
+}
+#gutter { flex:none; padding-right:12px; text-align:right; color:#74818a; min-width:47px; overflow:hidden; user-select:none }
+#writing { position:relative; flex:1; overflow:hidden }
+#paint, #code { position:absolute; inset:0; overflow:auto; width:100%; height:100%; color:#dfe6eb }
+#paint { pointer-events:none; overflow:hidden }
+#code { background:transparent; color:transparent; caret-color:var(--teal); resize:none; outline:0; border-radius:0 }
+#code::selection { background:#5abde74d; color:transparent }
+#buffer:focus-within { box-shadow:inset 0 2px #56dfc71c }
+.keyword { color:#c3a5ff }
+.string { color:#99d9aa }
+.comment { color:#8999a3 }
+.number { color:var(--amber) }
+.decorator { color:var(--teal) }
+.function { color:var(--blue) }
+.foot { border-top:1px solid var(--edge); padding:7px 18px; gap:16px; font-size:11px; color:var(--muted) }
+#fileState { margin-right:auto }
+#workspace.expanded { grid-template-rows:minmax(0,1fr) }
+#workspace.expanded #map, #workspace.expanded #monitor { display:none }
+#workspace.expanded .lower { grid-template-columns:minmax(0,1fr) }
+#monitor { min-height:0; display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--edge) }
+#monitor .pane-head { gap:20px }
+.tab { position:relative; height:100%; padding:0; border:0; border-radius:0; background:none; color:var(--muted); gap:7px }
+.tab[aria-pressed=true], .tab:hover:not(:disabled) { background:none; color:var(--ink) }
+.tab[aria-pressed=true]::after { content:""; position:absolute; inset:auto 0 -1px; height:2px; background:var(--teal) }
+.tab[aria-pressed=true] svg { color:var(--teal) }
+#update { margin-left:auto }
+#execution, #history { min-height:0; overflow:auto; padding:18px; font-size:13px }
+#message { color:var(--soft); margin-top:10px; overflow-wrap:anywhere; white-space:pre-wrap }
+#message[data-state=failed] { color:var(--red) }
+#parts { display:flex; gap:3px; margin-top:12px; height:5px }
+#parts i { flex:1; min-width:0; border-radius:2px; background:#333b40 }
+#parts [data-state=completed], #parts [data-state=running], #parts [data-state=failed], #parts [data-state=cancelled] { background:currentColor }
+#pinned { margin-top:8px; display:block; color:var(--blue) }
+#runSteps { margin-top:10px; color:var(--soft) }
+summary { cursor:pointer; overflow-wrap:anywhere }
+#runSteps .row { padding-top:5px }
+.options { border-top:1px solid var(--edge); padding-top:17px; margin-top:18px }
+.options label { font-size:13px; font-weight:600 }
+#variables, #pipelineName { width:100%; border:1px solid var(--line); background:#101315; border-radius:7px; padding:10px 12px; margin:9px 0 5px }
+#variables { font:12px/1.65 var(--mono); min-height:84px; height:100px; resize:vertical; display:block }
+.options small { display:block; line-height:1.55; margin-top:8px }
+#history { padding-top:5px }
+.event { border-bottom:1px solid var(--edge); padding:13px 0; color:var(--soft) }
+.event summary { list-style:none }
+.event summary::-webkit-details-marker { display:none }
+.event summary:hover { color:white }
+.event summary .row + .row { margin-top:5px; font-size:12px; color:var(--muted) }
+.event[open] svg { transform:rotate(90deg) }
+.event svg { width:14px; height:14px }
+dl { margin:12px 0 0; font-size:12px; display:grid; grid-template-columns:auto minmax(0,1fr); gap:7px 16px }
+dt { color:var(--muted) }
+dd { margin:0; text-align:right; overflow-wrap:anywhere; font-family:var(--mono) }
+dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:24px; width:min(425px,92vw); box-shadow:0 20px 90px #000a }
+dialog::backdrop { background:#060809b8; backdrop-filter:blur(4px) }
+dialog p { font-size:13px; color:var(--soft); margin:12px 0 20px }
+dialog label { display:block; font-size:13px; font-weight:580 }
+dialog .actions { margin-top:24px; justify-content:flex-end }
+dialog .notice { margin-top:14px; border-radius:6px }
+#sourceInfo { padding:15px; border-radius:7px; background:var(--bg) }
+@media (max-width:960px) {
+  body { grid-template-columns:minmax(0,1fr) }
+  #menu, #closeNav { display:inline-flex }
+  #menu { width:auto; padding:0 2px; gap:6px }
+  #menu .mark { width:27px; height:27px; stroke:none }
+  #closeNav { margin-left:auto }
+  #sidebar { display:none; position:fixed; inset:0 auto 0 0; width:min(290px,90vw); z-index:4 }
+  body.nav-open #sidebar { display:flex }
+  body.nav-open #shade { display:block; position:fixed; inset:0; background:#0009; z-index:3; border:0; border-radius:0 }
+  .top { padding:0 16px; min-height:62px; gap:12px }
+}
+@media (max-width:760px) {
+  body { height:auto; min-height:100vh; min-height:100dvh; overflow:auto }
+  .top { padding:0 12px; gap:8px; position:sticky; top:0; z-index:2 }
+  h1 { font-size:17px }
+  #source { width:32px; padding:0 }
+  #source span, #source svg:last-child, #start span, #stop span, #save kbd, .step small, #blocksLabel { display:none }
+  #start, #stop { padding:0 12px }
+  #workspace { grid-template-rows:240px auto }
+  .toolbar { padding:12px 12px 0; gap:4px }
+  .segment button { padding:0 7px }
+  #order { margin:10px }
+  .step { grid-template-columns:20px 26px minmax(0,1fr) auto; gap:6px; padding:8px }
+  .step .block-name { font-size:12px }
+  .lower { display:flex; flex-direction:column }
+  #editor { height:max(330px,50dvh) }
+  #workspace.expanded #editor { height:calc(100dvh - 62px) }
+  #monitor { border:0; border-top:1px solid var(--edge) }
+  #monitor, #actionError, #statusError { scroll-margin-top:62px }
+  #execution, #history { overflow:visible }
+  .pane-head { padding:0 12px; gap:7px }
+  #gutter { min-width:33px; padding:17px 6px }
+  #paint, #code { padding:17px 6px }
+  #revisionBar { padding:8px 12px }
+  input, #pipelineName, #variables { font-size:16px }
+}
+@media (max-height:670px) and (min-width:761px) {
+  #workspace:not(.expanded) { grid-template-rows:210px minmax(280px,1fr); overflow:auto }
+  .top { min-height:56px }
+  .toolbar { padding-top:8px }
+}
+@media (forced-colors:active) { #paint { display:none } #code { color:CanvasText } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0">
+  <defs>
+    <symbol id="bird" viewBox="0 0 48 48">
+      <path fill="#2ba68e" d="M3 17 22 21 33 11 27 29 14 34Z"/>
+      <path fill="#78f2d8" d="M3 3 26 15 34 23 22 29Z"/>
+      <path fill="#39c4ab" d="M3 3 22 29 17 20Z"/>
+      <path fill="#57dfc4" d="M3 43 21 26 31 15Q36 10 41 15L47 18 40 19 34 28Q31 32 24 33L17 34Z"/>
+      <path fill="#1a927e" d="m3 43 18-17 13 2-17 6Z"/>
+      <circle cx="37" cy="16.5" r="1.45" fill="#14332f"/>
+    </symbol>
+    <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="flow" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1.5"/><path d="M6 9v6a3 3 0 0 0 3 3h6M9 6h6"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/></symbol>
+    <symbol id="listIcon" viewBox="0 0 24 24"><path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="refreshIcon" viewBox="0 0 24 24"><path d="M20 10A8 8 0 1 0 19 17M20 4v6h-6"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><path d="M6 3v12m3 3q9 0 9-9"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="fitIcon" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="fileIcon" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="activity" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="historyIcon" viewBox="0 0 24 24"><path d="M3 4v6h6m-6 0a9 9 0 1 1 2 8M12 7v5l3 2"/></symbol>
+    <symbol id="data_loader" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="data_exporter" viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="transformer" viewBox="0 0 24 24"><path d="M3 6h3c5 0 7 12 12 12h3M3 18h3q2 0 4-3M14 9q2-3 4-3h3m-3-3 3 3-3 3m0 6 3 3-3 3"/></symbol>
+    <symbol id="issue" viewBox="0 0 24 24"><path d="M12 8v5m0 3v.1"/><circle cx="12" cy="12" r="9"/></symbol>
+    <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  </defs>
+</svg>
+<button id="shade" tabindex="-1" aria-label="Close pipelines"></button>
+<aside id="sidebar">
+  <div class="brand row"><svg aria-hidden="true"><use href="#bird"/></svg>Pipelark<span class="eyebrow">Studio</span>
+    <button id="closeNav" class="icon" aria-label="Close pipelines"><svg><use href="#close"/></svg></button>
+  </div>
+  <label class="row search"><svg><use href="#searchIcon"/></svg>
+    <input type="search" id="search" placeholder="Search pipelines" aria-label="Search pipelines" autocomplete="off" spellcheck="false"><kbd>/</kbd>
+  </label>
+  <div class="row nav-title"><span class="eyebrow">Pipelines</span><span id="count">0</span>
+    <button id="refresh" class="icon" title="Reload workspace" aria-label="Reload workspace"><svg><use href="#refreshIcon"/></svg></button>
+  </div>
+  <div class="notice" id="inventoryError" role="alert"></div>
+  <nav id="pipelines" aria-label="Pipelines"></nav>
+  <button id="new" disabled><svg><use href="#plus"/></svg>New pipeline</button>
+</aside>
+<main>
+  <header class="row top">
+    <button id="menu" class="icon" aria-label="Open pipelines" aria-controls="sidebar" aria-expanded="false">
+      <svg><use href="#panel"/></svg><svg class="mark"><use href="#bird"/></svg>
+    </button>
+    <h1 id="title" class="clip">Workspace</h1>
+    <button id="source" class="ghost" title="Pipeline source" aria-label="Pipeline source" disabled>
+      <svg><use id="sourceIcon" href="#folder"/></svg><span id="sourceLabel" class="clip">Local files</span><svg><use href="#down"/></svg>
+    </button>
+    <button id="start" class="primary" aria-label="Run pipeline" title="Run saved pipeline" disabled hidden>
+      <svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l14-8Z"/></svg>Run <span>pipeline</span>
+    </button>
+    <button id="stop" class="danger" aria-label="Stop run" hidden><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>Stop <span>run</span></button>
+  </header>
+  <div id="statusError" class="notice" role="alert"></div>
+  <div id="actionError" class="notice" role="alert"></div>
+  <div id="revisionBar" class="row spread" hidden>
+    <span id="revisionNote"></span><button id="useRevision">Use revision</button>
+  </div>
+  <section id="empty" class="dots">
+    <svg class="illustration" viewBox="0 0 410 174" aria-hidden="true">
+      <defs>
+        <radialGradient id="halo"><stop stop-color="#56dfc7" stop-opacity=".18"/><stop offset="1" stop-color="#56dfc7" stop-opacity="0"/></radialGradient>
+        <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#23473f"/><stop offset="1" stop-color="#142826"/></linearGradient>
+      </defs>
+      <ellipse fill="url(#halo)" cx="205" cy="87" rx="186" ry="132"/>
+      <g stroke="#33554f" stroke-width="1">
+        <circle cx="205" cy="87" r="63"/><circle cx="205" cy="87" r="84" stroke-dasharray="2 6"/>
+        <path d="M0 58h98c34 0 24 29 58 29h97c36 0 22 29 58 29h99M55 125h49c31 0 19-38 52-38m97 0c37 0 23-42 60-42h36"/>
+      </g>
+      <g fill="#192323" stroke="#3d5d57" stroke-width="1.3">
+        <rect x="53" y="37" width="42" height="42" rx="12"/><rect x="314" y="95" width="42" height="42" rx="12"/>
+        <rect x="159" y="41" width="92" height="92" rx="26" fill="url(#tile)" stroke="#50b39e"/>
+        <circle cx="92" cy="125" r="4"/><circle cx="322" cy="45" r="4"/>
+      </g>
+      <use href="#bird" x="174" y="54" width="62" height="62"/>
+      <use href="#data_loader" x="63" y="47" width="22" height="22" stroke="#86bcff"/>
+      <use href="#data_exporter" x="324" y="105" width="22" height="22" stroke="#f4c179"/>
+      <path stroke="#72cfbb" d="M122 23v10m-5-5h10m146 115v12m-6-6h12"/>
+    </svg>
+    <h2 id="welcome">Opening your workspace…</h2>
+    <p id="intro"></p>
+    <button class="primary" id="createFirst" hidden><svg><use href="#plus"/></svg>Create pipeline</button>
+    <button id="retryInspect" hidden>Reload workspace</button>
+  </section>
+  <div id="workspace" hidden>
+    <section id="map" class="dots" aria-label="Pipeline plan">
+      <div class="row toolbar">
+        <div class="segment" aria-label="Plan view">
+          <button id="showGraph" aria-pressed="true"><svg><use href="#flow"/></svg>Graph</button>
+          <button id="showOrder" aria-pressed="false"><svg><use href="#listIcon"/></svg>Order</button>
+        </div>
+        <small id="blocksLabel"></small>
+        <div id="zoom" class="segment">
+          <button id="out" aria-label="Zoom out" title="Zoom out"><svg><use href="#minus"/></svg></button>
+          <button id="scale" title="Reset zoom">100%</button>
+          <button id="in" aria-label="Zoom in" title="Zoom in"><svg><use href="#plus"/></svg></button>
+          <button id="fit" title="Fit graph" aria-label="Fit graph"><svg><use href="#fitIcon"/></svg></button>
+        </div>
+      </div>
+      <div id="viewport" hidden><div id="space"><div id="graph"></div></div></div>
+      <div id="order" hidden></div>
+      <div id="planMessage" class="center"><p id="planText" role="status"></p><button id="retryPlan" hidden>Reload plan</button></div>
+    </section>
+    <div class="lower">
+      <section id="editor" aria-label="Python editor">
+        <div class="row pane-head">
+          <svg class="file"><use href="#fileIcon"/></svg><span id="filename" class="clip mono">Python</span>
+          <span id="dirty" title="Unsaved changes" hidden></span>
+          <button id="reloadCode" class="icon" title="Reload file" aria-label="Reload file" disabled><svg><use href="#refreshIcon"/></svg></button>
+          <button id="save" title="Save changes" disabled>Save <kbd id="shortcut">⌘ S</kbd></button>
+          <button id="expand" class="icon" aria-pressed="false" title="Expand editor" aria-label="Expand editor"><svg><use href="#fitIcon"/></svg></button>
+        </div>
+        <div id="editError" class="notice" role="alert"></div>
+        <div id="editorMessage" class="center">Select a block to see its code.</div>
+        <div id="buffer" hidden>
+          <pre id="gutter" aria-hidden="true"></pre>
+          <div id="writing">
+            <pre id="paint" aria-hidden="true"></pre>
+            <textarea id="code" aria-label="Python source" wrap="off" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" readonly></textarea>
+          </div>
+        </div>
+        <footer class="row foot">
+          <span id="fileState" class="clip" role="status"></span><span id="position"></span><span>Spaces 4</span><span>Python</span>
+        </footer>
+      </section>
+      <section id="monitor" aria-label="Run monitor">
+        <div class="row pane-head">
+          <button id="runTab" class="tab" aria-pressed="true"><svg><use href="#activity"/></svg>Run</button>
+          <button id="historyTab" class="tab" aria-pressed="false"><svg><use href="#historyIcon"/></svg>History</button>
+          <button id="update" class="icon" aria-label="Refresh status" title="Refresh status"><svg><use href="#refreshIcon"/></svg></button>
+        </div>
+        <div id="execution">
+          <div class="row spread"><span id="state" class="status">Checking</span><small id="progress"></small></div>
+          <div id="parts" aria-hidden="true"></div>
+          <p id="message" role="status"></p>
+          <small id="pinned" class="mono" hidden></small>
+          <details id="runSteps" hidden><summary>Run order</summary><div id="actualOrder"></div></details>
+          <div class="options">
+            <div class="row spread"><label for="variables">Run variables</label><small>JSON</small></div>
+            <textarea id="variables" rows="4" placeholder='{&#10;  "batch_size": 500&#10;}' spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="hint"></textarea>
+            <div class="notice" id="variableError" role="alert"></div>
+            <small id="hint">Optional overrides for one run. Keep credentials out.</small>
+          </div>
+        </div>
+        <div id="history" hidden></div>
+      </section>
+    </div>
+  </div>
+</main>
+<dialog id="createDialog" aria-labelledby="createTitle">
+  <form id="createForm">
+    <h2 id="createTitle">New pipeline</h2>
+    <p>Start with a single Python data loader.</p>
+    <label for="pipelineName">Pipeline ID</label>
+    <input id="pipelineName" required maxlength="96" pattern="[a-zA-Z0-9_]+" title="Use letters, numbers and underscores" placeholder="daily_orders" autofocus autocomplete="off" spellcheck="false" autocapitalize="off">
+    <small>Use letters, numbers and underscores.</small>
+    <div id="createError" class="notice" role="alert"></div>
+    <div class="row actions"><button type="button" class="ghost" id="cancelCreate">Cancel</button><button id="submitCreate" class="primary">Create pipeline</button></div>
+  </form>
+</dialog>
+<dialog id="sourceDialog" aria-labelledby="sourceTitle">
+  <h2 id="sourceTitle">Pipeline source</h2>
+  <p id="sourceText"></p>
+  <dl id="sourceInfo"></dl>
+  <div class="notice warn" id="sourceError"></div>
+  <div class="row actions"><button id="checkSource">Refresh status</button><button id="closeSource" class="primary">Done</button></div>
+</dialog>
+<script type="module">
+const $ = id => document.getElementById(id);
+const code = $('code'), variables = $('variables'), viewport = $('viewport');
+const svgNS = 'http://www.w3.org/2000/svg';
+const segment = encodeURIComponent;
+const short = sha => sha?.slice(0, 9) || '—';
+const active = run => run?.state === 'running' || run?.state === 'stopping';
+const label = state => state.charAt(0).toUpperCase() + state.slice(1);
+const countLabel = n => n + (n === 1 ? ' block' : ' blocks');
+function element(tag, cls, value) {
+  const item = document.createElement(tag);
+  if (cls) item.className = cls;
+  if (value != null) item.textContent = value;
+  return item;
+}
+function icon(name) {
+  const svg = document.createElementNS(svgNS, 'svg');
+  const use = document.createElementNS(svgNS, 'use');
+  use.setAttribute('href', '#' + name);
+  svg.setAttribute('aria-hidden', 'true');
+  svg.append(use);
+  return svg;
+}
+function details(list, fields) {
+  list.replaceChildren();
+  for (const [name, value] of Object.entries(fields)) {
+    if (value != null) list.append(element('dt', '', name), element('dd', '', value));
+  }
+}
+function badge(item, state, attempts = 0) {
+  const text = label(state) + (attempts > 1 ? ' · attempt ' + attempts : '');
+  if (item.textContent !== text) item.textContent = text;
+  item.dataset.state = state;
+}
+async function api(path, method = 'GET', body, action = 'studio', revision) {
+  const headers = { 'X-Pipelark': action };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (revision) headers['X-Pipelark-Revision'] = revision;
+  const response = await fetch(path, {
+    method, headers, body, mode:'same-origin', redirect:'error', cache:'no-store'
+  });
+  if (!response.ok) {
+    const reason = await response.text();
+    throw Error(reason || (response.status === 409 ? 'The worker is busy or the run has changed.' : 'Request failed (' + response.status + ').'));
+  }
+  if (method === 'GET') return response.json();
+}
+
+let inventory, current, plan, run, file, timer;
+let inspecting = false, creating = false, submitting = false, online = false;
+let statusRequest = 0, historyRequest = 0;
+const dirty = () => !!file?.loaded && file.value !== code.value;
+const gitBranch = () => run?.git_branch ?? inventory?.git_branch;
+const gitMode = () => gitBranch() != null || !!plan?.revision;
+const busy = () => active(run) || run?.busy;
+const running = () => active(run) && run.pipeline === current?.uuid;
+const changed = () => !!run?.sync?.revision && run.sync.revision !== plan?.revision;
+const canLeave = () => !file?.saving && !submitting && !creating &&
+  (!dirty() || confirm('Discard unsaved changes to ' + file.uuid + '.py?'));
+const canWrite = () => !!inventory && !gitMode() && !busy() && (!current || online);
+function controls() {
+  const locked = submitting || creating || file?.saving;
+  const canRun = plan && online && !busy() && !dirty() && !locked &&
+    (!gitMode() || (run.sync.revision && !changed()));
+  $('new').disabled = $('createFirst').disabled = !canWrite() || locked || inspecting;
+  $('new').title = gitMode() ? 'Git mode is read-only' : 'Create a pipeline';
+  $('refresh').disabled = inspecting || locked;
+  $('source').disabled = !inventory;
+  $('start').hidden = !current || running();
+  $('start').disabled = !canRun;
+  $('start').title = dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
+    : plan?.revision ? 'Run ' + short(plan.revision) : 'Run saved Python files';
+  $('stop').hidden = !running();
+  $('stop').disabled = locked || run?.state !== 'running' || !online;
+  $('update').disabled = $('checkSource').disabled = !current || submitting;
+  variables.disabled = submitting || running();
+  $('reloadCode').disabled = !file || locked;
+  $('save').hidden = gitMode();
+  code.readOnly = !file?.loaded || !canWrite() || !!locked;
+  $('save').disabled = code.readOnly || !dirty();
+  $('dirty').hidden = !dirty();
+  $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
+    : !file?.loaded ? '' : gitMode() ? 'Read-only · Git' : busy() ? 'Read-only during run'
+    : !online ? 'Read-only · offline' : file.saved ? 'Saved' : 'Saved on disk';
+}
+function navigation(open) {
+  document.body.classList.toggle('nav-open', open);
+  $('menu').setAttribute('aria-expanded', open);
+  document.querySelector('main').inert = open;
+  if (open) $('search').focus();
+}
+$('menu').onclick = () => navigation(true);
+$('closeNav').onclick = $('shade').onclick = () => navigation(false);
+const compact = matchMedia('(max-width:960px)');
+compact.addEventListener('change', () => navigation(false));
+function listPipelines() {
+  const query = $('search').value.trim().toLowerCase();
+  const items = inventory?.pipelines ?? [];
+  $('count').textContent = items.length;
+  const nav = $('pipelines');
+  nav.replaceChildren();
+  for (const p of items) {
+    if (!p.uuid.toLowerCase().includes(query)) continue;
+    const button = element('button', 'pipeline');
+    button.setAttribute('aria-current', p.uuid === current?.uuid);
+    button.append(icon('flow'), element('span', 'clip', p.uuid));
+    button.title = p.uuid + ' · ' + (p.reason || countLabel(p.executable_blocks));
+    if (p.verdict === 'plannable') button.append(element('small', '', p.executable_blocks));
+    else {
+      const warning = icon('issue');
+      warning.classList.add('issue');
+      button.append(warning);
+    }
+    button.onclick = () => {
+      if (current !== p && !canLeave()) return;
+      navigation(false);
+      if (current !== p) selectPipeline(p);
+    };
+    nav.append(button);
+  }
+  if (!nav.childElementCount) nav.append(element('p', 'center', items.length ? 'No matching pipelines' : 'No pipelines yet'));
+}
+$('search').oninput = listPipelines;
+$('search').onkeydown = event => {
+  if (event.key === 'Enter') $('pipelines').querySelector('button')?.click();
+};
+function selectPipeline(p) {
+  clearTimeout(timer);
+  ++statusRequest;
+  ++historyRequest;
+  current = p;
+  plan = run = null;
+  online = false;
+  variables.value = '';
+  $('variableError').textContent = $('actionError').textContent = $('statusError').textContent = '';
+  $('history').replaceChildren();
+  $('runSteps').open = false;
+  $('execution').scrollTop = 0;
+  $('title').textContent = $('title').title = p?.uuid || 'Workspace';
+  document.title = p ? p.uuid + ' · Pipelark Studio' : 'Pipelark Studio';
+  $('workspace').hidden = !p;
+  $('empty').hidden = !!p;
+  expand(false);
+  switchTab(false);
+  if (p) loadPlan();
+  else resetPlan();
+  listPipelines();
+  showSource();
+  controls();
+  if (!p) {
+    $('welcome').textContent = gitMode() ? 'No pipelines in this checkout' : 'Create your first pipeline';
+    $('intro').textContent = gitMode() ? 'Add a pipeline to the source repository and reload your workspace.'
+      : 'Start with a Python data loader. Edit the code and run it right here.';
+    $('createFirst').hidden = gitMode();
+    $('retryInspect').hidden = !gitMode();
+    return;
+  }
+  window.scrollTo(0, 0);
+  status();
+}
+async function inspect(preferred) {
+  if (inspecting) return;
+  inspecting = true;
+  $('inventoryError').textContent = '';
+  controls();
+  try {
+    const result = await api('/api/inspect');
+    if (!preferred && !canLeave()) return;
+    inventory = result;
+    const items = inventory.pipelines;
+    const id = preferred ?? current?.uuid;
+    selectPipeline(items.find(p => p.uuid === id) ?? items.find(p => p.verdict === 'plannable') ?? items[0]);
+  } catch (error) {
+    $('inventoryError').textContent = error.message;
+    if (!current) {
+      $('welcome').textContent = 'Could not open workspace';
+      $('intro').textContent = error.message;
+      $('retryInspect').hidden = false;
+    } else $('actionError').textContent = 'Could not reload workspace. ' + error.message;
+  } finally {
+    inspecting = false;
+    controls();
+  }
+}
+$('refresh').onclick = $('retryInspect').onclick = () => inspect();
+$('new').onclick = $('createFirst').onclick = () => {
+  if (!canWrite()) return;
+  navigation(false);
+  $('createError').textContent = $('pipelineName').value = '';
+  $('createDialog').showModal();
+};
+$('cancelCreate').onclick = () => $('createDialog').close();
+$('createDialog').oncancel = event => { if (creating) event.preventDefault(); };
+$('createForm').onsubmit = async event => {
+  event.preventDefault();
+  if (creating || !canLeave()) return;
+  if (!canWrite()) {
+    $('createError').textContent = 'This workspace is currently read-only.';
+    return;
+  }
+  const pipeline = $('pipelineName').value;
+  $('createError').textContent = '';
+  creating = $('submitCreate').disabled = $('cancelCreate').disabled = $('pipelineName').disabled = true;
+  controls();
+  try {
+    await api('/api/create', 'POST', JSON.stringify({ pipeline }));
+    $('createDialog').close();
+    $('search').value = '';
+    await inspect(pipeline);
+  } catch (error) {
+    $('createError').textContent = error.message;
+  } finally {
+    creating = $('submitCreate').disabled = $('cancelCreate').disabled = $('pipelineName').disabled = false;
+    controls();
+  }
+};
+
+const kinds = new Map([
+  ['data_loader', 'Data loader'], ['transformer', 'Transformer'],
+  ['data_exporter', 'Data exporter'], ['custom', 'Custom']
+]);
+const cards = new Map();
+const links = [];
+let graphWidth, graphHeight, zoom;
+let planRequest = 0;
+function resetPlan() {
+  ++planRequest;
+  plan = null;
+  cards.clear();
+  links.length = 0;
+  $('graph').replaceChildren();
+  $('order').replaceChildren();
+  $('planMessage').hidden = $('retryPlan').hidden = true;
+  $('blocksLabel').textContent = '';
+  $('showOrder').disabled = $('showGraph').disabled = true;
+  showOrder(false);
+  clearEditor();
+  showProgress();
+}
+async function loadPlan(expected, selected) {
+  resetPlan();
+  const request = planRequest;
+  $('planMessage').hidden = false;
+  $('planText').textContent = 'Loading plan…';
+  $('useRevision').hidden = true;
+  controls();
+  try {
+    const result = await api('/api/plan/' + segment(current.uuid));
+    if (request !== planRequest) return;
+    if (expected && result.revision !== expected) throw Error('Another revision is available. Review the latest commit before running.');
+    if (!result.blocks.length) throw Error('This pipeline has no executable blocks.');
+    plan = result;
+    $('planMessage').hidden = true;
+    $('blocksLabel').textContent = countLabel(plan.blocks.length);
+    $('showOrder').disabled = $('showGraph').disabled = false;
+    drawPlan();
+    showOrder(false);
+    openBlock(cards.has(selected) ? selected : plan.blocks[0].uuid);
+  } catch (error) {
+    if (request !== planRequest) return;
+    plan = null;
+    $('planText').textContent = error.message || current.reason;
+    $('planMessage').hidden = $('retryPlan').hidden = false;
+  }
+  showProgress();
+  showSource();
+  controls();
+}
+$('retryPlan').onclick = () => loadPlan();
+function showOrder(order) {
+  $('showGraph').setAttribute('aria-pressed', !order);
+  $('showOrder').setAttribute('aria-pressed', order);
+  $('order').hidden = !order || !plan;
+  viewport.hidden = $('zoom').hidden = order || !plan;
+  if (!viewport.hidden) layout();
+}
+$('showGraph').onclick = () => showOrder(false);
+$('showOrder').onclick = () => showOrder(true);
+function drawPlan() {
+  const width = 202, height = 108, dx = 290, dy = 128;
+  const columns = [];
+  const edges = document.createElementNS(svgNS, 'svg');
+  edges.id = 'edges';
+  edges.setAttribute('aria-hidden', 'true');
+  $('graph').append(edges);
+  // The planner returns parents first. Siblings share a column and keep execution order.
+  plan.blocks.forEach((block, index) => {
+    const parents = block.upstream.map(id => cards.get(id));
+    const column = parents.reduce((level, p) => Math.max(level, p.column + 1), 0);
+    const card = { block, parents, column, index };
+    cards.set(block.uuid, card);
+    (columns[column] ??= []).push(card);
+  });
+  const rows = Math.max(...columns.map(c => c.length));
+  const bypass = [...cards.values()].some(c => c.parents.some(p => c.column > p.column + 1));
+  const margin = bypass ? 26 : 0;
+  graphWidth = (columns.length - 1) * dx + width;
+  graphHeight = (rows - 1) * dy + height + margin;
+  for (const column of columns) {
+    column.forEach((card, i) => {
+      card.x = card.column * dx;
+      card.y = margin + (i + (rows - column.length) / 2) * dy;
+    });
+  }
+  for (const card of cards.values()) {
+    const { block, parents, index, x, y } = card;
+    const kind = kinds.has(block.kind) ? block.kind : 'custom';
+    const type = element('span', 'block-symbol');
+    type.dataset.kind = kind;
+    type.append(icon(kind === 'custom' ? 'fileIcon' : kind));
+    const number = element('span', 'index', String(index + 1).padStart(2, '0'));
+    const name = element('span', 'block-name clip', block.uuid);
+    const header = element('span', 'row');
+    header.append(type, element('span', 'kind', kinds.get(kind)), number);
+    card.node = element('button', 'node');
+    card.step = element('button', 'step');
+    const inputs = parents.length ? 'From ' + block.upstream.join(', ') : 'No inputs';
+    card.node.append(header, name, element('span', 'status'));
+    card.step.append(number.cloneNode(true), type.cloneNode(true), name.cloneNode(true),
+      element('small', 'clip', inputs), element('span', 'status'));
+    for (const button of [card.node, card.step]) {
+      button.title = block.uuid + ' · ' + kinds.get(kind) + ' · ' + inputs + (block.timeout ? ' · ' + block.timeout + 's timeout' : '');
+      button.onclick = () => {
+        if (file?.uuid !== block.uuid && canLeave()) openBlock(block.uuid);
+      };
+    }
+    Object.assign(card.node.style, { left:x+'px', top:y+'px', width:width+'px', height:height+'px' });
+    $('graph').append(card.node);
+    $('order').append(card.step);
+    for (const parent of parents) {
+      parent.node.classList.add('output');
+      card.node.classList.add('input');
+      const x1 = parent.x + width, y1 = parent.y + height/2, y2 = y + height/2;
+      const path = document.createElementNS(svgNS, 'path');
+      const wire = x - x1 > dx
+        ? 'c42 0 4 -' + y1 + ' 44 -' + y1 + ' H' + (x-44) + ' c40 0 2 ' + y2 + ' 44 ' + y2
+        : 'C' + (x1+46) + ' ' + y1 + ' ' + (x-46) + ' ' + y2 + ' ' + x + ' ' + y2;
+      path.setAttribute('d', 'M' + x1 + ' ' + y1 + ' ' + wire);
+      edges.append(path);
+      links.push({ path, from:parent.block.uuid, to:block.uuid });
+    }
+  }
+  zoom = null;
+  viewport.scrollTo(0, 0);
+}
+function layout(scale = zoom) {
+  if (!plan || !viewport.clientWidth) return;
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  const fit = Math.min(1, (w - 36) / graphWidth, (h - 24) / graphHeight);
+  zoom = scale == null ? Math.max(.78, fit) : Math.max(.2, Math.min(1.6, scale || fit));
+  const sw = graphWidth * zoom, sh = graphHeight * zoom;
+  const boxWidth = Math.max(w, sw + 32), boxHeight = Math.max(h, sh + 20);
+  Object.assign($('space').style, { width:boxWidth+'px', height:boxHeight+'px', overflow:'hidden' });
+  Object.assign($('graph').style, {
+    width:graphWidth+'px', height:graphHeight+'px', left:(boxWidth-sw)/2+'px', top:(boxHeight-sh)/2+'px',
+    transform:'scale(' + zoom + ')'
+  });
+  $('scale').textContent = Math.round(zoom * 100) + '%';
+  $('out').disabled = zoom <= .2;
+  $('in').disabled = zoom >= 1.6;
+}
+new ResizeObserver(() => layout()).observe(viewport);
+$('fit').onclick = () => layout(0);
+$('scale').onclick = () => layout(1);
+$('in').onclick = () => layout(zoom + .1);
+$('out').onclick = () => layout(zoom - .1);
+viewport.onpointerdown = event => {
+  if (event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest('button')) return;
+  viewport.setPointerCapture(event.pointerId);
+  viewport.classList.add('panning');
+  const left = viewport.scrollLeft + event.clientX, top = viewport.scrollTop + event.clientY;
+  viewport.onpointermove = move => viewport.scrollTo(left - move.clientX, top - move.clientY);
+};
+viewport.onlostpointercapture = () => {
+  viewport.classList.remove('panning');
+  viewport.onpointermove = null;
+};
+
+function clearEditor() {
+  file = null;
+  $('buffer').hidden = true;
+  $('editorMessage').hidden = false;
+  $('editorMessage').textContent = 'Select a block to see its code.';
+  $('editError').textContent = $('position').textContent = code.value = '';
+  $('paint').replaceChildren();
+  $('gutter').textContent = '';
+  $('filename').title = '';
+  $('filename').textContent = 'Python';
+}
+async function openBlock(uuid) {
+  clearEditor();
+  const target = file = { uuid, path:'/api/block/' + segment(current.uuid) + '/' + segment(uuid) };
+  for (const [id, card] of cards) {
+    card.node.setAttribute('aria-pressed', uuid === id);
+    card.step.setAttribute('aria-pressed', uuid === id);
+  }
+  for (const link of links) link.path.classList.toggle('linked', link.from === uuid || link.to === uuid);
+  $('filename').textContent = $('filename').title = uuid + '.py';
+  $('editorMessage').textContent = 'Loading Python…';
+  controls();
+  try {
+    if (uuid === '.' || uuid === '..') throw Error('Invalid block name.');
+    const data = await api(target.path);
+    if (file !== target) return;
+    if ('revision' in data && data.revision !== plan.revision) throw Error('The source revision changed. Reload the plan to review it.');
+    file.original = data.code;
+    code.value = data.code;
+    file.value = code.value;
+    file.loaded = true;
+    $('editorMessage').hidden = true;
+    $('buffer').hidden = false;
+    code.setSelectionRange(0, 0);
+    code.scrollTo(0, 0);
+    highlight();
+  } catch (error) {
+    if (file !== target) return;
+    $('editorMessage').textContent = 'Could not open this block. Reload the file to try again.';
+    $('editError').textContent = error.message;
+  }
+  controls();
+}
+$('reloadCode').onclick = () => { if (file && canLeave()) openBlock(file.uuid); };
+$('save').onclick = async () => {
+  if (!dirty() || code.readOnly || !canWrite()) return;
+  const target = file;
+  const value = code.value;
+  const text = file.original.includes('\r\n') ? value.replaceAll('\n', '\r\n') : value;
+  target.saving = true;
+  $('editError').textContent = '';
+  controls();
+  try {
+    await api(target.path, 'PUT', JSON.stringify({ code:text, original:target.original }));
+    target.original = text;
+    target.value = value;
+    target.saved = true;
+  } catch (error) {
+    if (target === file) $('editError').textContent = error.message;
+  } finally {
+    target.saving = false;
+    controls();
+  }
+};
+function expand(value) {
+  $('workspace').classList.toggle('expanded', value);
+  $('expand').setAttribute('aria-pressed', value);
+  $('expand').title = value ? 'Restore layout' : 'Expand editor';
+  $('expand').setAttribute('aria-label', $('expand').title);
+}
+$('expand').onclick = () => expand(!$('workspace').classList.contains('expanded'));
+const python = /(#.*)|("""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(@[\w.]+)|(\b(?:and|as|assert|async|await|break|case|class|continue|def|del|elif|else|except|False|finally|for|from|global|if|import|in|is|lambda|match|None|nonlocal|not|or|pass|raise|return|True|try|while|with|yield)\b)|(\b\d+(?:\.\d+)?\b)|(\b[A-Za-z_]\w*(?=\())/g;
+const tokens = ['comment', 'string', 'decorator', 'keyword', 'number', 'function'];
+function highlight() {
+  const value = code.value;
+  const lines = value.split('\n').length;
+  $('gutter').textContent = Array.from({length:lines}, (_, i) => i + 1).join('\n');
+  const layer = document.createDocumentFragment();
+  let start = 0;
+  if (value.length < 150000) {
+    for (const match of value.matchAll(python)) {
+      const kind = tokens[match.slice(1).findIndex(part => part !== undefined)];
+      layer.append(value.slice(start, match.index), element('span', kind, match[0]));
+      start = match.index + match[0].length;
+    }
+  }
+  layer.append(value.slice(start) + '\n');
+  $('paint').replaceChildren(layer);
+  cursor();
+  syncScroll();
+}
+function syncScroll() {
+  $('gutter').scrollTop = $('paint').scrollTop = code.scrollTop;
+  $('paint').scrollLeft = code.scrollLeft;
+}
+function cursor() {
+  const left = code.value.slice(0, code.selectionStart);
+  $('position').textContent = 'Ln ' + left.split('\n').length + ', Col ' + (left.length - left.lastIndexOf('\n'));
+}
+code.onscroll = syncScroll;
+code.onkeyup = code.onclick = code.onselect = cursor;
+code.oninput = () => { highlight(); controls(); };
+code.onkeydown = event => {
+  if (code.readOnly || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+  if (event.key !== 'Tab' && event.key !== 'Enter') return;
+  const line = code.value.slice(0, code.selectionStart).split('\n').pop();
+  const indent = line.match(/^\s*/)[0] + (line.trimEnd().endsWith(':') ? '    ' : '');
+  if (event.key === 'Enter' && !indent) return;
+  event.preventDefault();
+  const text = event.key === 'Tab' ? '    ' : '\n' + indent;
+  code.setRangeText(text, code.selectionStart, code.selectionEnd, 'end');
+  code.oninput();
+};
+if (!/Mac|iPhone|iPad/.test(navigator.platform)) $('shortcut').textContent = 'Ctrl S';
+document.addEventListener('keydown', event => {
+  if (document.querySelector('dialog[open]')) return;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && current) {
+    event.preventDefault();
+    $('save').click();
+  } else if (event.key === 'Escape') {
+    navigation(false);
+    expand(false);
+  } else if (event.key === '/' && !event.target.matches('input, textarea')) {
+    event.preventDefault();
+    if (compact.matches) navigation(true);
+    $('search').focus();
+  }
+});
+window.addEventListener('beforeunload', event => {
+  if (dirty()) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
+
+function showSource() {
+  const sync = run?.sync;
+  const git = gitMode();
+  const branch = gitBranch();
+  const available = sync?.revision;
+  const newer = git && changed() && (!!plan || !$('retryPlan').hidden);
+  $('sourceIcon').setAttribute('href', git ? '#branch' : '#folder');
+  $('sourceLabel').textContent = git ? [branch, short(plan?.revision)].filter(Boolean).join(' · ') : 'Local files';
+  $('source').title = git ? 'Git · ' + branch + ' · ' + (plan?.revision || 'No revision selected') : 'Local files';
+  $('source').classList.toggle('attention', !!(newer || sync?.error));
+  const warning = [sync?.error, newer ? 'Review the new commit before running.'
+    : git && sync && !available ? 'Waiting for a synchronized commit.' : ''].filter(Boolean).join(' ');
+  $('revisionBar').hidden = !warning;
+  $('revisionNote').textContent = warning;
+  $('useRevision').hidden = !newer;
+  $('useRevision').textContent = 'Use ' + short(available);
+  $('useRevision').title = available || '';
+  $('useRevision').disabled = !!busy() || submitting;
+  $('sourceText').textContent = git
+    ? 'Git mode is read-only. Runs use a snapshot of the selected commit. Local edits are excluded.'
+    : 'Runs use saved Python files in this workspace. Save your edits before running.';
+  $('sourceError').textContent = $('statusError').textContent || warning;
+  details($('sourceInfo'), git ? {
+    Branch:branch, 'Plan revision':plan?.revision || '—', 'Synced revision':available || '—',
+    [running() ? 'Running' : 'Last run']:run?.revision,
+    'Last checked':sync?.checking ? 'Checking origin…' : sync?.checked_at
+      ? new Date(sync.checked_at * 1000).toLocaleString('en') : 'Waiting for sync'
+  } : { Source:'Local files', 'Git sync':'Off', Repository:inventory?.git ? 'Detected' : 'Not detected' });
+}
+$('source').onclick = () => $('sourceDialog').showModal();
+$('closeSource').onclick = () => $('sourceDialog').close();
+$('checkSource').onclick = () => status();
+$('useRevision').onclick = () => {
+  if (!canLeave() || busy() || !changed()) return;
+  $('actionError').textContent = '';
+  loadPlan(run.sync.revision, file?.uuid);
+};
+function blockState(index) {
+  if (index < 0) return 'waiting';
+  if (index < run.completed) return 'completed';
+  if (run.attempts[index]) return run.state;
+  return active(run) ? 'waiting' : 'skipped';
+}
+function showProgress() {
+  const own = current && run?.pipeline === current.uuid;
+  const names = own ? run.blocks : plan?.blocks.map(b => b.uuid) || [];
+  const match = own && plan && run.revision === plan.revision && names.length === plan.blocks.length &&
+    plan.blocks.every((b, i) => b.uuid === names[i]);
+  const state = run?.busy ? 'busy' : own ? run.state : !online ? 'checking'
+    : plan && gitMode() && (!run.sync.revision || changed()) ? 'waiting' : plan ? 'ready' : 'idle';
+  badge($('state'), state);
+  $('progress').textContent = names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
+  const message = run?.busy ? 'Another pipeline is running.' : own ? run.message
+    : plan ? 'Runs saved Python blocks. Exporters can write to external systems.' : '';
+  if ($('message').textContent !== message) $('message').textContent = message;
+  $('message').dataset.state = state;
+  $('pinned').hidden = !own || !run.revision;
+  $('pinned').textContent = run?.revision ? (running() ? 'Running ' : 'Last run ') + short(run.revision) : '';
+  $('pinned').title = run?.revision || '';
+  $('parts').hidden = names.length === 0;
+  $('parts').replaceChildren();
+  $('runSteps').hidden = !own;
+  $('runSteps').querySelector('summary').textContent = own && plan && !match ? 'View previous plan’s run order' : 'Run order';
+  $('actualOrder').replaceChildren();
+  for (const [i, name] of names.entries()) {
+    const state = own ? blockState(i) : 'waiting';
+    const part = element('i');
+    part.dataset.state = state;
+    part.title = name + ' · ' + label(state);
+    $('parts').append(part);
+    if (own) {
+      const row = element('div', 'row spread');
+      const item = element('span', 'status');
+      badge(item, state, run.attempts[i]);
+      row.append(element('span', 'clip', name), item);
+      $('actualOrder').append(row);
+    }
+  }
+  for (const card of cards.values()) {
+    const i = match ? card.index : -1;
+    const state = blockState(i);
+    const attempts = match ? run.attempts[i] : 0;
+    badge(card.node.lastChild, state, attempts);
+    badge(card.step.lastChild, state, attempts);
+  }
+}
+async function status() {
+  if (!current || submitting) return;
+  clearTimeout(timer);
+  const request = ++statusRequest;
+  try {
+    const result = await api('/_pipelark/status/' + segment(current.uuid));
+    if (request !== statusRequest) return;
+    const finished = running() && !active(result);
+    run = result;
+    online = true;
+    $('statusError').textContent = '';
+    showProgress();
+    if (finished && !$('history').hidden) loadHistory();
+  } catch (error) {
+    if (request !== statusRequest) return;
+    online = false;
+    $('statusError').textContent = 'Status unavailable. ' + error.message + ' Retrying in 5 seconds.';
+  }
+  showSource();
+  controls();
+  timer = setTimeout(status, online && busy() ? 1000 : 5000);
+}
+async function submit(action) {
+  if (submitting || !current) return;
+  const starting = action === 'run';
+  if (starting ? $('start').disabled || running() : $('stop').disabled || !running()) return;
+  expand(false);
+  switchTab(false);
+  $('actionError').textContent = '';
+  const id = segment(current.uuid);
+  let body;
+  if (starting) {
+    body = variables.value.trim() || '{}';
+    try {
+      const values = JSON.parse(body);
+      if (!values || typeof values !== 'object' || Array.isArray(values)) throw Error();
+      if ('execution_partition' in values || 'retry' in values) {
+        $('variableError').textContent = 'Remove execution_partition and retry. Pipelark assigns these fields.';
+        variables.focus();
+        return;
+      }
+    } catch {
+      $('variableError').textContent = 'Enter a JSON object or leave this field empty.';
+      variables.focus();
+      return;
+    }
+  } else if (!confirm('Stop this worker? Previous writes cannot be undone.')) return;
+  clearTimeout(timer);
+  ++statusRequest;
+  submitting = true;
+  controls();
+  $('execution').scrollTop = 0;
+  if (matchMedia('(max-width:760px)').matches) $('monitor').scrollIntoView({block:'nearest'});
+  $('message').textContent = starting ? 'Starting pipeline…' : 'Stopping worker…';
+  try {
+    const path = starting ? 'run/' + id : 'cancel/' + id + '/' + segment(run.partition);
+    await api('/_pipelark/' + path, 'POST', body, action, starting ? plan.revision : null);
+    if (starting) {
+      variables.value = '';
+      $('runSteps').open = false;
+    }
+  } catch (error) {
+    $('actionError').textContent = error instanceof TypeError
+      ? 'Connection lost. Check run status before trying again.' : error.message;
+    $('actionError').scrollIntoView({block:'nearest'});
+  } finally {
+    online = submitting = false;
+    controls();
+    status();
+  }
+}
+$('start').onclick = () => submit('run');
+$('stop').onclick = () => submit('stop');
+variables.oninput = () => { $('variableError').textContent = ''; };
+
+function switchTab(history) {
+  $('historyTab').setAttribute('aria-pressed', history);
+  $('runTab').setAttribute('aria-pressed', !history);
+  $('execution').hidden = history;
+  $('history').hidden = !history;
+  $('update').title = history ? 'Refresh history' : 'Refresh status';
+  $('update').setAttribute('aria-label', $('update').title);
+  if (history) loadHistory();
+}
+$('runTab').onclick = () => switchTab(false);
+$('historyTab').onclick = () => switchTab(true);
+$('update').onclick = () => $('history').hidden ? status() : loadHistory();
+function duration(ms) {
+  if (ms < 1000) return ms + ' ms';
+  return ms < 60000 ? (ms / 1000).toFixed(2) + ' s' : Math.floor(ms / 60000) + 'm ' + Math.floor(ms % 60000 / 1000) + 's';
+}
+async function loadHistory() {
+  const request = ++historyRequest;
+  const panel = $('history');
+  panel.replaceChildren(element('p', 'center', 'Loading history…'));
+  try {
+    const { events } = await api('/api/history');
+    if (request !== historyRequest) return;
+    panel.replaceChildren();
+    const seen = new Set();
+    // Storage returns newest events first. A lone start does not prove a worker is still active.
+    for (const event of events) {
+      if (event.pipeline !== current.uuid || seen.has(event.partition)) continue;
+      seen.add(event.partition);
+      const entry = element('details', 'event');
+      const summary = element('summary');
+      const heading = element('span', 'row spread');
+      const state = element('span', 'status');
+      const live = running() && event.partition === run.partition;
+      badge(state, event.state === 'running' && !live ? 'started' : event.state);
+      heading.append(state, icon('right'));
+      const meta = element('span', 'row spread');
+      const date = new Date(event.timestamp_ms);
+      const time = date.toLocaleString('en', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit', second:'2-digit'});
+      meta.append(element('span', '', time), element('span', 'mono', event.state === 'running' ? '—' : duration(event.duration_ms)));
+      summary.append(heading, meta);
+      summary.title = date.toLocaleString('en');
+      const info = element('dl');
+      details(info, { Completed:event.completed, Attempts:event.attempts, 'Last block':event.block,
+        Revision:event.revision, Partition:event.partition });
+      entry.append(summary, info);
+      panel.append(entry);
+    }
+    if (!seen.size) panel.append(element('p', 'center', 'No recent runs for this pipeline.'));
+  } catch (error) {
+    if (request === historyRequest) panel.replaceChildren(element('p', 'notice', error.message));
+  }
+}
+inspect();
+</script>
+</body>
+</html>

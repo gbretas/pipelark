@@ -11,13 +11,13 @@ CDPATH= cd -P "$(dirname "$0")"
     fail "Run ./install.sh from a trusted Pipelark checkout."
 
 case "$*" in
-    --native)
+    ""|--native)
         cargo build --release --locked --target-dir target
-        printf 'Native CLI and MCP server: %s/target/release/pipelark\n' "$PWD"
+        printf 'Studio, CLI and MCP server: %s/target/release/pipelark\n' "$PWD"
         exit 0
         ;;
-    "") ;;
-    *) fail "Usage: ./install.sh [--native]" ;;
+    --compat) ;;
+    *) fail "Usage: ./install.sh [--native|--compat]" ;;
 esac
 
 for tool in cargo rustc cc uv; do
@@ -53,6 +53,7 @@ root=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd -P)
 if [ "$#" -eq 1 ] && [ "$1" = local ]; then
     exec "$root/.local/venv/bin/python" -I "$root/local.py" "$root/target/release/pipelark"
 fi
+export PIPELARK_RUNTIME="${PIPELARK_RUNTIME:-mage}"
 export PIPELARK_PYTHON="${PIPELARK_PYTHON:-$root/.local/venv/bin/python}"
 exec "$root/target/release/pipelark" "$@"
 WRAPPER

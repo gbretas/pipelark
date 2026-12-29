@@ -6,7 +6,8 @@
 targeting `main`. It skips changes confined to `docs/` and Markdown files.
 A new run cancels the previous run for the same branch or pull request.
 
-One read-only Ubuntu job runs these commands in order.
+One read-only Ubuntu job checks both the inline Studio JavaScript and the
+legacy editor script for syntax errors. Its other commands include the following.
 
 ```sh
 node --check src/editor.js

@@ -6,6 +6,11 @@ of the service account. A Git change can change what the next run executes.
 Restrict writes to the selected branch, use a read-only deploy identity and
 keep the editor on loopback. Do not expose the gateway as a public service.
 
+Native Studio has no accounts or authentication. Anyone who can access
+the listener can edit and run Python code as the service account. Use a
+single-user host and isolate the container network. The origin and host
+checks are browser protections. They do not authenticate local clients.
+
 Keep secrets in their existing provider. Exclude credentials and local
 project data from images, issues and logs. Review custom block logging before
 sharing terminal output.

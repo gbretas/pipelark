@@ -38,6 +38,7 @@ def main(binary):
     print(f"Local project: {project}\nSign in as admin@admin.com. Initial password file: {password}", flush=True)
     env = {
         "HOME": str(home),
+        "PIPELARK_RUNTIME": "mage",
         "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.defpath]),
         "LANG": "en_US.UTF-8",
         "MAGE_DATA_DIR": str(data),

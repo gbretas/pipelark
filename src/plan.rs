@@ -17,6 +17,15 @@ pub struct Block {
     meta: Value,
 }
 
+impl Block {
+    pub fn kind(&self) -> &str {
+        self.meta["type"].as_str().unwrap_or_default()
+    }
+    pub fn external_file(&self) -> bool {
+        enabled(&self.meta["configuration"]["file_source"])
+    }
+}
+
 pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
     ensure!(
         !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),

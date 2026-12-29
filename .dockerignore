@@ -12,3 +12,4 @@ src/**
 !requirements.txt
 !LICENSE
 !NOTICE
+!src/studio.html

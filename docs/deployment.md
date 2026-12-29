@@ -26,25 +26,33 @@ default deployment needs no external Docker network or database service.
    docker compose logs -f pipelark
    ```
 
-3. Once Mage is ready, open [http://127.0.0.1:6789](http://127.0.0.1:6789).
+3. Once Studio is ready, open [http://127.0.0.1:6789](http://127.0.0.1:6789).
    Use that exact address for the gateway's host and origin checks.
-   On a fresh volume, sign in as `admin@admin.com`. Read the generated
-   password in a private terminal and change it in Mage. This command
-   displays the secret. Keep it out of logs and shared sessions.
+   Studio is single-user and has no login. Keep the container network
+   private. The default target includes Python, Git and the native worker.
+   Install extra block dependencies in a derived image.
 
-   ```sh
-   docker compose exec pipelark cat /home/pipelark/.mage_data/.pipelark/my_project.initial-password
-   ```
+### Optional compatibility image
 
-   Replace `my_project` with your project name or use the exact file path
-   printed in the startup log.
-   Existing users keep their passwords. See [owner login](install.md#owner-login)
-   for explicit password mounts.
+For the original editor, set the Compose build target to `compatibility`
+and `PIPELARK_RUNTIME=mage` and rebuild. Only that image includes Mage.
+On a fresh volume, sign in as `admin@admin.com`. Read the generated
+password in a private terminal and change it in Mage. This command
+displays the secret. Keep it out of logs and shared sessions.
+
+```sh
+docker compose exec pipelark cat /home/pipelark/.mage_data/.pipelark/my_project.initial-password
+```
+
+Replace `my_project` with your project name or use the exact file path
+printed in the startup log.
+Existing users keep their passwords. See [owner login](install.md#owner-login)
+for explicit password mounts.
 
 Compose preserves the package name through `PIPELARK_PROJECT_NAME` (default
 `project`). The image runs `pipelark serve /workspace/<name>` with
 `PIPELARK_BIND=0.0.0.0:6789` inside the container. Compose publishes only
-`127.0.0.1:6789` on the host. Mage stays on container loopback at port 6790.
+`127.0.0.1:6789` on the host. In compatibility mode, Mage stays on container loopback at port 6790.
 Keep the editor off public networks.
 
 ## Deploy a prebuilt image
@@ -74,7 +82,7 @@ Unset `PIPELARK_IMAGE` before returning to local builds.
   BuildKit caches Cargo downloads and compilation output. The Python 3.11
   environment has a separate layer and a uv cache. Include any extra block
   dependencies in a project-specific image before deployment.
-- The `mage_data` volume stores Mage variables and its default SQLite database
+- The `mage_data` volume stores Pipelark history and, in compatibility mode, Mage variables and its default SQLite database
   under `/home/pipelark/.mage_data`. Use `docker compose stop` to stop the
   service. Keep the same Compose project name to reuse the volume across
   upgrades. Use a different `COMPOSE_PROJECT_NAME` for each Mage project.

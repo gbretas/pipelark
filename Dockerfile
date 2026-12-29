@@ -30,7 +30,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     && uv pip install --python /opt/venv/bin/python --link-mode=copy \
         --compile-bytecode -r /build/requirements.txt
 
-FROM python:3.11-slim-bookworm
+FROM python:3.11-slim-bookworm AS compatibility
+ENV PIPELARK_RUNTIME=mage
 RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates git openssh-client libgomp1 postgresql-client \
@@ -49,4 +50,16 @@ WORKDIR /workspace
 EXPOSE 6789
 STOPSIGNAL SIGINT
 ENTRYPOINT ["pipelark"]
+CMD ["serve", "/workspace/project"]
+
+FROM native AS studio
+USER root
+RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client postgresql-client \
+    && groupadd --gid 1000 pipelark && useradd --uid 1000 --gid pipelark --create-home pipelark \
+    && install -d -o pipelark -g pipelark /workspace /home/pipelark/.mage_data
+ENV PIPELARK_BIND=0.0.0.0:6789 PIPELARK_STATE_DIR=/home/pipelark/.mage_data/pipelark-state
+USER pipelark
+WORKDIR /workspace
+EXPOSE 6789
 CMD ["serve", "/workspace/project"]
