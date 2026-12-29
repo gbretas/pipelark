@@ -185,8 +185,14 @@ The check uses an isolated Python interpreter to compile saved blocks without
 running them. It checks local files, including unsynchronized Git edits.
 It does not install packages, verify credentials or test business results.
 
-Standard block decorators work natively. Mage SDK helpers, stored variables, saved
-triggers, persisted outputs and project or block retries require compatibility mode.
+The native worker and Mage AI 0.9.78 matched the expected results in
+[13 synthetic migration cases](benchmarks/README.md#migration-parity),
+including pandas corrections, nullable values and failed validation before export.
+Replay your own data against disposable destinations before switching runners.
+
+Standard block decorators and the documented [repository and secret helpers](docs/languages.md)
+work natively. Other Mage SDK imports, stored variables, saved triggers,
+persisted outputs and project or block retries require compatibility mode.
 
 Keep streaming, dynamic fan-out, sensors, callbacks, legacy Mage SQL templates, R, remote executors
 and pipeline-level retries on their existing runner. Pipelark does not

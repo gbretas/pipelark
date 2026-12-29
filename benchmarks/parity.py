@@ -1,0 +1,114 @@
+"""Compare a disposable pandas migration against Mage and independent expected rows."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from cli import MAGE, PIPELARK, setup
+
+# (order ID, revision, amount in cents, nullable region)
+SALE = ['A', 1, 1790, 'São Paulo']
+REFUND = ['B', 1, -300, None]
+FIX = ['A', 2, 1400, 'São Paulo']
+CASES = {
+    'empty': ([], []),
+    'single': ([SALE], [SALE]),
+    'refund_and_null': ([SALE, REFUND], [SALE, REFUND]),
+    'duplicate_delivery': ([SALE, SALE, REFUND], [SALE, REFUND]),
+    'late_correction': ([SALE, REFUND, FIX], [FIX, REFUND]),
+    'out_of_order': ([FIX, REFUND, SALE], [FIX, REFUND]),
+    'invalid': ([['A', 1, None, 'East']], None),
+}
+
+LOADER = """import pandas as pd
+import json, os
+from pathlib import Path
+
+@data_loader
+def read_orders(**kwargs):
+    data = json.loads(Path(os.environ['ORDERS']).read_text())
+    return pd.DataFrame(data, columns=['id','revision','cents','region']).astype(
+        {'id':'string', 'revision':'int64', 'cents':'Int64', 'region':'string'})
+"""
+
+TRANSFORM = """@transformer
+def current_orders(frame, **kwargs):
+    if frame['cents'].isna().any():
+        raise ValueError('missing synthetic amount')
+    return frame.sort_values(['id','revision']).drop_duplicates('id', keep='last')
+"""
+
+EXPORT = """import json, os
+from pathlib import Path
+
+@data_exporter
+def report(frame, count, **kwargs):
+    result = dict(columns=list(frame.columns), types=list(map(str,frame.dtypes)),
+                  rows=json.loads(frame.to_json(orient='values')), input_count=count,
+                  total=int(frame['cents'].sum()), null_regions=int(frame.region.isna().sum()))
+    with Path(os.environ['RESULT']).open('x') as out:
+        json.dump(result, out)
+"""
+
+
+OUTPUTS = [
+    ('list', [1, 2], [1, 2]),
+    ('tuple', (1, 2), [1, 2]),
+    ('singleton', [1], 1),
+    ('empty_list', [], []),
+    ('none', None, []),
+    ('records', [{'a': 1}, {'a': 2}], [{'a': 1}, {'a': 2}]),
+]
+
+
+def replay(home, engine, case, rows):
+    root = home / 'project'
+    setup(root, 0)
+    if case in CASES:
+        (root / 'data_loaders/generate_orders.py').write_text(LOADER)
+        (root / 'transformers/total_amount.py').write_text(TRANSFORM)
+        (root / 'transformers/even_count.py').write_text(
+            '@transformer\ndef count_rows(frame, **kwargs):\n    return len(frame)\n')
+        (root / 'data_exporters/report.py').write_text(EXPORT)
+    else:
+        (root / 'data_loaders/generate_orders.py').write_text(
+            f'@data_loader\ndef load(**kwargs):\n    return {rows!r}\n')
+        for branch in ['total_amount', 'even_count']:
+            (root / f'transformers/{branch}.py').write_text(
+                '@transformer\ndef capture(*args, **kwargs):\n    return dict(values=args)\n')
+    source, sink = home / 'orders.json', home / 'report.json'
+    source.write_text(json.dumps(rows))
+    env = dict(HOME=str(home), PATH=str(MAGE.parent) + os.pathsep + os.defpath,
+               PIPELARK_PYTHON=sys.executable, PIPELARK_RUNTIME='native',
+               MAGE_DATA_DIR=str(home / 'mage_data'), ORDERS=str(source), RESULT=str(sink),
+               PYTHONNOUSERSITE='1', LANG='en_US.UTF-8')
+    proc = subprocess.run([engine, 'run', root, 'orders'], cwd=home, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    if case == 'invalid':
+        if proc.returncode and not sink.exists() and b'missing synthetic amount' in proc.stdout:
+            return None
+    elif not proc.returncode and sink.exists():
+        return json.loads(sink.read_text())
+    raise RuntimeError(f'{case} {engine.name}: {proc.stdout.decode(errors="replace")[-1500:]}')
+
+
+def main():
+    with TemporaryDirectory() as tmp:
+        for case, rows, expected in [(k, *v) for k, v in CASES.items()] + OUTPUTS:
+            reference = None if case not in CASES or expected is None else dict(
+                columns=['id','revision','cents','region'], types=['string','int64','Int64','string'],
+                rows=expected, input_count=len(rows), total=sum(row[2] for row in expected),
+                null_regions=sum(row[3] is None for row in expected))
+            if case not in CASES:
+                reference = [{'values': [expected]}] * 2
+            for engine in (PIPELARK, MAGE):
+                actual = replay(Path(tmp) / case / engine.name, engine, case, rows)
+                if actual != reference:
+                    raise ValueError(f'{case} {engine.name}: {actual!r} != {reference!r}')
+            print(case, 'PASS', flush=True)
+
+
+if __name__ == '__main__':
+    main()

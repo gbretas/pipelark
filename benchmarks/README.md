@@ -52,3 +52,31 @@ These numbers describe short CLI jobs with warm filesystem caches. Long-running
 workers, database queries, remote services, scheduler latency and production
 throughput need their own measurements. The two engines provide different
 runtime features. A successful benchmark does not establish migration parity.
+
+## Migration parity
+
+Using the same Python environment as the timing run, run the following
+command on macOS. It disables network access for both CLIs and their children.
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/python" -B benchmarks/parity.py
+```
+
+[The comparison](parity.py) ran 13 synthetic cases against the native
+engine at `6af1c4d` and Mage AI 0.9.78. Each engine ran the same four-block
+graph in a separate disposable project with its own output file. Both
+matched the expected results in all 13 cases.
+
+- The pandas cases cover an empty partition, one order, a refund with a
+  missing region, a duplicate delivery, a late correction and out-of-order
+  versions. The transform keeps the latest revision per order. The comparison
+  checks column order, dtypes, rows including IDs, input count, null count
+  and total cents. A seventh case requires a missing amount to stop the
+  pipeline with the expected error before the exporter creates a file.
+- The other six cases check the positional arguments delivered to both
+  branches for lists, tuples, singleton lists, empty lists, None and lists
+  of records. Results are compared after JSON serialization.
+
+These are CLI replays with in-memory output caching. They do not establish
+equivalence for persisted Mage variables, production datasets, database
+transactions, external services or recovery after a partial write.
