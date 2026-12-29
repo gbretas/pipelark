@@ -1,0 +1,4 @@
+interface:
+  display_name: "Migrate Mage to Pipelark"
+  short_description: "Assess pipelines, credentials and cutover readiness"
+  default_prompt: "Use $migrate-mage to assess my Mage project for Pipelark and prepare a staged migration with rollback."

@@ -12,7 +12,8 @@ default deployment needs no external Docker network or database service.
    external writes.
 
    ```sh
-   export PIPELARK_PROJECT=/absolute/path/to/mage-project
+   export PIPELARK_PROJECT=/absolute/path/to/my_project
+   export PIPELARK_PROJECT_NAME="$(basename "$PIPELARK_PROJECT")"
    ```
 
 2. Build and start the service.
@@ -25,7 +26,8 @@ default deployment needs no external Docker network or database service.
 3. Once Mage is ready, open [http://127.0.0.1:6789](http://127.0.0.1:6789).
    Use that exact address for the gateway's host and origin checks.
 
-The image runs `pipelark serve /workspace/project` with
+Compose preserves the package name through `PIPELARK_PROJECT_NAME` (default
+`project`). The image runs `pipelark serve /workspace/<name>` with
 `PIPELARK_BIND=0.0.0.0:6789` inside the container. Compose publishes only
 `127.0.0.1:6789` on the host. Mage stays on container loopback at port 6790.
 Keep the editor off public networks.

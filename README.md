@@ -1,0 +1,91 @@
+# Pipelark
+
+Run Python data pipelines from Git without rebuilding the service when a
+block changes. Pipelark plans the dependency graph in Rust and executes
+the blocks in a Python environment with the project's own dependencies.
+
+**Early preview.** The first target is a trusted, single-operator Mage OSS
+project with static Python pipelines. The editor, terminal, native actions
+and variable storage come from the installed Mage package.
+
+## Start with an existing project
+
+With Git, stable Rust and uv installed, run these commands from this checkout.
+
+```sh
+./install.sh
+export PATH="$PWD/.local/bin:$PATH"
+export PROJECT=/absolute/path/to/your_project
+pipelark inspect "$PROJECT"
+pipelark plan "$PROJECT" my_pipeline
+```
+
+[Installation](docs/install.md) covers the Python environment.
+[Docker Compose](docs/deployment.md) supports a mounted project and a
+prebuilt image. For assisted migration, open this checkout in Codex and
+invoke [`$migrate-mage`](.agents/skills/migrate-mage/SKILL.md).
+
+Use a separate copy and data directory when evaluating an existing installation.
+Starting Mage can run database migrations. Project code runs with your local
+permissions and exporters can write to live destinations.
+
+```sh
+pipelark serve "$PROJECT"
+```
+
+Open [127.0.0.1:6789](http://127.0.0.1:6789), sign in through Mage and open
+a pipeline editor. **Run with Pipelark** opens the local execution panel.
+It shows progress and lets you stop the worker. Stopping cannot undo writes.
+The native Mage controls keep their existing execution path. The Mage
+scheduler is off at startup.
+
+For an external scheduler or a terminal, use `pipelark run "$PROJECT" my_pipeline`.
+Set `PIPELARK_VARIABLES` to a JSON object for non-secret parameter overrides.
+
+## Ship pipeline changes independently
+
+Use a dedicated clone of the pipeline repository with the branch checked out,
+the project at the repository root and read access to `origin`.
+
+```sh
+export PIPELARK_GIT_BRANCH=main
+pipelark sync "$PROJECT" "$PIPELARK_GIT_BRANCH"
+pipelark serve "$PROJECT"
+```
+
+The server fetches every 60 seconds by default. Set `PIPELARK_SYNC_SECONDS`
+to change the interval (minimum 10). Only clean fast-forwards are applied.
+On a conflict, check the service log and resolve it in the clone. A failed
+fetch keeps the last synchronized commit available only while it matches
+the checked-out revision. A divergent local commit cannot run in Git mode. Refresh the editor after
+an update. Each Pipelark run in this mode reads a snapshot of one accepted
+commit. Uncommitted edits and ignored credential files are excluded.
+Use external secret references and persistent data paths. To link ignored
+local files into the snapshot, set `PIPELARK_LOCAL_FILES=io_config.yaml,.env`
+or select just one. These files remain writable by trusted blocks. Relative
+outputs in a snapshot disappear at the end of the run. Export to persistent
+storage outside the snapshot. A dependency
+change still requires updating the Python environment.
+
+Without `PIPELARK_GIT_BRANCH`, runs read the saved files directly and no
+background Git operation runs. Avoid editing those files during execution.
+
+## Compatibility
+
+| Area | Current behavior |
+| --- | --- |
+| Graph | Static Python loaders, transformers, custom blocks and exporters run sequentially in dependency order. |
+| Data | One Python process per run. Mage stores outputs under a shared execution partition. |
+| Editor | HTTP, WebSocket and terminal traffic use the local gateway. The Pipelark panel tracks one run at a time in memory. Logs go to the terminal. |
+| Advanced workloads | Keep streaming, dynamic fan-out, sensors, callbacks, SQL, R, remote executors and unsupported retry policies on Mage. |
+| Migration | Existing schedules, users, credentials and historical runs are not imported automatically. |
+
+Read [Security](SECURITY.md), [CI and images](docs/ci.md) and
+[Contributing](CONTRIBUTING.md) before deploying or contributing.
+
+## Credits
+
+Pipelark is an independent project built around the open-source work of
+[Mage AI and its contributors](https://github.com/mage-ai/mage-ai).
+The Python runtime and original interface are supplied by `mage-ai==0.9.78`.
+See [NOTICE](NOTICE) and the [Apache 2.0 license](LICENSE).

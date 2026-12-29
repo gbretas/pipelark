@@ -1,0 +1,64 @@
+# Preserve credentials by reference
+
+Record only the provider, delivery mechanism, runtime identity and blockers.
+Never open credential files, render templates, dump
+the environment, query secret stores or request values. Keep secrets out of
+Git, images, reports, logs and `PIPELARK_VARIABLES`. A successful plan
+does not validate credentials.
+
+## Identify the resolver
+
+Preserve the loader, file path, profile and field names. In Mage OSS 0.9.78,
+`ConfigFileLoader` defaults to the project's `io_config.yaml` and the
+`default` profile. It renders the **whole file** before selecting a profile.
+Even an unused profile can trigger a lookup. Plain YAML readers do not
+expand Mage templates.
+
+| Source | What to preserve |
+| --- | --- |
+| Environment | Keep `{{ env_var('NAME') }}` or the existing Python environment lookup. Supply the same variable name at startup. |
+| Local files | Preserve the path and format of key files, certificates and SDK profiles. Keep path variables such as `GOOGLE_APPLICATION_CREDENTIALS` pointing to files. |
+| Mage secrets | Keep `{{ mage_secret_var('name') }}` or `get_secret_value` from `mage_ai.data_preparation.shared.secrets`. Preserve scope and identifiers. |
+| AWS Secrets Manager | Keep `{{ aws_secret_var('id') }}`, region, identity and any `json_value` field selection. The helper needs `boto3` and `aws-secretsmanager-caching`. The separate Python `AWSSecretLoader` uses boto3 directly. |
+| Azure Key Vault | Keep `{{ azure_secret_var('name') }}`, `AZURE_KEY_VAULT_URL` and a working `DefaultAzureCredential` chain. Requires `azure-identity` and `azure-keyvault-secrets`. |
+
+AWS and Azure helpers can be absent if initialization fails. Check optional
+packages in the target interpreter or image. The base requirements do not
+guarantee them.
+
+**Google Secret Manager and HashiCorp Vault** have Pro-only helpers
+(`gcp_secret_var` and `vault_secret_var`) absent from this OSS build.
+Flag those references as blocked until an approved replacement exists.
+Preserve existing SDK calls or external injection, including Google project,
+secret and version, or Vault mount, path, field and auth method. For custom
+clients, retain dependencies, endpoint and workload identity bindings.
+Confirm the target provides the same role, token mount or credential chain
+and read access. Never substitute a static key.
+
+## Connect the target runtime
+
+1. **Local processes.** Supply the environment to Pipelark before launch.
+   The Mage server and run worker are separate Python processes using
+   `PIPELARK_PYTHON` (default `python3`). Server-only changes do not reach
+   workers. Do not assume automatic `.env` loading. Workers start in the
+   project directory.
+2. **Mage storage.** Encrypted rows in the orchestration DB require matching
+   `key` and `uuid` files under `$MAGE_DATA_DIR/secrets` (default
+   `~/.mage_data/secrets`), including scoped subdirectories. Identify the
+   DB source (SQLite `mage-ai.db` in the variables directory by default,
+   `MAGE_DATABASE_CONNECTION_URL` or other DB settings). Legacy rows may
+   depend on the repository path. For isolated staging, have the owner
+   provision equivalent names in Mage. Never point staging at the live DB.
+3. **Git snapshots.** With `PIPELARK_GIT_BRANCH`, Pipelark plans and runs
+   use a temporary checkout of the last accepted commit matching HEAD. Ignored local files, untracked
+   files and pending edits stay behind. Use a tracked reference-only template
+   and stable external paths. For ignored local files, explicitly select
+   `io_config.yaml`, `.env` or both with `PIPELARK_LOCAL_FILES` (comma-separated).
+   They are linked, not copied. Links provide the worker the same write access
+   as the source file. Mount read-only where appropriate. Flag other missing
+   fixed paths as blockers.
+4. **Compose.** The stock service mounts the project at `/workspace/project`
+   and `mage_data` at `/home/pipelark/.mage_data`. A fresh volume has no
+   prior Mage state. Use a private override for explicit service environment
+   or `env_file` and read-only credential mounts readable by UID 1000.
+   Use container paths outside the checkout for snapshot runs.
