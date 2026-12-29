@@ -169,8 +169,8 @@ expiry. A failed fetch may leave the previous accepted commit available.
 Check the revision in History before reconciling output. Use a dedicated
 schedule file for each workspace and branch.
 
-**Pause** waits for any start decision in progress and cancels pending
-starts. Use **Stop run** for an already accepted run. Changing the times,
+In combined mode, **Pause** waits for any start decision in progress and cancels pending
+starts. Use **Stop run** for a run owned by the current Studio process. In [split mode](executors.md#separate-web-scheduler-and-executor-services), retry a busy schedule edit after reloading the latest revision. Changing the times,
 weekdays or defaults also clears pending starts, including any that came
 due since the last pass. Edits and resumes take
 effect from the next minute. A new active schedule includes the current

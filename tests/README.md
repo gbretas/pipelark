@@ -111,3 +111,16 @@ The synthetic loader commits a SQLite row, then the worker exits abruptly
 or the controller is killed. The test restarts Studio with the same state,
 waits for another scheduling pass, checks the destination for a single row
 and compares the original minute and partition across CLI, HTTP and MCP.
+
+### ECS roles
+
+Build an executor image locally and run the template commands in a single
+offline container. The test uses temporary SSH identities, separate web,
+scheduler and SSH server processes, and a synthetic project. It checks
+leader exclusion, duplicate run prevention, pause, stale edits and the
+transition to a combined controller. It does not contact AWS or mount EFS.
+
+```sh
+docker build --target executor -t pipelark:executor .
+docker run --rm --network none -i --entrypoint python pipelark:executor -B - "$(cat deploy/ecs/studio.yaml)" < tests/stress_roles.py
+```

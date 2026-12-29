@@ -1,9 +1,18 @@
 # Run Pipe Studio on Amazon ECS
 
-[studio.yaml](../deploy/ecs/studio.yaml) runs one native Pipe Studio and its
-local worker on Linux Fargate. Use it for a private pilot with one trusted
-operator. The first boot creates the built-in `daily_sales` demo without
-running it. Replacing the task preserves both project edits and run history.
+[studio.yaml](../deploy/ecs/studio.yaml) offers two Linux Fargate layouts.
+Use a private pilot with one trusted operator. The first boot creates the
+`daily_sales` demo without running it or enabling any pipeline schedule.
+
+| `Topology` | ECS services | Where blocks run |
+| --- | --- | --- |
+| `combined` (default) | One task runs Studio, MCP and the scheduler | Local worker in the same task |
+| `split` | Three services with one task each. Web serves Studio and MCP, the scheduler dispatches due runs, and the executor accepts SSH jobs | Dedicated executor with a read-only project |
+
+**Experimental.** Both layouts store schedule state on EFS. The controller
+requires advisory locks on regular files. [EFS lock semantics](https://docs.aws.amazon.com/efs/latest/ug/features.html)
+and recovery after task loss still need validation with this release.
+Keep production schedules on their existing runner.
 
 The service has no public IP or load balancer. **Studio has no login in this
 template.** Anyone able to connect from the operator security group can run
@@ -14,13 +23,14 @@ loading any private data.
 
 ## Prepare the account
 
-Use the same AWS account and Region for all resources. Bring the following.
+Use the same AWS account and Region for all resources.
 
 - An existing private ECR repository and a clean Pipelark checkout. Install
   Docker Buildx, AWS CLI v2 and the Session Manager plugin locally.
 - A private IPv4 subnet in a VPC with DNS resolution and DNS hostnames enabled.
   Provide outbound HTTPS through NAT or private endpoints for ECR API, ECR
-  Docker, S3 (image layers) and CloudWatch Logs. Allow inbound HTTPS on
+  Docker, S3 (image layers) and CloudWatch Logs. Split also needs Secrets
+  Manager connectivity. Allow inbound HTTPS on
   interface endpoints from the task subnet. See [ECR networking](https://docs.aws.amazon.com/AmazonECR/latest/userguide/vpc-endpoints.html).
 - An existing [Session Manager managed node](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html#sessions-remote-port-forwarding)
   in that VPC with remote host forwarding enabled. Its dedicated security
@@ -51,29 +61,84 @@ Keep prior digests available for rollback. The [studio target](deployment.md#cho
 includes Python 3.11. Build a derived image for extra block dependencies.
 Keep project data and credentials out of the image.
 
+## Prepare split mode only
+
+Skip this section for `combined`. Build the [executor](executors.md#one-controller-and-three-worker-services)
+from the same checkout and publish it to the same repository.
+
+```sh
+docker buildx build --platform linux/amd64 --target executor --push -t "$URI:executor-$TAG" .
+EXECUTOR_DIGEST=$(aws ecr describe-images --repository-name "$REPOSITORY" \
+  --image-ids "imageTag=executor-$TAG" --query 'imageDetails[0].imageDigest' --output text)
+```
+
+Provide two distinct, existing Secrets Manager JSON secrets under the default
+AWS managed key. Use two dedicated Ed25519 key pairs. Store private keys as
+unprotected OpenSSH text with real line breaks after JSON decoding. Each
+public field holds a single `ssh-ed25519 …` line without options.
+
+| Secret | `private_key` | Other field |
+| --- | --- | --- |
+| Controller | Client private key | `host_public_key` holds the executor's verified public key |
+| Executor | Host private key | `client_public_key` holds the controller's public key |
+
+Pass only the final part of each ARN, including the six-character suffix.
+For example, the ID in `…:secret:pilot/controller-Ab12Cd` is
+`pilot/controller-Ab12Cd`. Retrieve the identifiers without reading values.
+
+```sh
+CLIENT_ARN=$(aws secretsmanager describe-secret --secret-id pilot/controller --query ARN --output text)
+HOST_ARN=$(aws secretsmanager describe-secret --secret-id pilot/executor --query ARN --output text)
+```
+
+Each [task execution role](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html)
+can fetch just its own secret. The bootstrap writes keys to the task's
+ephemeral filesystem and unsets the key variables before starting Studio
+or SSH. Restrict task inspection and debug access. Rotation requires
+replacing all three tasks after both secrets have been updated.
+
+[Cloud Map](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-discovery.html)
+registers `executor.<stack-name>.pipelark.internal` in the VPC. Use a unique
+lowercase stack name up to 63 characters and allow Cloud Map private DNS
+creation. Only web and scheduler can reach the executor on TCP 2222.
+Both use the `worker` SSH alias and the `pool` default executor. Keep
+`pipelark_executor` unset or select `pool` in project and pipeline metadata.
+Split requires remote execution. SSH failures do not fall back to local work.
+
 ## Review and deploy
 
 The following command creates a CloudFormation change set. Replace the VPC,
-subnet and security group IDs with your own.
+subnet and security group IDs with your own. Set `TOPOLOGY=split` below
+after preparing the executor and SSH identities.
 
 ```sh
 STACK=pipelark-pilot
+TOPOLOGY=combined
+set --
+if [ "$TOPOLOGY" = split ]; then
+  set -- "ExecutorImageDigest=$EXECUTOR_DIGEST" \
+    "ControllerSecretId=${CLIENT_ARN##*:secret:}" "ExecutorSecretId=${HOST_ARN##*:secret:}"
+fi
 aws cloudformation deploy --no-execute-changeset \
   --stack-name "$STACK" --template-file deploy/ecs/studio.yaml \
   --capabilities CAPABILITY_IAM --parameter-overrides \
   VpcId=vpc-0123456789abcdef0 PrivateSubnetId=subnet-0123456789abcdef0 \
   OperatorSecurityGroupId=sg-0123456789abcdef0 \
-  RepositoryName="$REPOSITORY" ImageDigest="$DIGEST"
+  RepositoryName="$REPOSITORY" ImageDigest="$DIGEST" Topology="$TOPOLOGY" "$@"
 ```
 
 Review the change set in CloudFormation and execute it there when ready.
 Running the stack incurs charges for Fargate, EFS, backups, storage, logging
-and applicable network traffic. Wait for the stack to complete. The execution
-role can pull this ECR repository and write to the stack's log group. The
-task role can mount and write this file system through its access point.
-No AWS permissions for other data sources are included. The task allows
-outbound HTTPS and NFS to its mount target. Limit HTTPS destinations using
-the subnet routes and endpoint policies.
+and network traffic. Split also uses Secrets Manager and Cloud Map.
+Wait for the stack to complete before submitting work. In split mode the
+web service initializes the project first, the executor mounts it next
+and the scheduler starts last.
+
+Execution roles can pull this ECR repository and write to the stack's log
+group. Application task roles grant only EFS client permissions. For
+external data sources, configure the worker's network and credentials
+separately. Outbound HTTPS is allowed. Limit destinations through the
+subnet routes and endpoint policies.
 
 ## Open Pipe Studio
 
@@ -109,21 +174,45 @@ without running blocks.
   maps `/studio` to `/workspace` as UID and GID 1000. The file system is
   encrypted at rest and mounted with TLS and IAM authorization. The project
   lives in `/workspace/project` and history in `/workspace/state`. The stack
-  initializes only a missing project. It does not import an existing clone.
-- Native schedules stay disabled. Keep `PIPELARK_SCHEDULE_FILE` unset and
-  leave scheduling on the existing runner. Pipelark's directory lock has
-  not been validated on EFS. Keep one writer, with no autoscaling or
-  additional standalone tasks.
+  initializes only a missing project. The executor mounts a second access
+  point rooted at `/studio/project`, with no EFS write grant or state access.
+- [Schedules](teams.md#manage-a-local-schedule) use
+  `/workspace/state/schedules/schedule.json` in a private directory (0700).
+  Only `combined` or `scheduler` runs the dispatch loop. Keep each service at
+  one task. Do not add standalone controllers or autoscaling.
 - Drain active runs before updating the same stack with a new image digest.
   The [deployment limits](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html)
-  allow zero healthy tasks and cap running or pending tasks at one.
+  allow zero healthy tasks and cap running or pending tasks at one per service.
   Expect downtime. This single-subnet service has no cross-zone failover.
 - A failed deployment can roll back to the last completed deployment.
-  For manual rollback, redeploy the previous digest. This changes the
-  executable only. Reconcile interrupted writes and verify the stored
+  For manual rollback, redeploy the previous digest or matching digest pair.
+  This changes the executable only. Reconcile interrupted writes and verify the stored
   project and history before resuming work.
 - The stack enables EFS backups and retains the file system on stack
   deletion or replacement. Record the `FileSystemId` output and check
   backups before either operation. A new stack creates fresh storage.
   Retained storage and backups continue to incur charges. Stack deletion
   removes the log group, whose normal retention is 14 days.
+
+## Change topology
+
+Pause schedules and reconcile the queue before switching. Pausing can
+cancel pending starts. Wait for both local and remote work to finish.
+Use the same stack to retain the project, state and history. When moving
+to split, prepare both secrets and images first.
+
+Before returning from split to combined, stop the dedicated scheduler.
+CloudFormation may otherwise start the combined controller before deleting
+the old scheduler. Use `STACK` and `CLUSTER` from the commands above.
+
+```sh
+SCHEDULER=$(aws cloudformation describe-stacks --stack-name "$STACK" \
+  --query "Stacks[0].Outputs[?OutputKey=='SchedulerServiceName'].OutputValue | [0]" --output text)
+aws ecs update-service --cluster "$CLUSTER" --service "$SCHEDULER" --desired-count 0
+aws ecs wait services-stable --cluster "$CLUSTER" --services "$SCHEDULER"
+```
+
+Redeploy with the desired topology. Check the service counts, history and
+last committed writes before resuming schedules. If a switch fails and
+split remains active, restore the scheduler to one task only after confirming
+the combined controller has stopped.

@@ -61,8 +61,15 @@ impl Runs {
         self.permits.clone().try_acquire_owned()
     }
 
-    pub fn edit(&self) -> Result<OwnedSemaphorePermit, TryAcquireError> {
-        self.permits.clone().try_acquire_many_owned(self.limit)
+    pub fn edit(&self) -> anyhow::Result<(OwnedSemaphorePermit, Option<std::fs::File>)> {
+        let permit = self.permits.clone().try_acquire_many_owned(self.limit)?;
+        let guard = self
+            .schedule
+            .as_ref()
+            .map(|s| s.project_lock(false))
+            .transpose()?
+            .flatten();
+        Ok((permit, guard))
     }
 }
 
@@ -106,6 +113,25 @@ pub fn admit(
     values: Option<Json<serde_json::Map<String, serde_json::Value>>>,
     scheduled_minute: Option<i64>,
 ) -> Response {
+    let mut locks = Vec::new();
+    if let Some(store) = &runs.schedule {
+        let Ok(project) = store.project_lock(true) else {
+            return StatusCode::CONFLICT.into_response();
+        };
+        let Ok(lock) = store.run_lock(&id) else {
+            return StatusCode::CONFLICT.into_response();
+        };
+        locks.extend(project);
+        locks.extend(lock);
+    }
+    let _transaction = if scheduled_minute.is_none() {
+        let Ok(guard) = runs.schedule.as_ref().map(|s| s.transaction()).transpose() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        guard.flatten()
+    } else {
+        None
+    };
     let mut overrides = runs
         .schedule
         .as_ref()
@@ -151,6 +177,7 @@ pub fn admit(
     drop(latest);
     tokio::spawn(async move {
         let _permit = permit;
+        let _locks = locks;
         let snapshot = revision;
         let project = &snapshot.project;
         let progress = |block: &str, event| {
@@ -183,6 +210,7 @@ pub fn admit(
             run.stop = None;
             (run.state, run.message) = outcome;
         }
+        drop(_locks);
         drop(_permit);
         if let Some(axum::Extension(access)) = access {
             notify(&id, &partition, state, access.recipients(&id)).await;

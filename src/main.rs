@@ -440,6 +440,12 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             Ok(())
         }
         [cmd, _] if cmd == "serve" => {
+            if env::var("PIPELARK_ROLE").is_ok_and(|r| r != "combined") {
+                ensure!(
+                    project.runtime == "native" && env::var_os("PIPELARK_GIT_BRANCH").is_none(),
+                    "Split roles require native execution and a shared project without Git sync"
+                );
+            }
             if let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") {
                 let seconds = env::var("PIPELARK_SYNC_SECONDS")
                     .unwrap_or_else(|_| "60".into())

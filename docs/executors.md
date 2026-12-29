@@ -14,9 +14,10 @@ level as `uuid` and `blocks`.
 pipelark_executor: sales
 ```
 
-The pipeline overrides the project-wide setting in `metadata.yaml`. Use
-`pipelark_executor: local` to opt out of a remote default. Omit both settings
-for local execution. This is a native runtime feature. Mage's `executor_type`
+The pipeline overrides the project-wide setting in `metadata.yaml`. Both
+override `PIPELARK_DEFAULT_EXECUTOR`. Combined mode uses a local worker when
+all three are unset and accepts `pipelark_executor: local` as an override.
+Split mode requires a remote pool and rejects a local override. This is a native runtime feature. Mage's `executor_type`
 has separate semantics.
 
 The operator defines the available pools in the **controller's** environment.
@@ -140,3 +141,29 @@ separate private services with stable worker DNS names, provision SSH keys
 at runtime and mount EFS or stage the same verified snapshot on every task.
 Configure the pool aliases for those names. The example does not create
 cloud resources, autoscale workers or manage SSH identities.
+
+
+## Separate web, scheduler and executor services
+
+Use the [ECS template](ecs.md) or start two native controllers with
+`pipelark serve /workspace/project` and a restricted SSH executor. Choose
+one topology for the entire workspace.
+
+| `PIPELARK_ROLE` | Responsibilities |
+| --- | --- |
+| `combined` (default) | Studio, MCP, manual runs and optional scheduler |
+| `web` | Studio, MCP, schedule editing and manual dispatch |
+| `scheduler` | Schedule dispatch without an HTTP listener |
+
+Split roles require the same project path, state directory, private
+`PIPELARK_SCHEDULE_FILE`, time zone and executor configuration. The shared
+filesystem must support advisory locks and atomic replacement. Each role
+has its own concurrency limit. The controllers lock a pipeline during a
+run and take a shared workspace lock to prevent concurrent Studio edits.
+Use one controller per role. Stop both before switching to combined mode.
+
+A scheduled run belongs to the scheduler process. Inspect its events in
+History. Web process controls for live progress and cancellation apply to
+manual runs only. Pausing prevents future starts. It cannot undo a write.
+Do not enable embedded Git sync in split mode. Stage a consistent project
+while both controllers are stopped or use combined mode for managed Git.

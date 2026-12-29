@@ -398,7 +398,9 @@ pub fn native_parameters(root: &Path, id: &str, blocks: &[Block]) -> Result<Nati
         "Expected a variables mapping"
     );
     let mut toolchains = HashMap::new();
-    let mut executor = None;
+    let mut executor = std::env::var("PIPELARK_DEFAULT_EXECUTOR")
+        .ok()
+        .filter(|v| v != "local");
     for settings in [&project, &doc] {
         if let Some(raw) = settings.get("toolchains") {
             let versions: HashMap<String, String> = serde_yaml_ng::from_value(raw.clone())?;
@@ -415,6 +417,15 @@ pub fn native_parameters(root: &Path, id: &str, blocks: &[Block]) -> Result<Nati
                 .context("Expected an executor alias")?;
             executor = (name != "local").then(|| name.to_owned());
         }
+    }
+    if matches!(
+        std::env::var("PIPELARK_ROLE").as_deref(),
+        Ok("web" | "scheduler")
+    ) {
+        ensure!(
+            executor.is_some(),
+            "Split roles require a remote executor pool"
+        );
     }
     Ok(NativeSettings {
         toolchains,

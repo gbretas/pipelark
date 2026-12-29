@@ -111,12 +111,31 @@ struct ScheduleState {
 pub struct Store {
     path: PathBuf,
     directory: Arc<fs::File>,
+    _leader: Arc<fs::File>,
+    _topology: Arc<fs::File>,
+    split: bool,
     state: Arc<Mutex<ScheduleState>>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
 }
 
+fn lock_file(path: &std::path::Path, shared: bool) -> Result<fs::File> {
+    let mut options = fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.create(true).read(true).write(true).open(path)?;
+    if shared {
+        file.try_lock_shared()?;
+    } else {
+        file.try_lock()?;
+    }
+    Ok(file)
+}
+
 impl Store {
-    pub fn open(project: &Project) -> Result<Option<Self>> {
+    pub fn open(project: &Project, role: &str) -> Result<Option<Self>> {
         let Some(path) = env::var_os("PIPELARK_SCHEDULE_FILE").map(PathBuf::from) else {
             return Ok(None);
         };
@@ -134,14 +153,11 @@ impl Store {
         let path = parent.join(name);
         // The schedule inode changes on every atomic replacement.
         let directory = fs::File::open(&parent)?;
-        directory
-            .try_lock()
-            .context("Cannot lock the schedule directory. Use one Studio per directory")?;
-        let exists = path.try_exists()?;
-        ensure!(
-            !exists || path.is_file(),
-            "Expected a regular schedule file"
-        );
+        if role == "combined" && env::var_os("PIPELARK_ROLE").is_none() {
+            directory
+                .try_lock()
+                .context("Cannot lock the schedule directory. Use one Studio per directory")?;
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -149,13 +165,50 @@ impl Store {
                 directory.metadata()?.permissions().mode() & 0o077 == 0,
                 "The schedule directory must be private. Set its mode to 0700"
             );
-            ensure!(
-                !exists || path.metadata()?.permissions().mode() & 0o077 == 0,
-                "The schedule file must be private. Set its mode to 0600"
-            );
         }
+        ensure!(
+            !name.to_string_lossy().starts_with(".pipelark-"),
+            "Reserved schedule file name"
+        );
+        let topology = lock_file(&parent.join(".pipelark-topology"), role != "combined")
+            .context("Stop the previous topology before switching controller roles")?;
+        let name = if role == "web" {
+            ".pipelark-web"
+        } else {
+            ".pipelark-scheduler"
+        };
+        let leader = lock_file(&parent.join(name), false)
+            .context("Another controller owns this role or locking is unavailable")?;
+        let entries = Self::read(&path, true)?;
+        Ok(Some(Self {
+            path,
+            directory: Arc::new(directory),
+            _leader: Arc::new(leader),
+            _topology: Arc::new(topology),
+            split: role != "combined",
+            state: Arc::new(Mutex::new(ScheduleState {
+                entries,
+                unsaved: false,
+            })),
+            dispatch: Default::default(),
+        }))
+    }
+    fn read(path: &std::path::Path, startup: bool) -> Result<BTreeMap<String, Schedule>> {
+        let exists = path.try_exists()?;
+        ensure!(
+            !path.is_symlink() && (!exists || path.is_file()),
+            "Expected a regular schedule file"
+        );
         let entries: BTreeMap<String, Schedule> = if exists {
-            serde_json::from_slice(&fs::read(&path)?)?
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    path.metadata()?.permissions().mode() & 0o077 == 0,
+                    "The schedule file must be private. Set its mode to 0600"
+                );
+            }
+            serde_json::from_slice(&fs::read(path)?)?
         } else {
             BTreeMap::new()
         };
@@ -174,19 +227,46 @@ impl Store {
                 "Invalid schedule queue"
             );
             // The next handoff overwrites this marker, so leave a trace in the log.
-            if let Some(minute) = s.queue.last_uncertain {
+            if startup && let Some(minute) = s.queue.last_uncertain {
                 eprintln!("Unconfirmed scheduled start for {id} at minute {minute}. Check History");
             }
         }
-        Ok(Some(Self {
-            path,
-            directory: Arc::new(directory),
-            state: Arc::new(Mutex::new(ScheduleState {
-                entries,
-                unsaved: false,
-            })),
-            dispatch: Default::default(),
-        }))
+        Ok(entries)
+    }
+    // Open a fresh descriptor per transaction. The schedule itself is atomically replaced.
+    pub fn transaction(&self) -> Result<Option<fs::File>> {
+        if !self.split {
+            return Ok(None);
+        }
+        let guard = lock_file(&self.path.with_file_name(".pipelark-transaction"), false)?;
+        let entries = Self::read(&self.path, false)?;
+        *self.state.lock().unwrap() = ScheduleState {
+            entries,
+            unsaved: false,
+        };
+        Ok(Some(guard))
+    }
+    pub fn project_lock(&self, shared: bool) -> Result<Option<fs::File>> {
+        if !self.split {
+            return Ok(None);
+        }
+        Ok(Some(lock_file(
+            &self.path.with_file_name(".pipelark-project"),
+            shared,
+        )?))
+    }
+    pub fn run_lock(&self, id: &str) -> Result<Option<fs::File>> {
+        if !self.split {
+            return Ok(None);
+        }
+        ensure!(
+            id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),
+            "Invalid pipeline"
+        );
+        Ok(Some(lock_file(
+            &self.path.with_file_name(format!(".pipelark-run-{id}")),
+            false,
+        )?))
     }
     fn save(&self, state: &mut ScheduleState) -> Result<()> {
         state.unsaved = true;
@@ -209,6 +289,7 @@ impl Store {
     }
     #[cfg(unix)]
     fn ready(&self, runs: &Runs) -> Result<Vec<String>> {
+        let _transaction = self.transaction()?;
         let now = now_seconds() / 60;
         let mut state = self.state.lock().unwrap();
         let mut available = MAX_PENDING;
@@ -265,9 +346,12 @@ impl Store {
         let revision = project.revision().await?;
         // Serialize edits with admission. admit() reads defaults under the state lock.
         let _guard = self.dispatch.lock().await;
+        let _transaction = self.transaction()?;
         let (minute, previous) = {
             let mut state = self.state.lock().unwrap();
-            let s = state.entries.get_mut(id).unwrap();
+            let Some(s) = state.entries.get_mut(id) else {
+                return Ok(());
+            };
             let q = &mut s.queue;
             let Some(&minute) = q.pending.front().filter(|_| s.enabled) else {
                 return Ok(());
@@ -361,6 +445,13 @@ pub async fn settings(
         }
     }
     let _guard = store.dispatch.lock().await;
+    let Ok(_transaction) = store.transaction() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Schedule is busy or unavailable. Reload settings.",
+        )
+            .into_response();
+    };
     let mut state = store.state.lock().unwrap();
     let mut current = state.entries.get(&id).cloned().unwrap_or_default();
     if let Some(Json(mut s)) = update {

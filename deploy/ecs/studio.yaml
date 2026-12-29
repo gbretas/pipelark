@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Private single-task Pipe Studio on Fargate with persistent project and history.
+Description: Private Pipe Studio on Fargate with a combined task or separate web, scheduler and executor services.
 
 Parameters:
   VpcId:
@@ -21,6 +21,64 @@ Parameters:
     Description: Digest of a linux/amd64 studio image in that repository.
     AllowedPattern: 'sha256:[a-f0-9]{64}'
 
+  Topology:
+    Type: String
+    Default: combined
+    AllowedValues: [combined, split]
+  ExecutorImageDigest:
+    Type: String
+    Default: ''
+    Description: Split only. Digest of the matching executor image in the same repository.
+    AllowedPattern: '(|sha256:[a-f0-9]{64})'
+  ControllerSecretId:
+    Type: String
+    Default: ''
+    Description: Split only. Secret name including its six-character suffix. JSON contains private_key and host_public_key.
+    AllowedPattern: '(|[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6})'
+  ExecutorSecretId:
+    Type: String
+    Default: ''
+    Description: Split only. Secret name including its six-character suffix. JSON contains private_key and client_public_key.
+    AllowedPattern: '(|[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6})'
+
+Rules:
+  RequireSplitInputs:
+    RuleCondition: !Equals [!Ref Topology, split]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref ExecutorImageDigest, '']]
+          - !Not [!Equals [!Ref ExecutorImageDigest, !Ref ImageDigest]]
+        AssertDescription: Supply a separate executor image digest.
+      - Assert: !And
+          - !Not [!Equals [!Ref ControllerSecretId, '']]
+          - !Not [!Equals [!Ref ExecutorSecretId, '']]
+          - !Not [!Equals [!Ref ControllerSecretId, !Ref ExecutorSecretId]]
+        AssertDescription: Supply distinct controller and executor secret IDs.
+
+Conditions:
+  Split: !Equals [!Ref Topology, split]
+
+Mappings:
+  Commands:
+    Controller:
+      Start: |
+        umask 077
+        if [ "$PIPELARK_ROLE" != scheduler ] && [ ! -e /workspace/project ]; then
+          pipelark init /workspace/project
+        fi
+        mkdir -p /workspace/state/schedules
+        chmod 0700 /workspace/state/schedules
+        if [ "$PIPELARK_ROLE" != combined ]; then
+          mkdir -p /home/pipelark/.ssh
+          printf '%s\n' "$SSH_CLIENT_KEY" > /home/pipelark/.ssh/id_ed25519
+          printf '[%s]:2222 %s\n' "$WORKER_DNS" "$SSH_HOST_PUBLIC_KEY" > /home/pipelark/.ssh/known_hosts
+          unset SSH_CLIENT_KEY SSH_HOST_PUBLIC_KEY
+          printf 'Host worker\n  HostName %s\n  User pipelark\n  Port 2222\n  IdentitiesOnly yes\n  IdentityFile ~/.ssh/id_ed25519\n' "$WORKER_DNS" > /home/pipelark/.ssh/config
+          export PIPELARK_DEFAULT_EXECUTOR=pool
+          export PIPELARK_EXECUTORS='{"pool":[{"host":"worker","project":"/workspace/project"}]}'
+        fi
+        exec pipelark serve /workspace/project
+
 Resources:
   Cluster:
     Type: AWS::ECS::Cluster
@@ -39,7 +97,7 @@ Resources:
   StudioSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Pipe Studio operator tunnel, EFS and HTTPS
+      GroupDescription: Operator tunnel for the Studio web task
       VpcId: !Ref VpcId
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -47,6 +105,24 @@ Resources:
           ToPort: 7788
           SourceSecurityGroupId: !Ref OperatorSecurityGroupId
       SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+
+  ControllerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Web and scheduler access to EFS, HTTPS and optional executor SSH
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - !If
+          - Split
+          - IpProtocol: tcp
+            FromPort: 2222
+            ToPort: 2222
+            DestinationSecurityGroupId: !GetAtt ExecutorSecurityGroup.GroupId
+          - !Ref AWS::NoValue
         - IpProtocol: tcp
           FromPort: 2049
           ToPort: 2049
@@ -63,7 +139,43 @@ Resources:
       IpProtocol: tcp
       FromPort: 2049
       ToPort: 2049
-      SourceSecurityGroupId: !GetAtt StudioSecurityGroup.GroupId
+      SourceSecurityGroupId: !GetAtt ControllerSecurityGroup.GroupId
+
+  ExecutorSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: Split
+    Properties:
+      GroupDescription: Private SSH executor
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 2049
+          ToPort: 2049
+          DestinationSecurityGroupId: !GetAtt StorageSecurityGroup.GroupId
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+
+  ExecutorIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Split
+    Properties:
+      GroupId: !GetAtt ExecutorSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 2222
+      ToPort: 2222
+      SourceSecurityGroupId: !GetAtt ControllerSecurityGroup.GroupId
+
+  ExecutorStorageIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: Split
+    Properties:
+      GroupId: !GetAtt StorageSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 2049
+      ToPort: 2049
+      SourceSecurityGroupId: !GetAtt ExecutorSecurityGroup.GroupId
 
   Storage:
     Type: AWS::EFS::FileSystem
@@ -108,6 +220,59 @@ Resources:
           OwnerGid: '1000'
           Permissions: '0700'
 
+  Project:
+    Type: AWS::EFS::AccessPoint
+    Condition: Split
+    Properties:
+      FileSystemId: !Ref Storage
+      PosixUser:
+        Uid: '1000'
+        Gid: '1000'
+      RootDirectory:
+        Path: /studio/project
+
+  WorkerNamespace:
+    Type: AWS::ServiceDiscovery::PrivateDnsNamespace
+    Condition: Split
+    Properties:
+      Name: !Sub '${AWS::StackName}.pipelark.internal'
+      Vpc: !Ref VpcId
+
+  WorkerDiscovery:
+    Type: AWS::ServiceDiscovery::Service
+    Condition: Split
+    Properties:
+      Name: executor
+      DnsConfig:
+        NamespaceId: !Ref WorkerNamespace
+        RoutingPolicy: MULTIVALUE
+        DnsRecords:
+          - Type: A
+            TTL: 10
+      HealthCheckCustomConfig:
+        FailureThreshold: 1
+
+  PullAndLog:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Effect: Allow
+            Action:
+              - ecr:BatchCheckLayerAvailability
+              - ecr:GetDownloadUrlForLayer
+              - ecr:BatchGetImage
+            Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${RepositoryName}'
+          - Effect: Allow
+            Action:
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource: !GetAtt Logs.Arn
+
   ExecutionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -123,25 +288,43 @@ Resources:
                 aws:SourceAccount: !Ref AWS::AccountId
               ArnLike:
                 aws:SourceArn: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'
+      ManagedPolicyArns: [!Ref PullAndLog]
+      Policies: !If
+        - Split
+        - - PolicyName: LoadControllerKey
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}'
+        - !Ref AWS::NoValue
+
+  ExecutorExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: Split
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'
+      ManagedPolicyArns: [!Ref PullAndLog]
       Policies:
-        - PolicyName: PullStudioAndWriteLogs
+        - PolicyName: LoadExecutorKey
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
               - Effect: Allow
-                Action: ecr:GetAuthorizationToken
-                Resource: '*'
-              - Effect: Allow
-                Action:
-                  - ecr:BatchCheckLayerAvailability
-                  - ecr:GetDownloadUrlForLayer
-                  - ecr:BatchGetImage
-                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${RepositoryName}'
-              - Effect: Allow
-                Action:
-                  - logs:CreateLogStream
-                  - logs:PutLogEvents
-                Resource: !GetAtt Logs.Arn
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ExecutorSecretId}'
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -172,6 +355,34 @@ Resources:
                   StringEquals:
                     elasticfilesystem:AccessPointArn: !GetAtt Workspace.Arn
 
+  ExecutorTaskRole:
+    Type: AWS::IAM::Role
+    Condition: Split
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'
+      Policies:
+        - PolicyName: ReadProject
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: elasticfilesystem:ClientMount
+                Resource: !GetAtt Storage.Arn
+                Condition:
+                  StringEquals:
+                    elasticfilesystem:AccessPointArn: !GetAtt Project.Arn
+
   StudioTask:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -201,17 +412,28 @@ Resources:
             InitProcessEnabled: true
           EntryPoint: [/bin/sh, -ec]
           Command:
-            - |
-              umask 077
-              if [ ! -e /workspace/project ]; then
-                pipelark init /workspace/project
-              fi
-              exec pipelark serve /workspace/project
+            - !FindInMap [Commands, Controller, Start]
           Environment:
-            - Name: PIPELARK_BIND
-              Value: 0.0.0.0:7788
             - Name: PIPELARK_STATE_DIR
               Value: /workspace/state
+            - Name: PIPELARK_SCHEDULE_FILE
+              Value: /workspace/state/schedules/schedule.json
+            - Name: PIPELARK_ROLE
+              Value: !If [Split, web, combined]
+            - Name: PIPELARK_BIND
+              Value: 0.0.0.0:7788
+            - !If
+              - Split
+              - Name: WORKER_DNS
+                Value: !Sub 'executor.${AWS::StackName}.pipelark.internal'
+              - !Ref AWS::NoValue
+          Secrets: !If
+            - Split
+            - - Name: SSH_CLIENT_KEY
+                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:private_key::'
+              - Name: SSH_HOST_PUBLIC_KEY
+                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:host_public_key::'
+            - !Ref AWS::NoValue
           MountPoints:
             - SourceVolume: workspace
               ContainerPath: /workspace
@@ -235,6 +457,115 @@ Resources:
               awslogs-region: !Ref AWS::Region
               awslogs-stream-prefix: studio
 
+  SchedulerTask:
+    Condition: Split
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      Volumes:
+        - Name: workspace
+          EFSVolumeConfiguration:
+            FilesystemId: !Ref Storage
+            TransitEncryption: ENABLED
+            AuthorizationConfig:
+              AccessPointId: !Ref Workspace
+              IAM: ENABLED
+      ContainerDefinitions:
+        - Name: scheduler
+          Essential: true
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/${RepositoryName}@${ImageDigest}'
+          User: '1000:1000'
+          LinuxParameters:
+            InitProcessEnabled: true
+          EntryPoint: [/bin/sh, -ec]
+          Command:
+            - !FindInMap [Commands, Controller, Start]
+          Environment:
+            - Name: PIPELARK_STATE_DIR
+              Value: /workspace/state
+            - Name: PIPELARK_SCHEDULE_FILE
+              Value: /workspace/state/schedules/schedule.json
+            - Name: PIPELARK_ROLE
+              Value: scheduler
+            - Name: WORKER_DNS
+              Value: !Sub 'executor.${AWS::StackName}.pipelark.internal'
+          Secrets:
+            - Name: SSH_CLIENT_KEY
+              ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:private_key::'
+            - Name: SSH_HOST_PUBLIC_KEY
+              ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:host_public_key::'
+          MountPoints:
+            - SourceVolume: workspace
+              ContainerPath: /workspace
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref Logs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: scheduler
+
+  ExecutorTask:
+    Condition: Split
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutorExecutionRole.Arn
+      TaskRoleArn: !GetAtt ExecutorTaskRole.Arn
+      Volumes:
+        - Name: project
+          EFSVolumeConfiguration:
+            FilesystemId: !Ref Storage
+            TransitEncryption: ENABLED
+            AuthorizationConfig:
+              AccessPointId: !Ref Project
+              IAM: ENABLED
+      ContainerDefinitions:
+        - Name: executor
+          Essential: true
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/${RepositoryName}@${ExecutorImageDigest}'
+          LinuxParameters:
+            InitProcessEnabled: true
+          EntryPoint: [/bin/sh, -ec]
+          Secrets:
+            - Name: SSH_HOST_KEY
+              ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ExecutorSecretId}:private_key::'
+            - Name: SSH_CLIENT_PUBLIC_KEY
+              ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ExecutorSecretId}:client_public_key::'
+          Command:
+            - |
+              umask 077
+              printf '%s\n' "$SSH_HOST_KEY" > /run/worker/host_key
+              printf 'restrict %s\n' "$SSH_CLIENT_PUBLIC_KEY" > /run/worker/authorized_keys
+              unset SSH_HOST_KEY SSH_CLIENT_PUBLIC_KEY
+              chmod 0644 /run/worker/authorized_keys
+              exec /usr/sbin/sshd -D -e -f /etc/ssh/worker-sshd.conf
+          MountPoints:
+            - SourceVolume: project
+              ContainerPath: /workspace/project
+              ReadOnly: true
+          PortMappings:
+            - ContainerPort: 2222
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref Logs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: executor
+
   Service:
     Type: AWS::ECS::Service
     DependsOn: [MountTarget, StorageIngress]
@@ -254,7 +585,55 @@ Resources:
       NetworkConfiguration:
         AwsvpcConfiguration:
           AssignPublicIp: DISABLED
-          SecurityGroups: [!GetAtt StudioSecurityGroup.GroupId]
+          SecurityGroups: [!GetAtt StudioSecurityGroup.GroupId, !GetAtt ControllerSecurityGroup.GroupId]
+          Subnets: [!Ref PrivateSubnetId]
+
+  ExecutorService:
+    Condition: Split
+    Type: AWS::ECS::Service
+    DependsOn: [Service, ExecutorIngress, ExecutorStorageIngress]
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      TaskDefinition: !Ref ExecutorTask
+      ServiceRegistries:
+        - RegistryArn: !GetAtt WorkerDiscovery.Arn
+      DesiredCount: 1
+      AvailabilityZoneRebalancing: DISABLED
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 0
+        MaximumPercent: 100
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          SecurityGroups: [!GetAtt ExecutorSecurityGroup.GroupId]
+          Subnets: [!Ref PrivateSubnetId]
+
+  SchedulerService:
+    Condition: Split
+    Type: AWS::ECS::Service
+    DependsOn: ExecutorService
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      TaskDefinition: !Ref SchedulerTask
+      DesiredCount: 1
+      AvailabilityZoneRebalancing: DISABLED
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 0
+        MaximumPercent: 100
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          SecurityGroups: [!GetAtt ControllerSecurityGroup.GroupId]
           Subnets: [!Ref PrivateSubnetId]
 
 Outputs:
@@ -262,6 +641,12 @@ Outputs:
     Value: !Ref Cluster
   ServiceName:
     Value: !GetAtt Service.Name
+  SchedulerServiceName:
+    Condition: Split
+    Value: !GetAtt SchedulerService.Name
+  ExecutorServiceName:
+    Condition: Split
+    Value: !GetAtt ExecutorService.Name
   FileSystemId:
     Value: !Ref Storage
   LogGroup:

@@ -53,6 +53,7 @@ pub async fn status(project: &Project, events: Option<&Value>) -> Value {
         "history_backend":if env::var_os("PIPELARK_PG_SERVICE").is_some() {"postgresql"}else{"local"},
         "last_event":latest,
         "version": env!("CARGO_PKG_VERSION"),
+        "role":env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into()),
         "runtime": project.runtime, "block_limit_seconds":project.block_limit,
         "branch": branch, "revision": revision,
         "mcp_write":crate::code_mode::writable(), "git_write":crate::studio::git_write(),

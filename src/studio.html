@@ -1502,6 +1502,7 @@ function renderSettings() {
   const canSchedule = current && inventory.scheduling && current.schedule !== false;
   details($('runtimeInfo'), {
     Runtime:label(inventory.runtime),
+    Deployment:inventory.role === 'web' ? 'Split · external scheduler and executor' : 'Combined controller',
     'Global block limit':inventory.block_limit_seconds ? inventory.block_limit_seconds + ' s' : 'Off',
     Pipeline:current?.uuid, Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust,
     Scheduling:!inventory.scheduling ? 'Off' : !current ? 'Enabled' : !canSchedule ? 'Restricted'

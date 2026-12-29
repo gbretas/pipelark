@@ -313,6 +313,7 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
         inventory::inventory(&project.root, project.runtime == "native").map(|mut data| {
             data["version"] = json!(env!("CARGO_PKG_VERSION"));
             data["team_access"] = json!(access.is_some());
+            data["role"] = json!(env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into()));
             data["runtime"] = json!(project.runtime);
             data["block_limit_seconds"] = json!(project.block_limit);
             data["mcp_write"] = json!(crate::code_mode::writable());
@@ -475,12 +476,36 @@ pub async fn serve(project: Project) -> Result<()> {
             "Keep access policy outside the project"
         );
     }
+    let role = env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into());
+    ensure!(
+        matches!(role.as_str(), "combined" | "scheduler" | "web"),
+        "Expected PIPELARK_ROLE=combined, web or scheduler"
+    );
+    if role != "combined" {
+        ensure!(
+            env::var_os("PIPELARK_SCHEDULE_FILE").is_some(),
+            "Split roles require PIPELARK_SCHEDULE_FILE"
+        );
+        ensure!(
+            env::var_os("PIPELARK_EXECUTORS").is_some(),
+            "Split roles require PIPELARK_EXECUTORS"
+        );
+    }
+    let mut runs = runs::Runs::new(limit);
+    runs.schedule = crate::schedule::Store::open(&project, &role)?;
+    #[cfg(unix)]
+    if role == "scheduler" {
+        let store = runs.schedule.clone().context("Missing schedule")?;
+        eprintln!("Scheduler ready without HTTP");
+        store.watch(project, runs).await;
+        return Ok(());
+    }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let port = listener.local_addr()?.port();
-    let mut runs = runs::Runs::new(limit);
-    runs.schedule = crate::schedule::Store::open(&project)?;
     #[cfg(unix)]
-    if let Some(store) = runs.schedule.clone() {
+    if role == "combined"
+        && let Some(store) = runs.schedule.clone()
+    {
         tokio::spawn(store.watch(project.clone(), runs.clone()));
     }
     let app = Router::new()
