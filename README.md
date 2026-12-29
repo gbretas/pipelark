@@ -49,11 +49,14 @@ Both CLIs produced the same verified sum and even-number count.
 
 | Input | Pipelark native | Mage AI 0.9.78 | Mage time ÷ Pipelark time |
 | --- | ---: | ---: | ---: |
-| 100 integers | 31.29 ms | 1,275.91 ms | 40.8× |
-| 100,000 integers | 33.98 ms | 1,266.97 ms | 37.3× |
+| 100 integers | 30.68 ms | 1,218.93 ms | 39.7× |
+| 100,000 integers | 34.17 ms | 1,245.91 ms | 36.5× |
+| 5,000,000 integers | 186.22 ms | 2,048.15 ms | 11.0× |
 
 Median wall time across six runs after one warm-up per CLI, using Python
-3.11.18. Startup accounts for most of the gap. These short, local jobs
+3.11.18. Startup accounts for most of the gap. On five million integers,
+the median time from loader entry through process exit was **159.19 ms**
+for Pipelark and **842.18 ms** for Mage, including shutdown. These local jobs
 do not measure production throughput or performance on a running server.
 
 [Reproduce the benchmark](benchmarks/README.md) · [Raw timings](benchmarks/cli-results.txt)

@@ -28,7 +28,7 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/pyt
 ## Method
 
 - Apple M4 Pro, macOS 27.0.1 arm64, CPython 3.11.18, Mage AI 0.9.78,
-  Pipelark 0.1.0 native release build. Both CLIs use the same Python environment.
+  Pipelark native release build at `f27c1a2`. Both CLIs use the same Python environment.
 - Each trial creates a fresh project before the timer starts. Both receive
   the same four Python blocks and metadata, including single-process execution
   and in-memory caching flags. The commands are `pipelark run PROJECT orders`
@@ -42,6 +42,11 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/pyt
   by six timed runs per engine, alternating which CLI runs first.
 - [Raw timings](cli-results.txt) list input size, trial number, engine,
   first-block milliseconds and total milliseconds. Trial zero is the warm-up.
+  Median rows add a final column for elapsed time from loader entry to
+  process exit, computed per trial before taking the median. This interval
+  includes execution, bookkeeping and shutdown. It cannot isolate Python
+  computation time. The five-million-row workload generates only integers
+  and writes two aggregates, with no remote transfers.
 
 These numbers describe short CLI jobs with warm filesystem caches. Long-running
 workers, database queries, remote services, scheduler latency and production

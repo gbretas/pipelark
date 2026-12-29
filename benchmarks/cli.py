@@ -61,7 +61,7 @@ def trial(home, engine, size, index):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        for size in (100, 100_000):
+        for size in (100, 100_000, 5_000_000):
             samples = {PIPELARK: [], MAGE: []}
             for i in range(7):
                 for engine in list(samples)[::1 if i % 2 == 0 else -1]:
@@ -70,7 +70,7 @@ if __name__ == "__main__":
                     first, total = trial(home, engine, size, f"{size}_{i}")
                     print(size, i, engine.name, first, total, flush=True)
                     if i:
-                        samples[engine].append((first, total))
+                        samples[engine].append((first, total, total - first))
             for engine, pairs in samples.items():
                 print("Median ms", size, engine.name,
                       *(round(statistics.median(col), 2) for col in zip(*pairs)), flush=True)
