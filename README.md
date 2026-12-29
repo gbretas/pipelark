@@ -37,6 +37,10 @@ the run matches the current plan and revision.
 
 ![Pipe Studio showing a failed transformer and its Python source](docs/studio-failure.png)
 
+If a scheduled exporter can leave partial writes, enable
+[review after failure or cancellation](docs/teams.md#manage-a-local-schedule).
+The next start waits until an operator checks the destination.
+
 This synthetic example shows Pipe Studio in Beta 7.
 Explore the [Storybook catalog](storybook/README.md) or read the
 [design notes](docs/design.md).
@@ -182,7 +186,7 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
 ## Quickstart
 
-**[Download the Beta 6 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.6)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 7 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.7)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 

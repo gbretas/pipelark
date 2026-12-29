@@ -356,3 +356,33 @@ rows. Its audit table intentionally received a row on every invocation.
 This exercise used generated data, independent Python drivers and a shared
 schema definition. It does not verify DDL migration, production data,
 durable storage recovery or exactly-once delivery of external effects.
+
+## Beta 7 evidence
+
+[Beta 7](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.7)
+uses commit `e34f5bf2719dab4ed1b73557a7d91191fb1f7bd2`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52577533640),
+[commit checks](https://github.com/gbretas/pipelark/actions/runs/52577533854)
+and [packaging](https://github.com/gbretas/pipelark/actions/runs/52577789864)
+passed. All three downloaded archives matched SHA-256. Regenerating the
+installer from those archives produced identical bytes. The temporary
+Apple Silicon installation and the Ubuntu 24.04 ARM64 archive passed the
+version and missing-secret checks. Ubuntu x86-64 was checked during packaging.
+
+- A clean checkout passed 20 browser cases, 13 offline Mage comparisons
+  and 20 SDK cases in each of standalone and bridged stdio. The installed
+  Mac binary also passed mobile review, cancellation and settings checks.
+- Studio rejected unauthorized and stale edits. One of 48 competing saves
+  succeeded. The Git bridge published to a second local clone. Scheduled
+  execution ignored uncommitted changes and used the published revision.
+- With one slot occupied, two starts waited. A viewer was denied a schedule
+  change. Pausing cancelled one queued start. After resume and restart the
+  other ran once. The two partitions had four matching history events.
+- Separate web, scheduler and SSH executor containers passed the three
+  [recovery cases](../tests/stress_split_recovery.py). After killing the
+  scheduler, the web service reported an unknown outcome. The exercise
+  stopped the executor before releasing the queue.
+
+The [upgrade and rollback guide](install.md#upgrading-to-beta-7) covers
+the new schedule field. Hosted Git, independent hosts, cloud storage locks
+and representative private datasets require separate validation.
