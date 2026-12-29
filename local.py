@@ -35,7 +35,7 @@ def main(binary):
             stream.write(secrets.token_urlsafe(24) + "\n")
     if password.is_symlink() or password.stat().st_mode & 0o077:
         raise SystemExit("The initial password must be a private file")
-    print(f"Local project: {project}\nSign in as admin. Initial password file: {password}", flush=True)
+    print(f"Local project: {project}\nSign in as admin@admin.com. Initial password file: {password}", flush=True)
     env = {
         "HOME": str(home),
         "PATH": os.pathsep.join([str(Path(sys.executable).parent), os.defpath]),

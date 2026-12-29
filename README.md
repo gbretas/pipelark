@@ -17,7 +17,7 @@ With Git, stable Rust and uv installed, run these commands in the checkout.
 ./.local/bin/pipelark local
 ```
 
-Open [the editor](http://127.0.0.1:6789) and sign in as `admin` using the
+Open [the editor](http://127.0.0.1:6789) and sign in as `admin@admin.com` using the
 initial password in `~/.local/share/pipelark/initial-password`. This creates
 an empty project and local metadata store outside the checkout. See the
 [local workspace guide](docs/install.md#local-workspace) for details.
