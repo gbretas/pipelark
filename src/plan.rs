@@ -21,6 +21,21 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
         !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),
         "Invalid pipeline UUID"
     );
+    if let Ok(executor) = std::env::var("DEFAULT_EXECUTOR_TYPE") {
+        ensure!(
+            matches!(
+                executor.to_ascii_lowercase().as_str(),
+                "" | "local_python" | "local_python_force"
+            ),
+            "Use Mage for the inherited executor"
+        );
+    }
+    let project: Value = serde_yaml_ng::from_str(&fs::read_to_string(root.join("metadata.yaml"))?)
+        .context("Project metadata requires manual review")?;
+    ensure!(
+        !enabled(&project["retry_config"]["retries"]),
+        "Use Mage for project-wide retries"
+    );
     let path = root.join("pipelines").join(id).join("metadata.yaml");
     let mut doc: Value = serde_yaml_ng::from_str(
         &fs::read_to_string(path).context("Cannot read pipeline metadata")?,

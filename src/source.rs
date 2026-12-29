@@ -34,6 +34,27 @@ async fn output(cmd: &mut Command, operation: &str) -> Result<String> {
 }
 
 async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf)> {
+    let tracked = output(
+        git(root).args([
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            sha,
+            "--",
+            ".env",
+            "secrets",
+            "id_rsa",
+            "id_ed25519",
+            "mage-ai.db",
+        ]),
+        "sensitive path inventory",
+    )
+    .await?;
+    ensure!(
+        tracked.is_empty(),
+        "Remove tracked secret or local state files from the deployment revision before synchronizing"
+    );
     let dir = tempfile::tempdir()?;
     let path = dir
         .path()

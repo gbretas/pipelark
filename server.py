@@ -3,6 +3,7 @@
 import hmac
 import os
 import sys
+from types import SimpleNamespace
 
 
 def main():
@@ -88,6 +89,8 @@ def main():
         app.listen = listen_on_gateway_port
         return app
 
+    # Mage 0.9.78 uses this module-local binding only for Git setup on startup.
+    server.get_preferences = lambda: SimpleNamespace(sync_config=None)
     server.make_app = make_internal_app
     cli.app()
 

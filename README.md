@@ -26,7 +26,8 @@ prebuilt image. For assisted migration, open this checkout in Codex and
 invoke [`$migrate-mage`](.agents/skills/migrate-mage/SKILL.md).
 
 Use a separate copy and data directory when evaluating an existing installation.
-Starting Mage can run database migrations. Project code runs with your local
+Starting Mage can run database migrations. Confirm the
+[database target](docs/install.md#start-the-editor) before launching. Project code runs with your local
 permissions and exporters can write to live destinations.
 
 ```sh
@@ -37,7 +38,7 @@ Open [127.0.0.1:6789](http://127.0.0.1:6789), sign in through Mage and open
 a pipeline editor. **Run with Pipelark** opens the local execution panel.
 It shows progress and lets you stop the worker. Stopping cannot undo writes.
 The native Mage controls keep their existing execution path. The Mage
-scheduler is off at startup.
+scheduler and native Git sync are off at startup.
 
 For an external scheduler or a terminal, use `pipelark run "$PROJECT" my_pipeline`.
 Set `PIPELARK_VARIABLES` to a JSON object for non-secret parameter overrides.
@@ -54,7 +55,9 @@ pipelark serve "$PROJECT"
 ```
 
 The server fetches every 60 seconds by default. Set `PIPELARK_SYNC_SECONDS`
-to change the interval (minimum 10). Only clean fast-forwards are applied.
+to change the interval (minimum 10). Review tracked files for embedded
+secrets before enabling sync. Common sensitive paths such as `.env` and
+`secrets/` are rejected when preparing a snapshot. Only clean fast-forwards are applied.
 On a conflict, check the service log and resolve it in the clone. A failed
 fetch keeps the last synchronized commit available only while it matches
 the checked-out revision. A divergent local commit cannot run in Git mode. Refresh the editor after

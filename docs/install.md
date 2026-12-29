@@ -31,9 +31,14 @@ Use the wrapper directly. It finds the binary and Python without activation
 and resolves relative project paths from your current working directory.
 When evaluating an existing installation, use a copy of the project and a
 separate Mage data directory. Starting Mage can run database migrations.
+Confirm the target before launch. Inherited `MAGE_DATABASE_CONNECTION_URL`,
+`AWS_DB_SECRETS_NAME`, `AZURE_SECRET_DB_CONN_URL` or `DB_*` settings can
+select an external database even with a separate `MAGE_DATA_DIR`.
+For a local evaluation, start from a clean environment without production
+identities and use a new directory for the local metadata database.
 
 ```sh
-./.local/bin/pipelark serve ../my-mage-project
+MAGE_DATA_DIR="$PWD/.local/evaluation-data" ./.local/bin/pipelark serve ../my-mage-project
 ```
 
 Replace `../my-mage-project` with a trusted Mage project containing
@@ -58,5 +63,5 @@ set `PIPELARK_PYTHON` for that invocation.
 
 ```sh
 PIPELARK_PYTHON=/absolute/path/to/venv/bin/python \
-  ./.local/bin/pipelark serve ../my-mage-project
+  MAGE_DATA_DIR="$PWD/.local/evaluation-data" ./.local/bin/pipelark serve ../my-mage-project
 ```
