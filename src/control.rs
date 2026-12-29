@@ -22,22 +22,36 @@ pub fn graph(project: &Project, id: &str) -> Result<Value> {
     let blocks = plan::load(&project.root, id)?;
 
     let mut consumers = std::collections::HashMap::new();
-    for parent in blocks.iter().flat_map(|b| &b.upstream_blocks) {
-        *consumers.entry(parent).or_insert(0usize) += 1;
+    for child in &blocks {
+        for parent in &child.upstream_blocks {
+            let (count, python) = consumers.entry(parent).or_insert((0usize, 0usize));
+            *count += 1;
+            *python += usize::from(child.language() == "python");
+        }
     }
-    let graph: Vec<_> = blocks
-            .iter()
-            .map(|b| {
-                let mut entry = json!({
-                    "uuid": b.uuid, "kind":b.kind(), "language":b.language(), "extension":plan::extension(b.language()).ok(), "upstream": b.upstream_blocks, "timeout": b.timeout
-                });
-                if project.runtime == "native" && b.language() == "python"
-                    && let Some(count) = consumers.get(&b.uuid) {
-                    entry["output"] = json!({"policy":b.output_policy(),"consumers":count});
-                }
-                entry
-            })
-            .collect();
+    let graph: Vec<_> = blocks.iter().map(|b| {
+        let mut entry = json!({
+            "uuid": b.uuid, "kind":b.kind(), "language":b.language(),
+            "extension":plan::extension(b.language()).ok(),
+            "upstream": b.upstream_blocks, "timeout": b.timeout
+        });
+        if project.runtime == "native" && b.language() == "python"
+            && let Some(&(count, python)) = consumers.get(&b.uuid) {
+            let (policy, reason) = if count == 1 {
+                ("shared", "One consumer uses this output. Sharing avoids a redundant copy.")
+            } else if python == 0 {
+                ("shared", "No downstream Python block receives this object directly.")
+            } else {
+                ("copy", "Multiple blocks read this output. Until you verify that Python readers leave it unchanged, copies protect later readers from mutations.")
+            };
+            entry["output"] = json!({
+                "policy":b.output_policy(), "consumers":count,
+                "suggestion":{"policy":policy,"reason":reason,
+                    "basis":"graph", "read_only":"shared", "flat_dataframe_with_retention_pressure":"parquet"}
+            });
+        }
+        entry
+    }).collect();
     let mut result = json!({"pipeline":id,"revision":project.revision,"blocks":graph});
     if project.runtime == "native" {
         let config = plan::native_parameters(&project.root, id, &blocks)?;

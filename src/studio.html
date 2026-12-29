@@ -213,6 +213,11 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 .function { color:var(--blue) }
 .foot { border-top:1px solid var(--edge); padding:7px 18px; gap:16px; font-size:11px; color:var(--muted) }
 #fileState { margin-right:auto }
+#outputAdvice { color:var(--teal); padding:3px 7px; font-size:11px; min-height:24px }
+#outputDialog select { width:100%; margin:8px 0 16px; padding:8px; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:6px }
+#outputSummary { overflow-wrap:anywhere }
+#outputDialog .copy-line input { min-width:0; flex:1 }
+@media(max-width:550px) { .foot { gap:6px } .foot #position, .foot #position + span { display:none } }
 #workspace.expanded { grid-template-rows:minmax(0,1fr) }
 #workspace.expanded #map, #workspace.expanded #monitor { display:none }
 #workspace.expanded .lower { grid-template-columns:minmax(0,1fr) }
@@ -555,7 +560,7 @@ pipelark dev --cwd sales-demo</textarea>
           </div>
         </div>
         <footer class="row foot">
-          <span id="fileState" class="clip" role="status"></span><span id="position"></span><span>Spaces 4</span><span id="languageLabel"></span>
+          <span id="fileState" class="clip" role="status"></span><span id="position"></span><span>Spaces 4</span><span id="languageLabel"></span><button id="outputAdvice" aria-haspopup="dialog" hidden>Strategy</button>
         </footer>
       </section>
       <section id="monitor" aria-label="Run monitor">
@@ -592,6 +597,24 @@ pipelark dev --cwd sales-demo</textarea>
     </div>
   </div>
 </main>
+<dialog id="outputDialog" aria-labelledby="outputTitle">
+  <form method="dialog">
+    <h2 id="outputTitle">Output strategy</h2>
+    <p id="outputSummary"></p>
+    <label for="outputPattern">How is this output used?</label>
+    <select id="outputPattern">
+      <option value="graph">Suggest from the graph</option>
+      <option value="shared">All consumers are read-only</option>
+      <option value="copy">A consumer changes the input</option>
+      <option value="parquet">A flat DataFrame stays in memory too long</option>
+    </select>
+    <strong id="outputPick" aria-live="polite"></strong>
+    <p id="outputReason"></p>
+    <div class="copy-line"><input id="outputSnippet" aria-label="Output policy YAML" readonly><button type="button">Copy YAML</button></div>
+    <p>Add this line to the producer block in pipeline metadata. Previewing a suggestion leaves the pipeline unchanged.</p>
+    <div class="row actions"><button class="primary">Done</button></div>
+  </form>
+</dialog>
 <dialog id="paramsDialog" aria-labelledby="paramsTitle">
   <form id="paramsForm">
     <h2 id="paramsTitle">Parameters</h2>
@@ -1351,11 +1374,32 @@ function clearEditor() {
   $('filename').title = '';
   $('filename').textContent = 'Block';
   $('languageLabel').textContent = '';
+  $('outputAdvice').hidden = true;
 }
 async function openBlock(uuid) {
   clearEditor();
   const block = plan.blocks.find(b=>b.uuid===uuid);
   const output = block.output;
+  if (output?.suggestion) {
+    $('outputAdvice').hidden = false;
+    $('outputAdvice').onclick = () => {
+      $('outputSummary').textContent = uuid + ' · ' + output.consumers + (output.consumers === 1 ? ' consumer' : ' consumers') + ' · Current policy: ' + output.policy;
+      const pattern = $('outputPattern');
+      pattern.value = 'graph';
+      pattern.onchange = () => {
+        const policy = pattern.value === 'graph' ? output.suggestion.policy : pattern.value;
+        $('outputPick').textContent = 'Suggested: ' + policy;
+        $('outputReason').textContent = pattern.value === 'graph' ? output.suggestion.reason : {
+          shared:'Pass one object to all readers. Any mutation will be visible to later blocks.',
+          copy:'Make a copy per reader. Allow extra RAM and check custom object copy behavior.',
+          parquet:'Write one temporary file with pandas and PyArrow. Each reader loads the frame. Check schema and peak memory before switching.'
+        }[policy];
+        $('outputSnippet').value = 'pipelark_output: ' + policy;
+      };
+      pattern.onchange();
+      $('outputDialog').showModal();
+    };
+  }
   $('languageLabel').textContent = block.language + (output ? ' · ' + output.policy + ' → ' + output.consumers : '');
   const target = file = { uuid, language:block.language, path:'/api/block/' + segment(current.uuid) + '/' + segment(uuid) };
   for (const [id, card] of cards) {

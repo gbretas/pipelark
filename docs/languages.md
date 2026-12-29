@@ -240,9 +240,13 @@ for each round and returns a nonzero exit status on failure.
 
 ## Python output policies
 
-Starting on main after Beta 5, set `pipelark_output` on the **producer**
+Starting in Beta 6, set `pipelark_output` on the **producer**
 in `pipelines/<id>/metadata.yaml`. Existing Python blocks default to
 `shared`. No exporter code or intermediate file path is required.
+Upgrade every worker before setting this field. Older workers can ignore
+it and silently share mutable data. For rollback, pause scheduled work,
+remove the field and verify that every consumer can safely share its input
+before reverting the binaries.
 
 ```yaml
 blocks:
@@ -286,3 +290,29 @@ Open the block in Studio or run `pipelark pipelines plan <id> --json`.
 For native Python producers with consumers, `output.policy` and
 `output.consumers` also appear in the MCP plan. External programs still
 require JSON-compatible inputs.
+
+### Get a strategy suggestion
+
+Select a Python producer in Pipe Studio and open **Strategy** in the editor
+footer. The default suggestion uses the graph only. It favors sharing for
+a single consumer or when no Python block receives the object directly.
+For multiple consumers including Python, it suggests copies until you
+verify that readers leave the object unchanged.
+
+Choose a usage pattern to refine the suggestion. Confirmed read-only
+consumers can share a value. A writer may need a copy. For a flat DataFrame
+retained between blocks, consider temporary Parquet and measure the peak
+before changing the policy. **Copy YAML** copies one line for the producer.
+Replace any existing policy line instead of duplicating it.
+
+The CLI JSON plan and MCP expose the same recommendation and reason in
+`output.suggestion`. For example, ask your agent to inspect the graph with
+this Code Mode expression and report assumptions before proposing changes.
+
+```js
+plan.blocks.filter(b => b.output).map(b => ({block: b.uuid, ...b.output}))
+```
+
+This local rule uses no AI model. It cannot detect mutations, measure
+available memory or infer a DataFrame schema from the graph. It never
+rewrites the pipeline.

@@ -1,4 +1,4 @@
-# ![Pipelark — Data pipelines built for AI agents](docs/hero.svg)
+# ![Pipelark — Build pipelines with your own AI agent](docs/hero.svg)
 
 [![CI](https://github.com/gbretas/pipelark/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gbretas/pipelark/actions/workflows/ci.yml)
 [![Conventional Commits](https://github.com/gbretas/pipelark/actions/workflows/commits.yml/badge.svg?branch=main)](https://github.com/gbretas/pipelark/actions/workflows/commits.yml)
@@ -8,12 +8,16 @@
 [![Self-hosted with Docker](https://img.shields.io/badge/Docker-self--hosted-1676cc?logo=docker&logoColor=white)](docs/deployment.md)
 [![MCP Code Mode](https://img.shields.io/badge/MCP-Code_Mode-168579?logo=modelcontextprotocol&logoColor=white)](docs/agents.md)
 
-**Your data pipelines, orchestrated by AI agents on infrastructure you control.**
+**Bring the AI agent you already use. Give it the access you choose.**
 
-Pipelark is a self-hosted orchestrator built in Rust. Build a pipeline in
-Pipe Studio, inspect it from the CLI and let your agent investigate a failed
-block through MCP. With permission, the agent can edit the block, publish
-the fix through Git and start the next run. You choose what it can do.
+Pipelark is a self-hosted data pipeline platform built in Rust for control
+through MCP. Connect your own agent to Pipe Studio and ask it to create
+a pipeline, explain a failed run or propose a fix. You can also work
+directly in the editor or CLI. Pipelark requires no built-in AI model.
+
+Start with read-only access. Enable editing and execution separately.
+Pipelark checks permissions, rejects stale edits and holds interrupted
+scheduled runs for review before later starts can proceed.
 
 [Quickstart](#quickstart) · [Benchmarks](#cli-benchmarks) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) ·
 [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) · [AWS Fargate](docs/ecs.md) ·
@@ -41,7 +45,7 @@ These local exporters each sum a column and write a small JSON report.
 The CLI timer includes local run history. Peak memory covers the Python
 worker. Parquet released the original frame earlier but used more memory
 at peak on this workload. External delivery is outside the measurement.
-Copy and Parquet are available on main after Beta 5.
+Copy and Parquet require Beta 6 or later on every worker.
 [Choose a policy](docs/languages.md#python-output-policies) · [Reproduce the benchmark](benchmarks/README.md#one-transform-ten-exporters)
 
 ## See the block that needs attention
