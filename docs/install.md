@@ -1,5 +1,28 @@
 # Install Pipelark on macOS or Linux
 
+## Prebuilt binaries
+
+For Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon Macs, download
+the [RC1 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.1-rc.1/install-binary.sh)
+and review it before running. It needs curl, tar and sha256sum or shasum.
+It checks the pinned SHA-256 and version, then replaces the executable
+in `~/.local/bin` or `PIPELARK_BIN_DIR`. No Rust build is required.
+
+```sh
+curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.1-rc.1/install-binary.sh
+sh install-binary.sh
+"$HOME/.local/bin/pipelark" --version
+"$HOME/.local/bin/pipelark" local
+```
+
+Open [Pipe Studio](http://127.0.0.1:7788). Set `PIPELARK_PYTHON` to your
+Python 3.11 interpreter for blocks. The archive does not include Python,
+project dependencies, Git or the optional PostgreSQL client. The binaries
+are unsigned. For unattended installs, pin the reviewed installer in your
+image. The release page also provides individual archives and checksums.
+
+## Build from source
+
 Use a trusted clone of Pipelark and keep your Mage project outside it. Install
 a stable Rust toolchain (`cargo` and `rustc`), a C toolchain (`cc`) and
 Python 3.11 with any packages imported by your blocks.

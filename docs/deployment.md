@@ -200,3 +200,34 @@ If sync fails after a push, check origin and retry sync. If the push times
 out, verify the remote before sending another edit. For a conflict, reopen
 the latest revision and reapply the change. To undo a published edit,
 revert the commit through your normal review process.
+
+## Ubuntu VM template
+
+For one Ubuntu 24.04 Compute Engine VM, use the [example systemd unit](../deploy/pipelark.service)
+with a dedicated persistent disk. It serves Pipe Studio and MCP on loopback.
+It does not provision cloud resources or enable schedules.
+
+1. Bake the [verified binary](install.md#prebuilt-binaries) into the image
+   with `PIPELARK_BIN_DIR=/usr/local/bin`. Create the `pipelark` system user
+   and group. Prepare a Python 3.11 venv with pip at `/opt/pipelark/venv`.
+   Install the project's locked dependencies and verify required imports
+   during the image build. The unit checks package consistency at startup.
+2. Attach and mount the existing persistent disk at `/var/lib/pipelark`
+   before starting the service. Give the service account write access to
+   this directory. The mount condition prevents a silent switch to ephemeral
+   storage. Keep disk snapshots and use only one writer.
+3. Stage a trusted checkout in `/srv/pipelark/project` owned by the service
+   user. Use a disposable copy without production credentials for a pilot.
+   For private connections, provision only the required [secret files](secrets.md)
+   under `/run` before startup. Keep values out of VM metadata and images.
+4. Install the unit in `/etc/systemd/system`, run `sudo systemctl daemon-reload`
+   and `sudo systemctl enable --now pipelark`. Check `systemctl status pipelark`
+   and `journalctl -u pipelark`. From the operator's laptop, use
+   `ssh -N -L 7788:127.0.0.1:7788 USER@VM` and open http://127.0.0.1:7788.
+   Do not expose the unauthenticated listener to the internet.
+
+Keep the old scheduler authoritative until output parity and rollback are
+verified. For a binary rollback, restore the previous verified executable
+and matching Python environment before restarting the unit. Back up edits
+or push them to Git before replacing the VM. Only the state directory is
+on the persistent disk in this example.

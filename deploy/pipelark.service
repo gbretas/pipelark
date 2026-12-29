@@ -1,0 +1,31 @@
+[Unit]
+Description=Pipelark Pipe Studio and MCP
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/var/lib/pipelark
+ConditionPathIsMountPoint=/var/lib/pipelark
+
+[Service]
+Type=simple
+User=pipelark
+Group=pipelark
+WorkingDirectory=/srv/pipelark/project
+Environment=HOME=/var/lib/pipelark
+Environment=PIPELARK_STATE_DIR=/var/lib/pipelark/state
+Environment=PIPELARK_PYTHON=/opt/pipelark/venv/bin/python
+Environment=PIPELARK_BIND=127.0.0.1:7788
+ExecStartPre=/usr/bin/test -r /srv/pipelark/project/metadata.yaml
+ExecStartPre=/usr/bin/test -d /srv/pipelark/project/pipelines
+ExecStartPre=/opt/pipelark/venv/bin/python -m pip check
+ExecStart=/usr/local/bin/pipelark serve /srv/pipelark/project
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pipelark /srv/pipelark/project
+
+[Install]
+WantedBy=multi-user.target

@@ -77,7 +77,11 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
 ## Quickstart
 
-On macOS or Linux, use Git, stable Rust, a C compiler and Python 3.11.
+**[Download the RC1 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.1-rc.1)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
+See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
+
+To build from source on macOS or Linux, use Git, stable Rust, a C compiler and Python 3.11.
 The native install works without uv, Mage or a database.
 
 ```sh
