@@ -206,3 +206,22 @@ passed on all three platforms. The downloaded archives matched their
 SHA-256 files. The published installer ran in a temporary directory on
 Apple Silicon. CLI, Studio and MCP reported 0.1.0-beta.4. Missing alias
 handling kept the mapped value out of the response.
+
+## Live stdio bridge after Beta 4
+
+[Development build d4ae3f4](https://github.com/gbretas/pipelark/commit/d4ae3f4f2162d305091fa2189b7665df2fbc6368)
+still reports the Beta 4 version. The published Beta 4 binary does not
+include `mcp --studio`. See the [CI run](https://github.com/gbretas/pipelark/actions/runs/52565225491)
+for cross-client operations and the [SDK instructions](agents.md#query-with-the-python-mcp-sdk)
+for local reproduction.
+
+- The Python MCP SDK passed scenarios 116–135 on both standalone stdio
+  and the loopback Studio bridge. The bridge exposed only search and execute.
+- With synthetic team credentials, the viewer could read the permitted
+  plan and could not start a run. With operator permissions, the CLI
+  stopped a bridged run and the bridge stopped one started over HTTP.
+- In a separate file-only Git rehearsal, a bridge launched outside the
+  project published a block. A second clone received identical content.
+  A scheduled run used that commit with uncommitted edits in the first clone.
+
+This rehearsal excludes hosted Git authentication and cloud failover.
