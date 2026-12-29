@@ -41,7 +41,9 @@ def orders(*, execution_partition, pipelark_scheduled_minute):
         if db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] > 1:
             return {{"orders": [{{"customer":"A","amount":42}}]}}
     if "{crash}" == "controller":
-        time.sleep(1)
+        time.sleep(2)
+        with db:
+            db.execute("INSERT INTO deliveries VALUES (?, ?)", (execution_partition, -1))
     if "{crash}" == "cancel":
         time.sleep(25)
     os._exit(23)

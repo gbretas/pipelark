@@ -294,9 +294,6 @@ impl Store {
         .then(|| self.path.with_file_name(format!(".pipelark-status-{id}")))
     }
     pub fn run_lock(&self, id: &str) -> Result<Option<fs::File>> {
-        if !self.split {
-            return Ok(None);
-        }
         ensure!(
             id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),
             "Invalid pipeline"

@@ -232,9 +232,11 @@ scheduled starts stay queued and manual starts through Studio return
 a conflict for this pipeline. Other pipelines continue. Queue limits and
 expiry still apply. The standalone `pipelark run` command bypasses Studio.
 
-1. In **Schedule**, look for **Review required**. A worker can outlive
-   the controller. Check local and remote processes and stop any leftover
-   worker before releasing the hold.
+1. In **Schedule**, look for **Review required**. With a schedule file,
+   a local supervisor holds the pipeline lock and stops the worker process
+   group when it detects controller loss. Writes can still commit before
+   detection. Check for detached processes and remote workers separately
+   and stop any remaining work before reconciling the destination.
 2. Match the scheduled minute and partition against History and inspect
    committed writes at the destination. A missing terminal event cannot
    tell you whether the write succeeded. Reconcile partial results first.

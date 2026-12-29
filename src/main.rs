@@ -117,12 +117,39 @@ impl Drop for WorkerGroup {
 }
 
 struct RunInput<'a> {
+    locks: &'a [std::fs::File],
     partition: &'a str,
     scheduled_minute: Option<i64>,
     overrides: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Project {
+    fn local_worker(&self, locks: &[std::fs::File]) -> Result<Command> {
+        #[cfg(unix)]
+        if !locks.is_empty() {
+            use std::os::fd::AsRawFd;
+            let mut cmd = Command::new(env::current_exe()?);
+            cmd.arg("__supervise")
+                .arg(std::process::id().to_string())
+                .arg(&self.python)
+                .arg("-u");
+            let descriptors: Vec<_> = locks.iter().map(AsRawFd::as_raw_fd).collect();
+            // Keep the run locked across exec, even if the controller is killed.
+            unsafe {
+                cmd.pre_exec(move || {
+                    for fd in &descriptors {
+                        if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            return Ok(cmd);
+        }
+        Ok(self.python())
+    }
+
     fn python(&self) -> Command {
         let mut cmd = Command::new(&self.python);
         cmd.kill_on_drop(true).arg("-u");
@@ -137,11 +164,8 @@ impl Project {
         cancel: impl Future<Output = ()>,
         mut progress: impl FnMut(&str, BlockEvent, Option<u64>),
     ) -> Result<Outcome> {
-        let RunInput {
-            partition,
-            scheduled_minute,
-            overrides,
-        } = input;
+        let partition = input.partition;
+        let scheduled_minute = input.scheduled_minute;
         let mut trace = Trace {
             project: self,
             pipeline: id,
@@ -158,7 +182,7 @@ impl Project {
         };
         trace.emit("running");
         let result = self
-            .dispatch(id, blocks, partition, overrides, cancel, |block, event| {
+            .dispatch(id, blocks, input, cancel, |block, event| {
                 trace.block = Some(block.to_owned());
                 match event {
                     BlockEvent::Attempt(_) => {
@@ -192,11 +216,16 @@ impl Project {
         &self,
         id: &str,
         blocks: Vec<plan::Block>,
-        partition: &str,
-        overrides: serde_json::Map<String, serde_json::Value>,
+        input: RunInput<'_>,
         cancel: impl Future<Output = ()>,
         mut progress: impl FnMut(&str, BlockEvent),
     ) -> Result<Outcome> {
+        let RunInput {
+            partition,
+            overrides,
+            locks,
+            ..
+        } = input;
         eprintln!("Running {id} in {partition}");
         let native = match self.runtime.as_str() {
             "native" => true,
@@ -238,7 +267,7 @@ impl Project {
                 &self.workspace,
             )?
         } else {
-            let mut cmd = self.python();
+            let mut cmd = self.local_worker(locks)?;
             cmd.arg("-c")
                 .arg(if native {
                     NATIVE
@@ -500,6 +529,28 @@ async fn remote_worker(
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    #[cfg(unix)]
+    if let [mode, parent, python, rest @ ..] = args.as_slice()
+        && mode == "__supervise"
+    {
+        let parent = parent.parse::<libc::pid_t>()?;
+        let group = std::process::id() as libc::pid_t;
+        ensure!(
+            unsafe { libc::getpgrp() == group && libc::getppid() == parent },
+            "Controller disconnected"
+        );
+        // Run outside Python so a blocked extension cannot delay parent-loss detection.
+        std::thread::spawn(move || {
+            while unsafe { libc::getppid() } == parent {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            unsafe {
+                libc::killpg(group, libc::SIGKILL);
+            }
+        });
+        let status = std::process::Command::new(python).args(rest).status()?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
     if args.as_slice() == ["__expression"] {
         return code_mode::evaluate();
     }
@@ -702,6 +753,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     id,
                     blocks,
                     RunInput {
+                        locks: &[],
                         partition: &partition(),
                         scheduled_minute: None,
                         overrides: Default::default(),
