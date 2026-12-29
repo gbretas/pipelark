@@ -285,7 +285,7 @@ to let trusted agents propose code and publish it through the same Git workflow 
 
 History shows the last 50 events with duration, attempts, last block and
 Git revision when available. Parameters, outputs and logs stay out of history.
-Storage is local by default, with optional [PostgreSQL](docs/agent-storage.md).
+Local storage keeps 1,000 events by default. [Adjust retention and query older runs](docs/history.md) or use [PostgreSQL](docs/agent-storage.md).
 
 ## Ship pipeline changes without redeploying
 
@@ -333,6 +333,8 @@ Pipelark reads saved files directly.
 | Limits | One attempt per block. Set `PIPELARK_BLOCK_LIMIT` in seconds. A shorter positive timeout in block metadata takes precedence. |
 
 ## Coming from Mage
+
+Before switching schedulers, [compare the committed rows](docs/reconciliation.md) from the same partition.
 
 Use the [migration skill](.agents/skills/migrate-mage/SKILL.md) or start with `inspect` and `plan` on a copy. Run `pipelark pipelines check --cwd ./project --json` to find unsupported
 native settings, missing files, incompatible Mage imports and SQL blocks

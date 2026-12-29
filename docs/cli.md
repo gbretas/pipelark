@@ -127,7 +127,7 @@ project.
 | `pipelines show <id> <block>` | `show . <id> <block>` | Read the original source and revision |
 | `pipelines edit <id> <block>` | `edit . <id> <block>` | [Save a JSON edit](agents.md#edit-a-block) from stdin. Git publishing pushes immediately when enabled. |
 | `pipelines run <id>` | `run . <id>` | Execute the pipeline and report progress on stderr |
-| `runs list` | `history .` | Up to 50 recent events, including starts and outcomes |
+| `runs list` | `history .` | 50 recent events by default, [configurable](history.md) |
 | `dev` | `serve .` | Start Pipe Studio and its HTTP MCP endpoint (read-only by default) in native mode |
 | `status` | `status .` | Runtime, Git revision, history backend and latest event |
 | `sync <branch>` | `sync . <branch>` | Fetch from origin and fast-forward a [dedicated checkout](deployment.md#optional-git-sync) |

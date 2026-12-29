@@ -10,8 +10,6 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-const LIMIT: usize = 50;
-
 // Only run metadata crosses the storage boundary, even if the caller adds fields.
 #[derive(Deserialize, Serialize)]
 struct Event {
@@ -31,7 +29,7 @@ struct Event {
     stage_ms: Vec<u64>,
 }
 
-fn history_path(root: &Path) -> Result<PathBuf> {
+pub(crate) fn history_path(root: &Path) -> Result<PathBuf> {
     let root = root.canonicalize()?;
     let base = env::var_os("PIPELARK_STATE_DIR")
         .filter(|s| !s.is_empty())
@@ -74,7 +72,7 @@ fn history_path(root: &Path) -> Result<PathBuf> {
     Ok(dir.join(format!("{key:016x}.json")))
 }
 
-fn private_file_exists(path: &Path) -> Result<bool> {
+pub(crate) fn private_file_exists(path: &Path) -> Result<bool> {
     let meta = match path.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
@@ -93,13 +91,10 @@ fn read(path: &Path) -> Result<Vec<Event>> {
     if !private_file_exists(path)? {
         return Ok(Vec::new());
     }
-    let mut events: Vec<Event> =
-        serde_json::from_slice(&fs::read(path)?).context("Invalid run history")?;
-    events.truncate(LIMIT);
-    Ok(events)
+    serde_json::from_slice(&fs::read(path)?).context("Invalid run history")
 }
 
-pub fn record(root: &Path, event: Value) -> Result<()> {
+pub fn record(root: &Path, event: Value, max_events: usize) -> Result<()> {
     let event: Event = serde_json::from_value(event).context("Invalid run event")?;
     let path = history_path(root)?;
     let dir = path.parent().context("Missing history directory")?;
@@ -122,7 +117,7 @@ pub fn record(root: &Path, event: Value) -> Result<()> {
     lock.lock()?;
     let mut events = read(&path)?;
     events.insert(0, event);
-    events.truncate(LIMIT);
+    events.truncate(max_events);
     let mut next = NamedTempFile::new_in(dir)?;
     next.write_all(&serde_json::to_vec(&events)?)?;
     next.as_file().sync_all()?;
@@ -132,6 +127,8 @@ pub fn record(root: &Path, event: Value) -> Result<()> {
     Ok(())
 }
 
-pub fn recent(root: &Path) -> Result<Value> {
-    Ok(json!({"events":read(&history_path(root)?)?}))
+pub fn recent(root: &Path, limit: usize) -> Result<Value> {
+    let mut events = read(&history_path(root)?)?;
+    events.truncate(limit);
+    Ok(json!({"events":events}))
 }

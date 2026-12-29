@@ -10,6 +10,7 @@ mod history;
 mod inventory;
 mod keys;
 mod mcp;
+mod outbox;
 mod plan;
 mod publish;
 mod runs;
@@ -552,6 +553,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             "PIPELARK_PYTHON",
             "PIPELARK_TOOLCHAINS",
             "PIPELARK_MAX_RUNS",
+            "PIPELARK_HISTORY_MAX_EVENTS",
             "PIPELARK_MCP_OPERATE",
             "PIPELARK_MCP_WRITE",
             "PIPELARK_MCP_ADMIN",
@@ -595,6 +597,9 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         root.join("metadata.yaml").is_file() && root.join("pipelines").is_dir(),
         "Expected a project with metadata.yaml and pipelines/"
     );
+    if matches!(args[0].as_str(), "run" | "serve") {
+        storage::validate_retention()?;
+    }
     let project = Project {
         runtime: env::var("PIPELARK_RUNTIME").unwrap_or_else(|_| "native".into()),
         block_limit: env::var("PIPELARK_BLOCK_LIMIT")

@@ -81,6 +81,7 @@ pub async fn settings(State((p, _)): State<(Project, Runs)>) -> Response {
     }
     match file(&p.workspace) {
         Ok(Some((_, c))) => Json(json!({"enabled":true,"config":{"stall_seconds":c.stall_seconds,"smtp":c.smtp.map(|s|json!({"to":s.to})),"sms":c.sms.map(|s|json!({"to":s.to}))},
+          "queue":crate::outbox::status(&p).ok(),
           "smtp_secret":env::var_os("PIPELARK_SMTP_PASSWORD_FILE").is_some(),
           "sms_secret":env::var_os("PIPELARK_TWILIO_TOKEN_FILE").is_some()}))
         .into_response(),
@@ -157,7 +158,34 @@ pub fn send(p: &Project, id: &str, partition: &str, state: &str, block: Option<&
         }
         _ => return,
     };
-    let payload = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"stall_seconds":config.stall_seconds,"config":config});
+    let event = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"stall_seconds":config.stall_seconds});
+    let channels = u8::from(config.smtp.is_some()) | (u8::from(config.sms.is_some()) << 1);
+    if crate::outbox::enqueue(p, event, target(&config), channels).is_err() {
+        eprintln!("Alert was not queued. Check storage, permissions and the 1000 alert limit.");
+    }
+}
+
+fn target(config: &Config) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&(&config.smtp, &config.sms)).unwrap();
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub async fn deliver(p: &Project, item: &crate::outbox::Alert) -> u8 {
+    let Ok(Some((_, mut config))) = file(&p.workspace) else {
+        return item.channels;
+    };
+    if target(&config) != item.target {
+        return item.channels;
+    }
+    if item.channels & 1 == 0 {
+        config.smtp = None;
+    }
+    if item.channels & 2 == 0 {
+        config.sms = None;
+    }
+    let mut payload = item.event.clone();
+    payload["config"] = json!(config);
     let mut cmd = tokio::process::Command::new(&p.python);
     cmd.env_clear()
         .args(["-I", "-c", include_str!("../alerts.py")])
@@ -174,21 +202,22 @@ pub fn send(p: &Project, id: &str, partition: &str, state: &str, block: Option<&
             cmd.env(key, value);
         }
     }
-    tokio::spawn(async move {
-        let delivery = async {
-            let mut child = cmd.spawn()?;
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(payload.to_string().as_bytes())
-                .await?;
-            child.wait().await
-        };
-        match tokio::time::timeout(Duration::from_secs(12), delivery).await {
-            Ok(Ok(status)) if status.success() => {}
-            Ok(Ok(status)) => eprintln!("Alert delivery failed ({status})"),
-            _ => eprintln!("Alert delivery unavailable or timed out"),
-        }
-    });
+    let delivery = async {
+        let mut child = cmd.spawn()?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(payload.to_string().as_bytes())
+            .await?;
+        child.wait().await
+    };
+    match tokio::time::timeout(Duration::from_secs(12), delivery).await {
+        Ok(Ok(status)) => match status.code() {
+            Some(0) => 0,
+            Some(code @ 1..=3) if code as u8 & item.channels != 0 => code as u8 & item.channels,
+            _ => item.channels,
+        },
+        _ => item.channels,
+    }
 }

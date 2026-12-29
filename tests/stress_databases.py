@@ -241,6 +241,11 @@ def concurrent_window(root):
     assert len({(e['partition'], e['state']) for e in rows}) == 64
     assert {e['state'] for e in rows} == {'running', 'completed'}
     assert cli(root, 'history')['events'] == rows[:50]
+    assert cli(root, 'history', PIPELARK_HISTORY_LIMIT='64')['events'] == rows
+    cli(root, 'run', 'probe', PIPELARK_PROJECT_ID='other')
+    cli(root, 'run', 'probe', PIPELARK_PG_HISTORY_MAX_EVENTS='11')
+    assert len(cli(root, 'history')['events']) == 11
+    assert len(cli(root, 'history', PIPELARK_PROJECT_ID='other')['events']) == 2
 
 
 def unavailable_service(root):
@@ -423,7 +428,7 @@ def database(driver, drivers):
                    f"CREATE DATABASE {user} OWNER {user};\n", check=True)
             schema = (Path(__file__).resolve().parents[1] / 'deploy/events.sql').read_text()
             docker(*admin, '-d', user, input=schema + f"""
-                GRANT SELECT, INSERT ON public.pipelark_events TO {user};
+                GRANT SELECT, INSERT, DELETE ON public.pipelark_events TO {user};
                 GRANT USAGE ON SEQUENCE public.pipelark_events_id_seq TO {user};
                 """, check=True)
         return docker(*run, '-i', '--network', 'container:' + cid,
