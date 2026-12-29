@@ -74,10 +74,11 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 | Shared volume or EFS | Multiple hosts that need the same files | Mount permissions and concurrent changes |
 | S3 or R2 snapshots | Reproducing a release on independent workers | Explicit upload and restore before a run |
 | [Pipe Studio and three workers](deploy/pool.compose.yaml) | Separate controller and execution environments | SSH identities and matching releases. Set concurrency for independent pipelines |
+| [Amazon ECS on Fargate](docs/ecs.md) | One combined task or three private services for web, scheduler and executor | Experimental. Split needs shared locks, SSH identities and Cloud Map. Updates interrupt service. |
 
 ## Quickstart
 
-**[Download the Beta 1 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.1)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 2 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.2)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
@@ -90,6 +91,15 @@ cd pipelark
 ./install.sh
 target/release/pipelark local
 ```
+
+<details>
+<summary>Preview the first launch and workspace settings</summary>
+
+![Pipe Studio setup in an empty local workspace](docs/studio-setup.png)
+
+![Pipe Studio settings with language and plan preferences](docs/studio-settings.png)
+
+</details>
 
 1. Open [Pipe Studio](http://127.0.0.1:7788). The first launch creates an empty workspace.
 2. Choose **Create pipeline** and name it `orders`. Pipe Studio creates an editable Python block in `data_loaders/load_orders.py`.

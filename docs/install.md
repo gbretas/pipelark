@@ -3,13 +3,13 @@
 ## Prebuilt binaries
 
 For Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon Macs, download
-the [Beta 1 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.1/install-binary.sh)
+the [Beta 2 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.2/install-binary.sh)
 and review it before running. It needs curl, tar and sha256sum or shasum.
 It checks the pinned SHA-256 and version, then replaces the executable
 in `~/.local/bin` or `PIPELARK_BIN_DIR`. No Rust build is required.
 
 ```sh
-curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.1/install-binary.sh
+curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.2/install-binary.sh
 sh install-binary.sh
 "$HOME/.local/bin/pipelark" --version
 "$HOME/.local/bin/pipelark" local
@@ -20,6 +20,18 @@ Python 3.11 interpreter for blocks. The archive does not include Python,
 project dependencies, Git or the optional PostgreSQL client. The binaries
 are unsigned. For unattended installs, pin the reviewed installer in your
 image. The release page also provides individual archives and checksums.
+
+## First launch
+
+Choose **Workspace settings** on the welcome screen or **Settings** in
+the sidebar. The default graph view and first block language are saved
+in this browser. Open **Runtime** to check the deployment mode and block
+limits. Use **Git sync** for the active revision and **Access** for
+permissions. Under **Agent · MCP**, copy the server URL or client JSON.
+Configure authentication separately. Server settings such as the role,
+policy path and Git branch require an operator restart.
+
+![Workspace settings](studio-settings.png)
 
 ## Build from source
 

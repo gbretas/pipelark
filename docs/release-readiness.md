@@ -126,3 +126,25 @@ live identity rotation, production snapshot or fleet failover was tested.
 Use a maintainer session to publish. A release created by another workflow's
 default GitHub token does not start downstream workflows. See the
 [GitHub event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release).
+
+## Beta 2 evidence
+
+[Beta 2](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.2)
+uses commit `91c68576c6cfef40ea566775804bc020f290ebd9`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52554393993) and
+[commit checks](https://github.com/gbretas/pipelark/actions/runs/52554394055)
+passed. The following observations came from an isolated checkout at this revision.
+
+| Area | Observed result |
+| --- | --- |
+| Installation | CLI, Studio HTTP and MCP reported 0.1.0-beta.2. A missing secret reference failed without the synthetic mapped value appearing in stdout, stderr or history. |
+| Studio | 20 Chromium scenarios passed. A separate empty workspace exercised all five settings panels, the MCP URL, browser preferences and mobile layout. |
+| Git and history | Two clones exchanged single-block edits via CLI, Studio and MCP. Stale saves and a remote conflict failed. A scheduled run used the accepted revision. A separate 30-round stress run passed 628 checks including success, failure and cancellation. |
+| Queue | A viewer could not edit schedules. Three starts waited during a capacity conflict. Pausing cancelled two, resuming one did not replay its slot, and the remaining pending start completed once after restart. |
+| Recovery | After a SQLite commit, neither worker loss nor controller loss caused a second delivery in the next scheduling pass. A stalled PostgreSQL operation ended in 7.02 s. Restoring and verifying a two-event dump including writer grants took 0.23 s. |
+| Mage parity | In 13 network-disabled synthetic cases, Beta 2 and Mage AI 0.9.78 both matched the expected data and error paths. [Method and scope](../benchmarks/README.md#migration-parity). |
+| ECS template | The role test ran the bootstrap commands in a single container without external networking. Real SSH carried scheduled and manual runs. The second scheduler and a concurrent run were rejected. Switching back to combined mode preserved history and pause state. |
+
+The ECS test shared one kernel and filesystem. It did not exercise AWS
+networking, IAM, Secrets Manager, EFS lock recovery or a live rolling
+update. Keep these layouts in evaluation until validated in your account.
