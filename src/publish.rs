@@ -35,14 +35,45 @@ async fn check_base(root: &Path, branch: &str, base: &str) -> Result<()> {
     Ok(())
 }
 
-async fn blob(root: &Path, contents: &str, write: bool) -> Result<String> {
+fn input(contents: &str) -> Result<std::fs::File> {
     // Use raw bytes, including trailing newlines, without putting code in argv.
     let mut file = tempfile::tempfile()?;
     file.write_all(contents.as_bytes())?;
     file.rewind()?;
+    Ok(file)
+}
+
+async fn check_python(project: &crate::Project, code: &str) -> Result<()> {
+    let script = r#"import sys
+try:
+    compile(sys.stdin.buffer.read().decode('utf-8'), '<block>', 'exec')
+except SyntaxError as error:
+    print(error.lineno or 0)
+    sys.exit(1)
+"#;
+    let mut cmd = Command::new(&project.python);
+    cmd.args(["-I", "-S", "-B", "-W", "ignore", "-c", script])
+        .stdin(input(code)?)
+        .kill_on_drop(true);
+    let result = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
+        .await
+        .context("Python source check timed out")?
+        .context("Cannot start Python source check. Verify PIPELARK_PYTHON.")?;
+    if !result.status.success() {
+        let line = String::from_utf8_lossy(&result.stdout)
+            .trim()
+            .parse::<usize>()
+            .context("Python source check failed. Verify PIPELARK_PYTHON.")?;
+        ensure!(line > 0, "Python syntax error. Nothing was published.");
+        anyhow::bail!("Python syntax error at line {line}. Nothing was published.");
+    }
+    Ok(())
+}
+
+async fn blob(root: &Path, contents: &str, write: bool) -> Result<String> {
     let mut cmd = git(root);
     cmd.args(["hash-object", "--no-filters", "--stdin"])
-        .stdin(file);
+        .stdin(input(contents)?);
     if write {
         cmd.arg("-w");
     }
@@ -86,6 +117,9 @@ pub async fn push(
         "The original block differs from its raw Git blob. Check for checkout filters."
     );
     ensure!(original != code, "No block changes to publish");
+    if relative.extension().is_some_and(|ext| ext == "py") {
+        check_python(project, code).await?;
+    }
     let destinations = output(
         git(root).args(["remote", "get-url", "--push", "--all", "origin"]),
         "origin lookup",
