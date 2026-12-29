@@ -4,12 +4,19 @@ Search existing issues before reporting a bug or proposing a feature. Use a
 small example with dummy data. Keep credentials, project files and generated
 variables out of issues and pull requests.
 
+First PRs are welcome. Check [open PRs](https://github.com/gbretas/pipelark/pulls)
+for overlapping work. The owner maintains a [Vouch list](.github/VOUCHED.td)
+manually. Anyone can contribute. Listing grants no write or merge permissions.
+
 ## Making changes
 
-1. Create a branch from `main` and keep the change focused on one problem.
+1. Fork the repository and branch from `main`. Keep each PR focused on one problem.
 2. Run `cargo fmt` for Rust changes and `cargo build --locked` to rebuild the binary.
    The binary embeds the editor and Python worker.
 3. Describe what changed, how you checked it and what you left unverified.
+4. Open the PR against `gbretas/pipelark:main`. Resolve review threads and
+   update your branch if the base changes. Only @gbretas merges into `main`,
+   using squash after the `build` and `validate` checks pass.
 
 Keep your Mage project outside this repository. Running a pipeline can write
 to external systems, so use a disposable project with isolated resources if
