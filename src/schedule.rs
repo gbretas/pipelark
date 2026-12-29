@@ -53,6 +53,8 @@ struct Queue {
 pub struct Schedule {
     #[serde(default, skip_serializing)]
     acknowledge_minute: Option<i64>,
+    #[serde(default, skip_serializing)]
+    expected_pending: Option<VecDeque<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold_on_failure: Option<bool>,
     enabled: bool,
@@ -592,12 +594,32 @@ pub async fn settings(
             || s.times != current.times
             || s.days != current.days
             || s.parameters != current.parameters;
+        let expected = s.expected_pending.take();
+        if reset
+            && expected
+                .as_ref()
+                .is_some_and(|seen| *seen != current.queue.pending)
+        {
+            return (
+                StatusCode::CONFLICT,
+                "Queued starts changed. Reopen the schedule and review the pending times.",
+            )
+                .into_response();
+        }
         // Count starts that came due since the last pass before cancelling them.
         #[cfg(unix)]
         if reset && current.enabled && current.queue.checked_through.is_none_or(|m| m < now) {
             let mut available = PER_PIPELINE;
             if current.scan(now, &mut available).is_err() {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            if !crate::studio::recovery()
+                && expected.is_some_and(|seen| seen != current.queue.pending)
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    "A start just came due. Wait for the next scheduler pass and reopen the schedule.",
+                ).into_response();
             }
         }
         s.hold_on_failure = s.hold_on_failure.or(current.hold_on_failure);

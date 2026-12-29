@@ -176,6 +176,13 @@ due since the last pass. Edits and resumes take
 effect from the next minute. A new active schedule includes the current
 minute. A paused schedule never accumulates work.
 
+Expand **Pending starts** to review waiting times in UTC. Studio checks
+the list before clearing it. If the queue changed, reopen the schedule
+and review it again. CLI and MCP clients can pass `expected_pending` in
+`schedules.set` using the exact `queue.pending` array from `schedules.get`,
+including an empty array. Omitting it keeps the previous behavior.
+Recovery mode compares the stored queue only, since its scheduler is stopped.
+
 Schedules outlive the operator who saved them. Pause before revoking a team
 grant. Scheduled runs do not inherit individual notification recipients.
 The scheduler requires native Pipe Studio on macOS or Linux.

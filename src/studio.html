@@ -11,7 +11,7 @@
   --bg:#0d141a; --panel:#131c23; --surface:#1c2832; --edge:#2a3943; --line:#41535e;
   --ink:#f2f7f8; --soft:#c4d2da; --muted:#98adb9; --teal:#63e8c5; --green:#193b39;
   --amber:#ffcd8a; --red:#ff9991; --blue:#90c7ff; --purple:#c5b6ff;
-  --rail:clamp(222px,17vw,282px); --inspector:clamp(300px,23vw,384px); --bar:62px;
+  --rail:clamp(222px,17vw,282px); --inspector:clamp(320px,24vw,396px); --bar:62px;
   --radius:5px; --pad:18px;
   --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
@@ -193,32 +193,33 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 #editor { display:flex; flex-direction:column; min-height:0; min-width:0; background:#101820 }
 .pane-head { height:48px; padding:0 var(--pad); border-bottom:1px solid var(--edge); background:var(--panel); flex:none; gap:9px }
 .pane-head .file { color:var(--teal); width:18px; height:18px }
-#filename { font:550 13px var(--mono); margin-right:auto }
+#filename { font:600 13px/1.5 var(--mono); margin-right:auto }
+#editor:focus-within .pane-head { border-color:var(--line) }
 #dirty { width:7px; height:7px; background:var(--amber); border-radius:50%; flex:none }
 #save { min-height:30px; font-size:12px; padding:0 10px }
 #save:not(:disabled) { background:var(--green); color:var(--teal); border-color:#35675f }
 #save kbd { color:inherit; opacity:.75 }
 #editorMessage { flex:1; place-content:center; gap:12px; overflow:auto }
-#buffer { flex:1; position:relative; min-height:0; overflow:hidden; display:flex; --lh:23px }
+#buffer { flex:1; position:relative; min-height:0; overflow:hidden; display:flex; --lh:23px; --code-size:clamp(13px,1vw,14px) }
 #buffer:focus-within::before { content:""; position:absolute; top:calc(17px + var(--line-index,0) * var(--lh) - var(--scroll,0px)); width:100%; height:var(--lh); background:#1a2b35; pointer-events:none }
 #gutter, #paint, #code {
-  margin:0; padding:17px 14px; border:0; font:13px/var(--lh) var(--mono); tab-size:4;
+  margin:0; padding:17px 16px; border:0; font:var(--code-size)/var(--lh) var(--mono); tab-size:4;
   white-space:pre; text-align:left; font-variant-ligatures:none; letter-spacing:0; word-spacing:0;
 }
-#gutter { position:relative; flex:none; padding-right:12px; text-align:right; color:#8197a4; min-width:47px; overflow:hidden; user-select:none; border-right:1px solid var(--edge) }
+#gutter { position:relative; flex:none; padding-right:12px; text-align:right; color:#8da3b0; min-width:48px; overflow:hidden; user-select:none; border-right:1px solid var(--edge) }
 #writing { position:relative; flex:1; overflow:hidden }
 #paint, #code { position:absolute; inset:0; overflow:auto; width:100%; height:100%; color:#dfe6eb }
 #paint { pointer-events:none; overflow:hidden }
 #code { background:transparent; color:transparent; caret-color:var(--teal); resize:none; outline:0; border-radius:0 }
 #code::selection { background:#5abde74d; color:transparent }
-#buffer:focus-within { box-shadow:inset 2px 0 var(--teal) }
+#buffer:focus-within #gutter { box-shadow:inset 2px 0 var(--teal) }
 .keyword { color:#c3a5ff }
 .string { color:#99d9aa }
-.comment { color:#8999a3 }
+.comment { color:#94a7b2 }
 .number { color:var(--amber) }
 .decorator { color:var(--teal) }
 .function { color:var(--blue) }
-.foot { border-top:1px solid var(--edge); padding:6px var(--pad); min-height:36px; gap:14px; font:11px/1.45 var(--mono); color:var(--muted); white-space:nowrap }
+.foot { background:var(--panel); border-top:1px solid var(--edge); padding:6px var(--pad); min-height:36px; gap:4px 14px; font:11px/1.45 var(--mono); color:var(--muted); white-space:nowrap; flex-wrap:wrap }
 #fileState { margin-right:auto; font:12px/1.4 system-ui,sans-serif; color:var(--soft) }
 #editor:has(#dirty:not([hidden])) #fileState { color:var(--amber) }
 #outputAdvice { color:var(--teal); padding:3px 7px; font-size:11px; min-height:24px }
@@ -228,7 +229,7 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 @media(max-width:550px) { .foot { gap:6px } .foot #position, .foot #position + span { display:none } }
 #workspace.expanded { grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr) }
 #workspace.expanded #map, #workspace.expanded #monitor { display:none }
-#monitor { min-height:0; display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--edge) }
+#monitor { min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--edge) }
 #monitor .pane-head { gap:20px }
 .tab { position:relative; height:100%; padding:0; border:0; border-radius:0; background:none; color:var(--muted); gap:7px }
 .tab[aria-pressed=true], .tab:hover:not(:disabled) { background:none; color:var(--ink) }
@@ -236,33 +237,41 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 .tab[aria-pressed=true] svg { color:var(--teal) }
 #update { margin-left:auto }
 #execution, #history { min-height:0; overflow:auto; padding:var(--pad); font-size:13px }
-#state { font-size:19px; font-weight:620; letter-spacing:-.025em; gap:9px }
+#execution > .row, #scheduleBox > .row, .options > .row { flex-wrap:wrap; row-gap:4px }
+#state { font-size:21px; line-height:1.3; font-weight:640; letter-spacing:-.025em; gap:9px }
 #state::before { width:9px; height:9px }
-#progress { font:12px var(--mono); color:var(--soft) }
-#message { color:var(--soft); margin-top:12px; overflow-wrap:anywhere; white-space:pre-wrap }
+#progress { font:12px/1.5 var(--mono); color:var(--soft); white-space:nowrap }
+#message { color:var(--soft); margin-top:12px; line-height:1.6; overflow-wrap:anywhere; white-space:pre-wrap }
 #message:empty { display:none }
 #message[data-state=failed] { color:var(--red) }
-#inspectBlock { margin-top:10px; max-width:100%; min-height:32px; font-size:12px }
+#message:is([data-state=unknown],[data-state=recovery],[data-state=busy]) { color:var(--amber) }
+#inspectBlock { margin-top:10px; max-width:100%; min-height:34px; font-size:13px; font-weight:600 }
 #inspectBlock svg { color:var(--red); width:15px }
-#parts { display:flex; gap:3px; margin-top:10px; height:6px; overflow:hidden }
+#parts { display:flex; gap:3px; margin-top:12px; height:6px; border-radius:2px; overflow:hidden }
 #parts i { flex:1; min-width:0; border-radius:1px; background:#384952 }
 #parts:has(i:nth-child(40)) { gap:1px }
 #parts:has(i:nth-child(110)) { gap:0 }
 #parts:has(i:nth-child(110)) i { border-radius:0 }
 #parts [data-state=completed], #parts [data-state=running], #parts [data-state=failed], #parts [data-state=cancelled] { background:currentColor }
 #pinned { margin-top:8px; display:block; color:var(--blue) }
-#runSteps { margin-top:14px; color:var(--soft) }
+#runSteps { margin-top:12px; color:var(--soft) }
 summary { cursor:pointer; overflow-wrap:anywhere }
-#runSteps summary { font-size:12px; font-weight:560; padding:5px 0 }
-#actualOrder { overflow:auto; max-height:240px }
-#actualOrder .row { padding:4px 0; border-bottom:1px solid var(--edge); font:12px var(--mono) }
+#execution summary { display:flex; align-items:center; gap:9px; min-height:32px; color:var(--soft); list-style:none; font-weight:600 }
+#execution summary::-webkit-details-marker { display:none }
+#execution summary::before { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); margin:0 2px }
+#execution details[open] summary::before { transform:translateY(-2px) rotate(45deg) }
+#execution summary:hover, #execution details[open] summary { color:var(--ink) }
+#actualOrder { overflow:auto; max-height:240px; margin:3px -8px 0 }
+#actualOrder .row { padding:4px 8px; min-height:36px; border-bottom:1px solid var(--edge); font:12px/1.5 var(--mono); gap:8px }
 #actualOrder .row:last-child { border:0 }
-#actualOrder button { display:block; color:var(--soft); text-align:left; padding:0; min-height:26px; border:none; font:inherit; background:none; outline-offset:-2px }
-#actualOrder button[aria-current=true] { color:var(--teal) }
+#actualOrder .row:has([aria-current=true]) { background:var(--surface); box-shadow:inset 2px 0 var(--teal) }
+#actualOrder .clip { white-space:normal; overflow-wrap:anywhere }
+#actualOrder button { display:block; flex:1; color:var(--soft); text-align:left; padding:0; min-height:26px; border:none; font:inherit; background:none; outline-offset:-2px }
+#actualOrder button[aria-current=true] { color:var(--teal); font-weight:600 }
 #actualOrder button:hover { color:var(--teal); text-decoration:underline }
-#actualOrder .status { font:12px/1.4 system-ui,sans-serif; font-variant-numeric:tabular-nums }
-#actualOrder .status .mono { text-align:right; min-width:55px; color:var(--ink) }
-.options, #scheduleBox { border-top:1px solid var(--edge); padding:16px var(--pad) 0; margin:18px calc(-1 * var(--pad)) 0 }
+#actualOrder .status { display:grid; grid-template-columns:6px minmax(68px,1fr) minmax(58px,auto); flex:none; max-width:62%; font:12px/1.4 system-ui,sans-serif; white-space:normal; font-variant-numeric:tabular-nums }
+#actualOrder .status .mono { text-align:right; white-space:nowrap; color:var(--ink) }
+.options, #scheduleBox, #scheduleBox:not([hidden]) + #runSteps { border-top:1px solid var(--edge); padding:14px var(--pad) 0; margin:16px calc(-1 * var(--pad)) 0 }
 .options label, #scheduleBox strong { font-size:14px; font-weight:600 }
 #variables, #pipelineName { width:100%; border:1px solid var(--line); background:var(--bg); border-radius:var(--radius); padding:10px 12px; margin:9px 0 5px }
 #variables { font:13px/1.5 var(--mono); min-height:72px; height:84px; resize:vertical; display:block }
@@ -289,10 +298,21 @@ dl { margin:12px 0 0; font-size:12px; display:grid; grid-template-columns:auto m
 dt { color:var(--muted); overflow-wrap:anywhere }
 dd { margin:0; text-align:right; overflow-wrap:anywhere; font-family:var(--mono) }
 dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:9px; padding:24px; width:min(425px,92vw); box-shadow:0 14px 50px #0007 }
-#scheduleBox small { display:block; margin:6px 0 10px; overflow-wrap:anywhere }
-#scheduleBox button, #runFields { min-height:30px; padding:0 9px; font-size:12px }
-#scheduleReview { margin:10px 0; padding-left:10px; border-left:2px solid var(--red) }
-#scheduleReview p { margin-bottom:8px }
+#scheduleBox { font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
+#scheduleSummary { display:block; margin:5px 0 10px; color:var(--soft) }
+#scheduleBox button, #runFields { min-height:32px; padding:0 10px; font-size:12px }
+#queueSummary { display:grid; gap:3px; margin-bottom:12px }
+#queueSummary b { font-size:13px; color:var(--ink) }
+#queueSummary .warning { color:var(--amber) }
+#queueTimes { font-size:12px; margin:-6px 0 12px }
+#queueTimes summary span { margin-left:auto; color:var(--muted); font-weight:400 }
+#pendingTimes { max-height:148px; overflow:auto; margin:4px 0 0; padding:4px 12px 4px 5ch; background:var(--bg); border-radius:var(--radius); font:12px/1.5 var(--mono) }
+#pendingTimes li { padding:5px 0 5px 8px; word-spacing:1em; color:var(--soft) }
+#pendingTimes li + li { border-top:1px solid var(--edge) }
+#pendingTimes li::marker { color:var(--muted) }
+#scheduleReview { margin:10px 0 12px; padding:10px 12px; border-left:2px solid var(--red); background:#2c2022; border-radius:0 var(--radius) var(--radius) 0 }
+#scheduleReview p { line-height:1.55 }
+#ackSchedule { margin-top:10px }
 #scheduleDialog { width:min(476px,94vw) }
 #scheduleDialog input[type=time], #defaults { padding:9px; background:var(--bg); border:1px solid var(--line); color:var(--ink); border-radius:7px }
 #defaults { width:100%; margin:8px 0; font:13px/1.6 var(--mono); resize:vertical }
@@ -413,7 +433,8 @@ dialog .notice { margin-top:14px; border-radius:6px }
   input, #pipelineName, #variables { font-size:16px }
   #variables { height:100px }
   #actualOrder button { min-height:36px }
-  .pipeline, .search, #settingsNav button, #scheduleBox button, #runFields { min-height:40px }
+  #pendingTimes { font-size:13px }
+  .pipeline, .search, #settingsNav button, #scheduleBox button, #runFields, #inspectBlock, #execution summary { min-height:40px }
   dialog { padding:18px }
 }
 @media (max-width:600px) {
@@ -639,6 +660,10 @@ pipelark dev --cwd sales-demo</textarea>
           <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
           <small id="scheduleSummary"></small>
           <small id="queueSummary" hidden></small>
+          <details id="queueTimes" hidden>
+            <summary>Pending starts <span class="mono">UTC</span></summary>
+            <ol id="pendingTimes" aria-label="Pending starts in UTC" tabindex="0"></ol>
+          </details>
           <div id="scheduleReview" hidden>
             <p id="reviewDetails"></p>
             <button id="ackSchedule">Confirm review</button>
@@ -2066,7 +2091,7 @@ $('start').onclick = () => submit('run');
 $('stop').onclick = () => submit('stop');
 variables.oninput = () => { $('variableError').textContent = ''; };
 
-let schedule, zone, scheduleRequest = 0, queueDepth = 0, scheduleReadAt = 0;
+let schedule, zone, scheduleRequest = 0, pendingStarts = [], scheduleReadAt = 0;
 const weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const settingsPath = p => '/api/schedule/' + segment(p.uuid);
 async function loadSchedule(p, refresh = false) {
@@ -2086,8 +2111,11 @@ async function loadSchedule(p, refresh = false) {
     $('scheduleSummary').textContent = (schedule.times.length ? days + ' · ' + schedule.times.join(', ') : 'No start times') + ' · ' + zone;
     const queue = result.queue || schedule.queue;
     const review = queue?.review_minute;
+    pendingStarts = queue?.pending ?? [];
+    const count = queue?.depth ?? pendingStarts.length;
     $('scheduleReview').hidden = review == null;
-    const before = review == null ? null : $('runSteps');
+    const before = review != null ? $('runSteps')
+      : count || queue?.unsaved ? variables.closest('.options') : null;
     if ($('scheduleBox').nextElementSibling !== before) $('execution').insertBefore($('scheduleBox'), before);
     if (review != null) {
       $('scheduleState').textContent = 'Review required';
@@ -2102,15 +2130,18 @@ async function loadSchedule(p, refresh = false) {
     }
     const line = $('queueSummary');
     line.hidden = !queue;
+    $('queueTimes').hidden = !pendingStarts.length;
+    $('pendingTimes').replaceChildren(...pendingStarts.map(minute =>
+      element('li', '', new Date(minute * 60000).toISOString().slice(0,16).replace('T',' '))));
     if (queue) {
-      const count = queueDepth = queue.depth ?? queue.pending?.length ?? 0;
-      const parts = [count + ' queued'];
-      if (queue.unsaved) parts.push('Queue changes not persisted');
+      line.replaceChildren(element(count ? 'b' : 'span', '', count + ' queued'));
+      if (queue.unsaved) line.append(element('span', 'warning', 'Queue changes not persisted'));
+      const parts = [];
       if (queue.dropped) parts.push(queue.dropped + ' dropped');
       if (queue.cancelled) parts.push(queue.cancelled + ' cancelled');
-      if (queue.last_uncertain != null && review == null) parts.push('Scheduled run in progress');
-      if (queue.last_rejected != null) parts.push('Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString());
-      line.textContent = parts.join(' · ');
+      if (parts.length) line.append(element('span', '', parts.join(' · ')));
+      if (queue.last_uncertain != null && review == null) line.append(element('span', '', 'Scheduled run in progress'));
+      if (queue.last_rejected != null) line.append(element('span', 'warning', 'Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString()));
     }
     $('scheduleEdit').hidden = $('ackSchedule').hidden = recovering();
     if (recovering() && schedule.enabled && review == null) {
@@ -2227,7 +2258,15 @@ $('scheduleEdit').onclick = () => {
   $('scheduleDialog').showModal();
 };
 async function saveSchedule(next) {
-  if (next.acknowledge_minute == null && queueDepth && !confirm('Changing or pausing this schedule clears pending starts (' + queueDepth + ' at last refresh). Active runs continue. Proceed?')) return;
+  const clearsQueue = !next.enabled || !schedule.enabled ||
+    JSON.stringify([...new Set(next.times)].sort()) !== JSON.stringify(schedule.times) ||
+    JSON.stringify(next.days) !== JSON.stringify(schedule.days) ||
+    JSON.stringify(next.parameters) !== JSON.stringify(schedule.parameters);
+  if (clearsQueue && (pendingStarts.length || recovering())) {
+    const warning = recovering() ? 'Pause and cancel queued starts, including any due since the last scheduler scan?'
+      : 'Cancel ' + pendingStarts.length + ' queued starts? Active runs continue.';
+    if (!confirm(warning)) return;
+  }
   const p = current;
   const error = $('scheduleDialog').open ? $('scheduleError') : $('actionError');
   error.textContent = '';
@@ -2235,7 +2274,7 @@ async function saveSchedule(next) {
   try {
     ++scheduleRequest;
     const {enabled, times, days, parameters, revision, acknowledge_minute, hold_on_failure} = next;
-    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, parameters, revision, acknowledge_minute, hold_on_failure}));
+    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, parameters, revision, acknowledge_minute, hold_on_failure, expected_pending:clearsQueue ? pendingStarts : []}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);

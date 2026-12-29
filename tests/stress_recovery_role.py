@@ -85,7 +85,10 @@ def orders(*, batch, execution_partition):
             call('runs.start', pipeline, revision=first, fail=True)
             call('git.sync', fail=True)
             call('schedules.set', pipeline, input=saved['settings'], fail=True)
-        pause = dict(saved['settings'], enabled=False)
+            call('schedules.set', pipeline, input=dict(saved['settings'], enabled=False,
+                                                       expected_pending=[minute-1]), fail=True)
+        assert cli('schedules.get', pipeline) == saved
+        pause = dict(saved['settings'], enabled=False, expected_pending=saved['queue']['pending'])
         cli('schedules.set', pipeline, input=dict(pause, parameters={}), fail=True)
         assert deliveries() == committed and git('rev-parse', 'HEAD') == first
         bridge('schedules.set', pipeline, input=pause)
