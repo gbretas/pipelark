@@ -3,13 +3,13 @@
 ## Prebuilt binaries
 
 For Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon Macs, download
-the [Beta 8 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.8/install-binary.sh)
+the [Beta 9 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.9/install-binary.sh)
 and review it before running. It needs curl, tar and sha256sum or shasum.
 It checks the pinned SHA-256 and version, then replaces the executable
 in `~/.local/bin` or `PIPELARK_BIN_DIR`. No Rust build is required.
 
 ```sh
-curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.8/install-binary.sh
+curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.9/install-binary.sh
 sh install-binary.sh
 "$HOME/.local/bin/pipelark" --version
 "$HOME/.local/bin/pipelark" local
@@ -20,6 +20,29 @@ Python 3.11 interpreter for blocks. The archive does not include Python,
 project dependencies, Git or the optional PostgreSQL client. The binaries
 are unsigned. For unattended installs, pin the reviewed installer in your
 image. The release page also provides individual archives and checksums.
+
+Linux archives target Ubuntu 24.04. They may require a newer glibc than
+your distribution provides. For example, the Ubuntu ARM64 build of Beta 8
+required GLIBC_2.39 and could not run on Debian Bookworm. Use the
+[project Dockerfile](../Dockerfile) to build the Debian-based images or
+build from source on the target system.
+
+## Upgrading to Beta 9
+
+1. Pause schedules, drain current runs and preserve the accepted revision,
+   schedule file and history. Keep the previous binaries available.
+2. Upgrade all SSH executors before updating controllers. An old controller
+   can use the new worker without monitoring heartbeats. A Beta 9 controller
+   rejects a Beta 8 worker before running the first block.
+3. Upgrade the controller and scheduler. Verify the versions, check the
+   destination and test a disposable remote job before resuming schedules.
+   Enable [review after failure](teams.md#manage-a-local-schedule) for
+   scheduled pipelines that can leave partial writes.
+
+To roll back, pause starts, drain or reconcile active runs, and restore
+[Beta 8](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.8)
+controllers before workers. Confirm the last committed output before
+resuming. Beta 8 does not monitor [remote heartbeats](executors.md#lost-controller-connection).
 
 ## Upgrading to Beta 8
 

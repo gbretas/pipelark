@@ -530,3 +530,54 @@ controller could run and cancel on the new worker without activating
 heartbeat protection. Upgrade workers before controllers. These observations
 used Docker on one host with `hold_on_failure` enabled. They do not establish
 a deadline for frozen machines or protect external work already submitted.
+
+## Beta 9 evidence
+
+[Beta 9](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.9)
+targets `e251444aef9e3e60d7ed80e1188a6730123a6b78`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52586035580)
+and [commit checks](https://github.com/gbretas/pipelark/actions/runs/52586035609)
+passed. The clean checkout produced matching controller and executor images.
+
+- **Remote recovery.** A network interruption after the first commit left
+  one row at 22 seconds. Review became visible in 11.11 seconds. Following
+  reconnection and acknowledgment, the next partition survived 14 seconds
+  without block output and committed once. Web, executor and scheduler
+  interruption separately produced cancelled, failed and unknown outcomes.
+- **Compatibility.** Twenty SSH cases passed. A Beta 8 controller could
+  cancel on a Beta 9 worker. A Beta 9 controller rejected a Beta 8 worker
+  before the first delivery. Use the [upgrade order](install.md#upgrading-to-beta-9).
+- **Scheduling and Git.** An offline scheduler queued two minutes behind
+  one occupied slot. A viewer could not change the schedule. Pause cancelled
+  one minute. The remaining minute ran once after resume and restart.
+  SSH publication recovered from key rotation and interrupted fetch through
+  MCP without repeating the push. A revert restored the original source.
+- **Studio and migration.** The local release build passed 20 browser
+  scenarios, 20 SDK cases in each of standalone and bridged stdio,
+  13 isolated Mage comparisons and 20 synthetic migration cases. CLI,
+  Studio and MCP reported Beta 9. A missing alias failed without exposing
+  its mapped value.
+
+[Packaging](https://github.com/gbretas/pipelark/actions/runs/52586528777)
+passed on Ubuntu 24.04 x86-64 and ARM64 and macOS Apple Silicon. All
+three downloaded checksums matched. Regenerating the installer produced
+identical bytes. The temporary Mac install and Ubuntu ARM64 archive passed
+CLI, Studio, MCP and missing-secret checks. On each platform, the Beta 8
+to Beta 9 recovery and rollback exercise preserved the paused schedule,
+parameters and history. The installed Mac build passed the browser suite
+and returned the same four terminal states through HTTP MCP.
+
+The downloaded Ubuntu ARM64 binary also passed 20 SSH cases and the network
+interruption exercise in disposable Ubuntu 24.04 containers. Review became
+visible after 11.73 s. The first partition had one delivery after 22 s.
+The next partition completed after reconnection and review.
+
+The [PostgreSQL to MySQL replay](../benchmarks/README.md#postgresql-to-mysql)
+used the Linux ARM64 Studio build and Mage 0.9.78. All 56 processes matched
+expected rows and audit counts. Replaying corrections retained 55,000
+business keys. The sample upsert provided this behavior.
+
+The containers shared a Docker host. The interruption test leaves the
+supervisor runnable and does not model a frozen host. Neither the benchmark
+nor the heartbeat prevents duplicate writes at an arbitrary destination.
+Independent hosts, EFS locks and actual workload equivalence remain open.

@@ -128,7 +128,7 @@ python3 benchmarks/transfer.py pipelark:transfer
 ```
 
 The [recorded run](transfer-results.txt) used the source at
-[`f7606b1`](https://github.com/gbretas/pipelark/commit/f7606b1bbb2fd8ea7d9e9b0b5f86572697518895)
+[Beta 9](https://github.com/gbretas/pipelark/commit/e251444aef9e3e60d7ed80e1188a6730123a6b78)
 on Linux ARM64 Docker on an Apple M4 Pro. Both engines ran the same four
 Python blocks under CPython 3.11.18 with pandas 2.3.3, psycopg 3.3.3
 and PyMySQL 1.1.2. Mage AI 0.9.78 had single-process execution and
@@ -158,10 +158,14 @@ intermediate data handling. Each column has its own median.
 
 | Phase | Pipelark read to close | Mage read to close | Pipelark total | Mage total |
 | --- | ---: | ---: | ---: | ---: |
-| Initial load | 249.22 ms | 261.20 ms | 701.79 ms | 1,602.50 ms |
-| Changes | 103.88 ms | 111.19 ms | 550.00 ms | 1,456.77 ms |
-| Replay | 88.95 ms | 97.44 ms | 534.73 ms | 1,442.55 ms |
-| Empty partition | 29.86 ms | 27.59 ms | 476.50 ms | 1,373.05 ms |
+| Initial load | 259.87 ms | 270.11 ms | 737.83 ms | 1,681.58 ms |
+| Changes | 105.45 ms | 110.79 ms | 575.63 ms | 1,475.91 ms |
+| Replay | 92.09 ms | 97.45 ms | 547.11 ms | 1,493.01 ms |
+| Empty partition | 30.81 ms | 27.38 ms | 515.29 ms | 1,378.17 ms |
+
+The Beta 9 run used the Studio image's Rust executable in the existing
+benchmark dependency image. The [previous measurements](https://github.com/gbretas/pipelark/blob/v0.1.0-beta.8/benchmarks/transfer-results.txt)
+came from a separate session. Host load was not controlled between sessions.
 
 The databases use tmpfs on one internal Docker network without published
 ports. Setup, table resets and independent verification are outside the
