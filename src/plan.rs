@@ -209,7 +209,13 @@ fn validate_block(b: &Block) -> Result<()> {
 fn validate_dependencies(blocks: &[Block], ids: &HashSet<&str>) -> Result<()> {
     let by_id: HashMap<_, _> = blocks.iter().map(|b| (b.uuid.as_str(), b)).collect();
     for b in blocks {
+        let mut seen = HashSet::new();
         for parent in &b.upstream_blocks {
+            ensure!(
+                seen.insert(parent),
+                "Duplicate input {parent} for {}",
+                b.uuid
+            );
             ensure!(
                 by_id.contains_key(parent.as_str()),
                 "Block {} requires missing or non-executable block {parent}",

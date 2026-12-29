@@ -1,5 +1,6 @@
 """Run an ordered stream of Mage blocks in the project's Python environment."""
 
+from collections import Counter
 import json
 import os
 import sys
@@ -22,7 +23,7 @@ def main(project, pipeline_uuid, partition):
     if not isinstance(variables, dict):
         raise SystemExit("PIPELARK_VARIABLES must be a JSON object")
 
-    overrides = json.loads(commands.readline())
+    overrides, inputs = json.loads(commands.readline())
     if not isinstance(overrides, dict):
         raise SystemExit("Run variables must be a JSON object")
     variables.update(overrides)
@@ -43,6 +44,13 @@ def main(project, pipeline_uuid, partition):
     db_connection.start_session()
     try:
         pipeline = Pipeline.get(pipeline_uuid, repo_path=project)
+        remaining = Counter()
+        for uuid, parents in inputs:
+            block = pipeline.get_block(uuid)
+            if block is None or block.uuid != uuid or block.upstream_block_uuids != parents:
+                raise SystemExit(f"Input order or block changed for {uuid!r}. Reload the pipeline.")
+            remaining.update(parents)
+
         defaults = get_global_variables(
             pipeline_uuid,
             pipeline=pipeline,
@@ -84,7 +92,12 @@ def main(project, pipeline_uuid, partition):
             if cache is None:
                 block.aggregate_summary_info(execution_partition=partition)
             else:
-                cache[block_uuid] = result.get("output", [])
+                if remaining[block_uuid]:
+                    cache[block_uuid] = result.get("output", [])
+                for parent in block.upstream_block_uuids:
+                    remaining[parent] -= 1
+                    if not remaining[parent]:
+                        cache.pop(parent, None)
             del result
             print("done", file=replies, flush=True)
     finally:

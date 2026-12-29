@@ -66,7 +66,11 @@ impl Project {
             .spawn()
             .context("Could not start Python. Set PIPELARK_PYTHON to your project interpreter")?;
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
-        let parameters = format!("{}\n", serde_json::to_string(&overrides)?);
+        let inputs: Vec<_> = blocks
+            .iter()
+            .map(|b| (&b.uuid, &b.upstream_blocks))
+            .collect();
+        let parameters = format!("{}\n", serde_json::to_string(&(overrides, inputs))?);
         input.write_all(parameters.as_bytes()).await?;
         let mut replies =
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();

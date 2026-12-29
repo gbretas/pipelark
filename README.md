@@ -106,7 +106,7 @@ background Git operation runs. Avoid editing those files during execution.
 | Area | Current behavior |
 | --- | --- |
 | Graph | Static Python loaders, transformers, custom blocks and exporters run sequentially in dependency order. |
-| Data | One Python process per run. Mage stores outputs under a shared execution partition by default. With both `run_pipeline_in_one_process` and `cache_block_output_in_memory` enabled, downstream blocks receive cached Python objects. These outputs stay in memory until the worker exits. |
+| Data | One Python process per run. Mage stores outputs under a shared execution partition by default. With both `run_pipeline_in_one_process` and `cache_block_output_in_memory` enabled, downstream blocks receive cached Python objects. The cache drops each output after its last consumer succeeds. |
 | Editor | HTTP, WebSocket and terminal traffic use the local gateway. The Pipelark panel tracks one run at a time in memory. Logs go to the terminal. |
 | Failure handling | Project and block retry settings use the Mage retry decorator. A positive block timeout applies to the entire block, including waits between attempts. |
 | Advanced workloads | Keep streaming, dynamic fan-out, sensors, callbacks, SQL, R, remote executors and pipeline-level retries on Mage. |
@@ -114,6 +114,17 @@ background Git operation runs. Avoid editing those files during execution.
 
 Read [Security](SECURITY.md), [CI and images](docs/ci.md) and
 [Contributing](CONTRIBUTING.md) before deploying or contributing.
+
+### Passing data between blocks
+
+Before running the first block, the worker compares each planned input list
+with the ordered upstream UUIDs loaded by Mage. If a block is missing or
+the order differs, reload the pipeline and review its graph. Duplicate
+upstream UUIDs are rejected. For static Python blocks, Mage supplies one
+argument per upstream block. A single output is passed directly and
+multiple outputs from the same parent arrive together as a list.
+In memory mode, consumers share Python objects, so mutating an input can
+affect a sibling block. A retry retains its inputs until the block succeeds.
 
 ### Retrying a block
 
