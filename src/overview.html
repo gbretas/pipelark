@@ -2,119 +2,153 @@
 #openOverview { margin:0 4px 10px; padding:0 10px; min-height:36px; justify-content:flex-start; gap:9px }
 #openOverview svg:first-child { color:var(--teal) }
 #openOverview svg:last-child { margin-left:auto; width:14px; color:var(--muted) }
-#overviewDialog { width:min(940px,96vw); max-width:96vw; max-height:90vh; max-height:90dvh; padding:0; overflow:hidden }
+#overviewDialog {
+  width:min(960px,96vw); max-width:96vw; max-height:90vh; max-height:90dvh;
+  padding:0; overflow:hidden; font-variant-numeric:tabular-nums;
+}
 #overviewDialog[open] { display:flex; flex-direction:column }
-#overviewDialog header { padding:18px 22px; border-bottom:1px solid var(--edge); flex:none }
-#overviewDialog header .block-symbol { width:36px; height:36px; border-radius:10px }
-#overviewDialog header small { display:block; margin-top:3px }
+#overviewDialog header { padding:14px 20px; border-bottom:1px solid var(--edge); flex:none }
+#overviewDialog header .block-symbol { width:32px; height:32px; border-radius:var(--radius); background:var(--green) }
+#overviewDialog header .block-symbol svg { width:20px; height:20px }
+#overviewScope { display:flex; align-items:center; gap:6px; margin-top:2px }
+#overviewScope[data-live=true]::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--teal) }
+#overviewScope[data-live=false], #overviewLiveStatus.review { color:var(--amber) }
 #overviewRefresh { margin-left:auto }
-#overviewBody { padding:18px 22px; overflow:auto; overscroll-behavior:contain; font-variant-numeric:tabular-nums }
-#overviewDialog h3 { margin:0; font-size:14px; font-weight:600; letter-spacing:-.015em }
-#overviewDialog .overview-heading { margin-bottom:10px; flex-wrap:wrap; gap:4px 12px }
+#overviewBody { padding:16px 20px; overflow:auto; overscroll-behavior:contain; scroll-padding-top:36px }
+#overviewDialog h3 { margin:0; font-size:15px; font-weight:620; letter-spacing:-.02em }
+#overviewDialog .overview-heading { flex-wrap:wrap; gap:4px 12px; margin-bottom:10px }
 #overviewDialog .notice { margin:0 0 12px }
-#overviewLive { margin-bottom:20px; display:grid; gap:8px }
+#overviewLive { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; margin-bottom:18px }
+#overviewLive:empty { border-top:1px solid var(--edge); margin-bottom:12px }
 #overviewDialog [data-state=unknown] { color:var(--amber) }
-#overviewLive article { min-width:0; padding:11px 14px; border:1px solid var(--line); border-radius:9px; background:var(--surface) }
-#overviewLive article.warning { border-color:#745633 }
+#overviewLive article { padding:10px 14px; border:1px solid var(--line); border-radius:7px; background:var(--surface) }
+#overviewLive article.warning { border-color:color-mix(in srgb,var(--amber) 45%,var(--edge)); box-shadow:inset 3px 0 var(--amber) }
 #overviewLive .live-head { display:grid; grid-template-columns:minmax(0,1fr) auto auto auto }
 #overviewLive button { min-height:30px; padding:0 10px; font-size:12px }
-#overviewLive .live-link { padding:0; justify-self:start; max-width:100%; border:none; font-size:14px; color:var(--ink) }
-#overviewLive .live-link:hover { background:transparent; color:var(--teal) }
+#overviewLive .live-link { padding:0; justify-self:start; max-width:100%; border:none; background:none; font:600 14px var(--mono) }
+#overviewLive .live-link:is(:hover,:focus-visible):enabled { color:var(--teal); background:none }
 #overviewLive .live-link svg { width:14px; color:var(--muted) }
-#overviewLive .live-time { font:13px var(--mono); text-align:right; min-width:74px }
-#overviewLive .live-warning { color:var(--amber); font-size:12px; margin-top:5px; gap:7px }
-#overviewLive .live-progress { height:5px; background:var(--line); border-radius:3px; overflow:hidden; margin:8px 0 10px }
-#overviewLive .live-progress::after { content:""; display:block; height:100%; width:var(--level); background:var(--teal) }
-#overviewLive summary { list-style:none; font-size:12px; color:var(--soft); gap:8px }
+#overviewLive .live-link:disabled svg { display:none }
+#overviewLive .live-time { font:600 13px var(--mono); text-align:right; min-width:72px }
+#overviewLive .live-warning { color:var(--amber); font-size:12px; margin-top:4px; gap:7px; overflow-wrap:anywhere }
+#overviewLive .live-warning svg { width:15px }
+#overviewLive .live-progress { display:flex; gap:3px; height:6px; margin:10px 0 6px }
+#overviewLive .live-progress:empty { display:none }
+#overviewLive .live-progress i { flex:1; border-radius:1px; background:currentColor }
+#overviewLive .live-progress :is([data-state=waiting],[data-state=skipped]) { background:var(--line) }
+#overviewLive .live-progress:has(:nth-child(40)) { gap:1px }
+#overviewLive .live-progress:has(:nth-child(110)) { gap:0 }
+#overviewLive summary { list-style:none; font-size:12px; color:var(--soft); gap:8px; min-height:26px }
 #overviewLive summary::-webkit-details-marker { display:none }
 #overviewLive summary:hover { color:var(--ink) }
 #overviewLive summary .mono { color:var(--blue); min-width:0 }
 #overviewLive summary small { margin-left:auto; white-space:nowrap }
 #overviewLive summary svg { width:14px }
 #overviewLive details[open] summary svg, #overviewList [aria-expanded=true] svg { transform:rotate(90deg) }
-#overviewDialog .block-times { display:grid; gap:8px; font-size:12px; padding:12px; margin-top:9px; border-radius:7px; background:var(--bg) }
-#overviewDialog .block-time { display:grid; grid-template-columns:minmax(0,1fr) 23% 80px minmax(90px,auto); gap:12px; align-items:center }
+#overviewDialog .block-times { display:grid; gap:8px; font-size:12px; padding:12px; margin-top:6px; border-radius:var(--radius); background:var(--bg) }
+#overviewDialog .block-time { display:grid; grid-template-columns:minmax(0,1fr) 26% 80px minmax(90px,auto); gap:12px; align-items:center }
 #overviewDialog .block-time > :nth-child(3) { text-align:right }
 #overviewDialog .block-time .status { justify-self:end }
-#overviewStats { display:flex; flex-wrap:wrap; gap:8px }
-#overviewStats button {
-  flex:1; flex-direction:column; align-items:start; gap:5px; padding:12px 14px;
-  border-color:var(--edge); background:var(--surface); border-radius:9px;
+#overviewStats {
+  display:grid; grid-template-columns:repeat(5,1fr); gap:3px; padding:3px;
+  background:var(--bg); border:1px solid var(--edge); border-radius:7px;
 }
-#overviewStats button:hover { border-color:var(--muted) }
-#overviewStats button[aria-pressed=true] { background:var(--green); border-color:var(--teal) }
-#overviewStats strong { color:var(--ink); font-size:23px; font-weight:620; line-height:1.2; letter-spacing:-.04em }
-#overviewStats button:first-child span { font-size:12px; color:var(--ink) }
+#overviewStats button {
+  min-height:42px; padding:0 12px; justify-content:space-between; gap:6px; font-size:12px;
+  border-color:transparent; background:transparent; color:var(--soft);
+}
+#overviewStats button:hover { background:var(--surface) }
+#overviewStats button[aria-pressed=true] { background:var(--green); color:var(--ink); box-shadow:inset 0 -2px var(--teal) }
+#overviewStats strong { color:var(--ink); font-size:18px; font-weight:620; letter-spacing:-.03em }
+#overviewStats button.zero:not([aria-pressed=true]) :is(span,strong) { color:var(--muted) }
 #overviewDialog [data-state=started] { color:var(--blue) }
-#overviewDialog .overview-tools { margin:16px 0 12px; flex-wrap:wrap; gap:8px }
+#overviewDialog .status[data-state=started]::before { background:none; box-sizing:border-box; border:1px solid }
+#overviewDialog .overview-tools { margin:12px 0; flex-wrap:wrap; gap:10px }
 #overviewDialog .search { display:flex; margin:0; flex:1; max-width:360px; min-width:min(100%,225px); font-weight:400 }
-#overviewSummary { margin-left:auto; font-size:12px; color:var(--soft) }
+#overviewSummary { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; margin-left:auto; font-size:12px; color:var(--muted) }
+#overviewSummary > span { white-space:nowrap; padding-left:12px; border-left:1px solid var(--line) }
+#overviewSummary strong { color:var(--ink); font:550 12px var(--mono) }
 #overviewDialog .overview-grid {
-  display:grid; grid-template-columns:minmax(0,1.2fr) 94px minmax(0,1fr) 140px 122px;
-  gap:14px; align-items:center; padding:0 12px; text-align:left;
+  display:grid; grid-template-columns:minmax(0,1.2fr) 92px minmax(0,1fr) 146px 112px;
+  gap:14px; align-items:center; padding:0 10px; text-align:left;
 }
 #overviewDialog .overview-columns {
-  position:sticky; top:0; z-index:1; background:var(--panel); min-height:36px; margin-right:30px;
-  border-bottom:1px solid var(--line); color:var(--muted); font-size:12px; font-weight:550;
+  position:sticky; top:0; z-index:1; min-height:34px; padding-right:42px;
+  background:var(--surface); border-radius:var(--radius); color:var(--soft); font-size:12px; font-weight:550;
 }
 #overviewDialog .overview-columns span:nth-child(n+4), #overviewDialog time { text-align:right }
 #overviewDialog .overview-columns:has(+ ul:empty) { display:none }
 #overviewList { margin:0; padding:0; list-style:none }
 #overviewList li + li { border-top:1px solid var(--edge) }
-#overviewList li > .row { gap:0 }
-#overviewList .block-times { margin:0 0 10px }
+#overviewList li > .row { gap:0; border-radius:var(--radius) }
+#overviewList li > .row:has([aria-expanded=true]) { background:var(--surface) }
+#overviewList .icon[aria-expanded=true] { color:var(--teal) }
+#overviewList .block-times { margin:0 0 8px; padding-inline:14px }
 #overviewList .overview-grid {
-  min-width:0; flex:1;
-  width:100%; min-height:52px; background:transparent; border:0; color:var(--ink); font-weight:550;
-  scroll-margin-top:40px; outline-offset:-2px;
+  min-width:0; flex:1; min-height:46px; background:none; border:0; color:var(--ink); outline-offset:-2px;
 }
-#overviewList button:hover:not(:disabled) { background:var(--surface) }
+#overviewList button:is(:hover,:focus-visible):enabled { background:var(--surface); color:var(--teal) }
 #overviewList button:disabled { opacity:1; color:var(--soft) }
-#overviewList button:hover:not(:disabled) > :first-child, #overviewList button:hover:not(:disabled) svg { color:var(--teal) }
-#overviewList .overview-name { gap:4px }
-#overviewList small, #overviewList time { color:var(--soft); font-size:12px; font-weight:400 }
-#overviewList svg { color:var(--muted); width:15px }
-#overviewList .overview-duration { display:flex; align-items:center; gap:10px; justify-content:flex-end; font:12px var(--mono) }
-#overviewDialog .overview-track { height:5px; border-radius:2px; background:var(--edge); flex:1 }
+#overviewList .overview-name { font:550 13px var(--mono); letter-spacing:-.025em }
+#overviewList .overview-grid:is(:hover,:focus-visible):enabled .overview-name { text-decoration:underline; text-underline-offset:3px }
+#overviewList small, #overviewList time { font-size:12px; font-weight:400; color:var(--soft) }
+#overviewList .status[data-state=failed] + small { color:var(--red) }
+#overviewList time { color:var(--muted) }
+#overviewList svg { width:15px }
+#overviewList .overview-duration { display:flex; align-items:center; gap:10px; justify-content:flex-end; font:12px var(--mono); color:var(--ink) }
+#overviewDialog .overview-track { height:5px; border-radius:2px; background:var(--line); flex:1 }
 #overviewDialog .overview-track::before { content:""; display:block; width:var(--level); height:100%; border-radius:inherit; background:currentColor }
-#overviewList .overview-duration span { min-width:66px; text-align:right }
-#overviewDialog .center { padding:44px 12px; gap:12px }
-#overviewDialog .center svg { width:30px; height:30px }
+#overviewList .overview-duration span { min-width:70px; text-align:right }
+#overviewEmpty { padding:32px 12px; gap:8px; background:var(--bg); border-radius:7px }
+#overviewEmpty svg { width:24px; height:24px; margin-bottom:4px }
+#overviewMessage { display:grid; gap:4px }
+#overviewMessage strong { color:var(--ink); font-size:14px; font-weight:600 }
+#overviewClear { margin-top:4px }
 @media (max-width:800px) {
-  #overviewDialog .overview-grid { grid-template-columns:minmax(0,1.1fr) 92px minmax(0,1fr) 78px 114px; gap:8px }
+  #overviewDialog .overview-grid { grid-template-columns:minmax(0,1.1fr) 88px minmax(0,1fr) 76px 100px; gap:8px }
   #overviewList .overview-duration .overview-track { display:none }
-  #overviewStats button { padding:10px }
+  #overviewStats button { padding:0 7px; gap:4px }
+  #overviewStats strong { font-size:16px }
 }
 @media (max-width:680px) {
-  #overviewDialog header { padding:14px; gap:7px }
+  #overviewDialog header { padding:12px 14px; gap:7px }
   #overviewDialog header .block-symbol, #overviewRefresh span, #overviewDialog .overview-columns { display:none }
   #overviewRefresh { padding:0 8px }
-  #overviewBody { padding:12px 14px }
+  #overviewBody { padding:12px 14px; scroll-padding-top:0 }
   #overviewLive article { padding:10px }
   #overviewLive .live-head { grid-template-columns:minmax(0,1fr) auto; gap:5px 8px }
   #overviewLive .live-time { grid-row:1; grid-column:2 }
   #overviewLive .danger { justify-self:end }
-  #overviewLive summary { flex-wrap:wrap }
+  #overviewLive summary { flex-wrap:wrap; row-gap:2px; min-height:34px }
   #overviewLive summary .clip { flex:1 1 100px }
   #overviewDialog .block-time { grid-template-columns:minmax(0,1fr) auto auto; gap:4px 8px }
   #overviewDialog .block-time .overview-track { grid-column:1/-1; grid-row:2 }
   #overviewDialog .block-time .status { font-size:11px }
-  #overviewStats { gap:6px }
-  #overviewStats button { flex:1 0 max(27%,104px); padding:9px; gap:3px }
-  #overviewStats strong { font-size:19px }
+  #overviewStats { grid-template-columns:.65fr 1fr 1fr }
+  #overviewStats button { min-height:38px }
+  #overviewStats button:first-child { grid-row:span 2; flex-direction:column; justify-content:center; gap:0 }
+  #overviewStats button:first-child strong { font-size:21px }
   #overviewDialog .search { flex-basis:100%; max-width:none; height:40px }
   #overviewDialog .search input { font-size:16px }
-  #overviewDialog .overview-tools { margin:12px 0 4px }
-  #overviewSummary { margin:0 }
+  #overviewDialog .overview-tools { margin:10px 0 4px; padding-bottom:10px; border-bottom:1px solid var(--edge) }
+  #overviewSummary { margin:0; gap:6px 8px }
+  #overviewSummary > span { padding-left:8px }
   #overviewDialog .overview-grid {
-    grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; padding:12px 4px;
+    grid-template-columns:minmax(0,1fr) auto; gap:2px 8px; padding:10px 4px;
     grid-template-areas:"name status" "block duration" "time time";
   }
+  #overviewList .overview-name { grid-area:name }
   #overviewList .overview-grid .status { grid-area:status; justify-self:end }
   #overviewList small { grid-area:block }
   #overviewList .overview-duration { grid-area:duration }
-  #overviewList time { grid-area:time; text-align:left; color:var(--muted) }
-  #overviewList .overview-name svg { display:none }
+  #overviewList time { grid-area:time; text-align:left }
+  #overviewList .icon { min-height:44px; width:36px }
+}
+@media (max-width:380px) {
+  #overviewStats button { flex-direction:column; justify-content:center; gap:0; padding:4px 2px }
+}
+@media (forced-colors:active) {
+  #overviewStats button[aria-pressed=true] { border-color:Highlight; text-decoration:underline }
 }
 </style>
 <button id="openOverview" type="button" aria-haspopup="dialog" aria-controls="overviewDialog" hidden>
@@ -158,9 +192,9 @@
       </div>
       <div class="row overview-tools">
         <label class="search row"><svg aria-hidden="true"><use href="#searchIcon"/></svg>
-          <input id="overviewSearch" type="search" placeholder="Filter history by pipeline or block" aria-label="Filter history by pipeline or block" autocomplete="off" spellcheck="false">
+          <input id="overviewSearch" type="search" placeholder="Search pipelines or blocks" aria-label="Filter history by pipeline or block" aria-controls="overviewList" autocomplete="off" spellcheck="false">
         </label>
-        <span id="overviewSummary" role="status"></span>
+        <span id="overviewSummary" role="status" aria-atomic="true"></span>
       </div>
       <div class="overview-grid overview-columns" aria-hidden="true">
         <span>Pipeline</span><span>Status</span><span>Last block</span><span>Duration</span><span>Last event</span>
@@ -179,6 +213,8 @@
   const opener = $('openOverview'), dialog = $('overviewDialog'), refresh = $('overviewRefresh');
   const search = $('overviewSearch'), filters = $('overviewStats').querySelectorAll('button');
   const list = $('overviewList'), empty = $('overviewEmpty'), clear = $('overviewClear');
+  const message = $('overviewMessage'), metrics = $('overviewSummary');
+  const scope = $('overviewScope'), liveStatus = $('overviewLiveStatus');
   const live = $('overviewLive'), entries = new Map(), expanded = new Set(), stopping = new Set();
   const key = r => JSON.stringify([r.pipeline, r.partition]);
   const p95 = times => times[Math.ceil(times.length * .95) - 1];
@@ -211,14 +247,19 @@
     return bar;
   }
 
+  function stageState(r, i) {
+    if (i < r.completed) return 'completed';
+    if (r.stage_ms?.[i] != null || r.attempts?.[i]) return r.state;
+    return active(r) || r.state === 'unknown' ? 'waiting' : 'skipped';
+  }
+
   function blockTimes(r) {
     const box = element('div', 'block-times');
     const times = r.stage_ms || [];
     const max = Math.max(1, ...times);
     for (const [i, name] of r.blocks.entries()) {
       const row = element('div', 'block-time');
-      const state = i < r.completed ? 'completed' : times[i] != null || r.attempts?.[i] ? r.state
-        : active(r) || r.state === 'unknown' ? 'waiting' : 'skipped';
+      const state = stageState(r, i);
       const ms = state === 'unknown' ? null : times[i];
       const block = element('span', 'clip mono', name);
       block.title = name;
@@ -258,6 +299,7 @@
     head.append(link, state, elapsed, stop);
     const warning = element('div', 'row live-warning');
     const progress = element('div', 'live-progress');
+    progress.setAttribute('aria-hidden', 'true');
     const breakdown = element('details'), summary = element('summary', 'row');
     const block = element('span', 'clip mono'), timing = element('span', 'mono'), count = element('small');
     summary.append(icon('right'), block, timing, count);
@@ -288,7 +330,13 @@
       warning.hidden = !alerts.length;
       card.classList.toggle('warning', !warning.hidden);
       if (alerts.length) warning.replaceChildren(icon('issue'), element('span', '', alerts.join(' · ')));
-      progress.style.setProperty('--level', 100 * index / (run.blocks.length || 1) + '%');
+      if (progress.childElementCount !== run.blocks.length) progress.replaceChildren(...run.blocks.map(() => element('i')));
+      run.blocks.forEach((name, i) => {
+        const part = progress.children[i], stage = stageState(run, i);
+        if (part.dataset.state === stage) return;
+        part.dataset.state = stage;
+        part.title = name + ' · ' + label(stage);
+      });
       block.textContent = currentBlock || (run.state === 'unknown' ? 'Last reported progress' : run.message);
       block.title = block.textContent;
       timing.textContent = ms != null && active(run) ? duration(ms) : '';
@@ -302,11 +350,10 @@
 
   function runRow(event, maxDuration) {
     const item = element('li'), head = element('div', 'row');
+    item.dataset.run = key(event);
     const button = element('button', 'overview-grid');
     pipelineLink(button, event.pipeline, event.state === 'failed' ? event.block : null);
-    const name = element('span', 'row overview-name');
-    name.append(element('span', 'clip', event.pipeline));
-    if (!button.disabled) name.append(icon('right'));
+    const name = element('span', 'clip overview-name', event.pipeline);
     const state = element('span', 'status', label(event.state));
     state.dataset.state = event.state;
     const block = element('small', 'clip mono', event.block || '—');
@@ -324,7 +371,7 @@
     head.append(button, toggle);
     item.append(head);
     if (event.stage_ms?.length && event.blocks?.length) {
-      const id = key(event);
+      const id = item.dataset.run;
       toggle.append(icon('right'));
       toggle.title = 'Block timings for ' + event.pipeline;
       toggle.setAttribute('aria-label', toggle.title + ', ' + time.title);
@@ -349,21 +396,39 @@
     const history = runs.filter(r => r.state !== 'started' || !entries.has(key(r)));
     const matches = history.filter(r => [r.pipeline, r.block || '', ...(r.blocks || [])].some(s => s.toLowerCase().includes(term)));
     for (const button of filters) {
+      const count = matches.filter(r => !button.value || r.state === button.value).length;
       button.setAttribute('aria-pressed', button.value === filter);
-      button.lastElementChild.textContent = matches.filter(r => !button.value || r.state === button.value).length;
+      button.classList.toggle('zero', !count);
+      button.lastElementChild.textContent = count;
     }
     const rows = matches.filter(r => !filter || r.state === filter);
     const times = rows.filter(r => r.state !== 'started').map(r => r.duration_ms).filter(Number.isFinite).sort((a,b) => a - b);
-    const mid = Math.floor(times.length / 2);
-    const median = times.length % 2 ? times[mid] : Math.round((times[mid - 1] + times[mid]) / 2);
-    $('overviewSummary').textContent = rows.length + (rows.length === 1 ? ' run' : ' runs') +
-      (times.length ? ' · Median ' + duration(median) + ' · P95 ' + duration(p95(times)) : '');
+    metrics.textContent = rows.length + (rows.length === 1 ? ' run' : ' runs');
+    if (times.length) {
+      const mid = Math.floor(times.length / 2);
+      const median = times.length % 2 ? times[mid] : Math.round((times[mid - 1] + times[mid]) / 2);
+      for (const [name, ms] of [['Median', median], ['P95', p95(times)]]) {
+        const metric = element('span', '', name + ' ');
+        metric.append(element('strong', '', duration(ms)));
+        metrics.append(' ', metric);
+      }
+    }
     const max = Math.max(1, ...times);
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
+    const focusedRun = focused?.closest('li')?.dataset.run;
     list.replaceChildren(...rows.map(r => runRow(r, max)));
+    if (focusedRun) {
+      const row = [...list.children].find(item => item.dataset.run === focusedRun);
+      row?.querySelector(focused.matches('.icon') ? '.icon' : '.overview-grid').focus({preventScroll:true});
+    }
     $('overviewData').hidden = !history.length;
     empty.hidden = !!rows.length;
     clear.hidden = !history.length;
-    $('overviewMessage').textContent = rows.length ? '' : history.length ? 'No runs match these filters.' : 'No recent history in this workspace.';
+    if (!rows.length) {
+      empty.querySelector('use').setAttribute('href', history.length ? '#searchIcon' : '#historyIcon');
+      message.replaceChildren(element('strong', '', history.length ? 'No matching runs' : 'No run history yet'));
+      if (!history.length) message.append('Run results and block timings will appear here.');
+    }
   }
 
   async function load() {
@@ -415,16 +480,19 @@
         if (entries.get(id).update(run, now_ms, stall_seconds)) alerts++;
       }
       $('overviewLiveError').textContent = '';
-      $('overviewScope').textContent = 'Live · ' + new Date(now_ms).toLocaleTimeString('en');
+      scope.dataset.live = 'true';
+      scope.textContent = 'Live · ' + new Date(now_ms).toLocaleTimeString('en');
       const count = snapshot.filter(active).length;
       const text = (count ? count + ' active' : 'No active runs') + (alerts ? ' · ' + alerts + ' for review' : '');
-      if ($('overviewLiveStatus').textContent !== text) $('overviewLiveStatus').textContent = text;
+      liveStatus.classList.toggle('review', alerts > 0);
+      if (liveStatus.textContent !== text) liveStatus.textContent = text;
       if ((added || removed) && runs.length) render();
       if (removed && nextHistory !== Infinity) load();
     } catch (error) {
       if (request !== id || !dialog.open) return;
-      $('overviewScope').textContent = 'Live updates paused';
-      $('overviewLiveStatus').textContent = '';
+      scope.dataset.live = 'false';
+      scope.textContent = 'Live updates paused';
+      liveStatus.textContent = '';
       $('overviewLiveError').textContent = 'Live status unavailable. ' + error.message + ' Retrying…';
       entries.clear();
       live.replaceChildren();
@@ -454,13 +522,16 @@
     entries.clear();
     live.replaceChildren();
     runs = [];
-    $('overviewScope').textContent = 'Workspace activity';
-    $('overviewLiveStatus').textContent = 'Checking active runs…';
+    delete scope.dataset.live;
+    scope.textContent = 'Workspace activity';
+    liveStatus.classList.remove('review');
+    liveStatus.textContent = 'Checking active runs…';
     $('overviewWindow').textContent = 'Up to 50 recent events';
     $('overviewError').textContent = $('overviewLiveError').textContent = $('overviewStopError').textContent = '';
     $('overviewData').hidden = clear.hidden = true;
     empty.hidden = false;
-    $('overviewMessage').textContent = 'Loading run history…';
+    empty.querySelector('use').setAttribute('href', '#refreshIcon');
+    message.textContent = 'Loading run history…';
     dialog.showModal();
     $('overviewBody').scrollTop = 0;
     refresh.click();
