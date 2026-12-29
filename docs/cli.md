@@ -60,9 +60,11 @@ project.
 | --- | --- | --- |
 | `pipelines list` | `inspect .` | Pipeline IDs, planning verdicts and project inventory |
 | `pipelines plan <id>` | `plan . <id>` | Block order as text or a full plan with `--json` |
+| `pipelines show <id> <block>` | `show . <id> <block>` | Read the original source and revision |
+| `pipelines edit <id> <block>` | `edit . <id> <block>` | [Save a JSON edit](agents.md#edit-a-block) from stdin. Git publishing pushes immediately when enabled. |
 | `pipelines run <id>` | `run . <id>` | Execute the pipeline and report progress on stderr |
 | `runs list` | `history .` | Up to 50 recent events, including starts and outcomes |
-| `dev` | `serve .` | Start Pipe Studio and its read-only HTTP MCP endpoint in native mode |
+| `dev` | `serve .` | Start Pipe Studio and its HTTP MCP endpoint (read-only by default) in native mode |
 | `status` | `status .` | Runtime, Git revision, history backend and latest event |
 | `sync <branch>` | `sync . <branch>` | Fetch from origin and fast-forward a [dedicated checkout](deployment.md#optional-git-sync) |
 | `mcp` | `mcp .` | Start a stdio MCP server, read-only by default |
@@ -70,7 +72,8 @@ project.
 
 ## Output for scripts
 
-`pipelines list`, `runs list`, `status` and `agent-config` already print
+`pipelines list`, `pipelines check`, `pipelines show`, `pipelines edit`,
+`runs list`, `status` and `agent-config` already print
 JSON to stdout. The optional `--json` flag makes that choice explicit
 and preserves the same output as `inspect`, `history`, `status` and
 `agent-config`. Use `pipelines plan <id> --json` for the executor, versions and graph. Other commands reject `--json`. The stdio MCP server
