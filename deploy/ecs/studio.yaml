@@ -1,0 +1,268 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private single-task Pipe Studio on Fargate with persistent project and history.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  PrivateSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private subnet for the Fargate task and EFS mount target.
+  OperatorSecurityGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+    Description: Dedicated security group of the trusted Session Manager forwarding host.
+  RepositoryName:
+    Type: String
+    Description: Existing private ECR repository in this account and Region.
+    MinLength: 2
+    MaxLength: 256
+    AllowedPattern: '[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*'
+  ImageDigest:
+    Type: String
+    Description: Digest of a linux/amd64 studio image in that repository.
+    AllowedPattern: 'sha256:[a-f0-9]{64}'
+
+Resources:
+  Cluster:
+    Type: AWS::ECS::Cluster
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+
+  StorageSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: EFS mount target for Pipe Studio
+      VpcId: !Ref VpcId
+
+  StudioSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Pipe Studio operator tunnel, EFS and HTTPS
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 7788
+          ToPort: 7788
+          SourceSecurityGroupId: !Ref OperatorSecurityGroupId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 2049
+          ToPort: 2049
+          DestinationSecurityGroupId: !GetAtt StorageSecurityGroup.GroupId
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+
+  StorageIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt StorageSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 2049
+      ToPort: 2049
+      SourceSecurityGroupId: !GetAtt StudioSecurityGroup.GroupId
+
+  Storage:
+    Type: AWS::EFS::FileSystem
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Encrypted: true
+      BackupPolicy:
+        Status: ENABLED
+      FileSystemTags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-studio'
+      FileSystemPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: elasticfilesystem:Client*
+            Resource: '*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  MountTarget:
+    Type: AWS::EFS::MountTarget
+    Properties:
+      FileSystemId: !Ref Storage
+      SecurityGroups: [!GetAtt StorageSecurityGroup.GroupId]
+      SubnetId: !Ref PrivateSubnetId
+
+  Workspace:
+    Type: AWS::EFS::AccessPoint
+    Properties:
+      FileSystemId: !Ref Storage
+      PosixUser:
+        Uid: '1000'
+        Gid: '1000'
+      RootDirectory:
+        Path: /studio
+        CreationInfo:
+          OwnerUid: '1000'
+          OwnerGid: '1000'
+          Permissions: '0700'
+
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'
+      Policies:
+        - PolicyName: PullStudioAndWriteLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchGetImage
+                Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${RepositoryName}'
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt Logs.Arn
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*'
+      Policies:
+        - PolicyName: MountWorkspace
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - elasticfilesystem:ClientMount
+                  - elasticfilesystem:ClientWrite
+                Resource: !GetAtt Storage.Arn
+                Condition:
+                  StringEquals:
+                    elasticfilesystem:AccessPointArn: !GetAtt Workspace.Arn
+
+  StudioTask:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      RuntimePlatform:
+        CpuArchitecture: X86_64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      Volumes:
+        - Name: workspace
+          EFSVolumeConfiguration:
+            FilesystemId: !Ref Storage
+            TransitEncryption: ENABLED
+            AuthorizationConfig:
+              AccessPointId: !Ref Workspace
+              IAM: ENABLED
+      ContainerDefinitions:
+        - Name: studio
+          Essential: true
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/${RepositoryName}@${ImageDigest}'
+          User: '1000:1000'
+          LinuxParameters:
+            InitProcessEnabled: true
+          EntryPoint: [/bin/sh, -ec]
+          Command:
+            - |
+              umask 077
+              if [ ! -e /workspace/project ]; then
+                pipelark init /workspace/project
+              fi
+              exec pipelark serve /workspace/project
+          Environment:
+            - Name: PIPELARK_BIND
+              Value: 0.0.0.0:7788
+            - Name: PIPELARK_STATE_DIR
+              Value: /workspace/state
+          MountPoints:
+            - SourceVolume: workspace
+              ContainerPath: /workspace
+          PortMappings:
+            - ContainerPort: 7788
+          HealthCheck:
+            Command:
+              - CMD
+              - python3
+              - -I
+              - -c
+              - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7788/', timeout=3).close()"
+            Interval: 30
+            Timeout: 5
+            Retries: 3
+            StartPeriod: 30
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref Logs
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: studio
+
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: [MountTarget, StorageIngress]
+    Properties:
+      Cluster: !Ref Cluster
+      LaunchType: FARGATE
+      PlatformVersion: '1.4.0'
+      TaskDefinition: !Ref StudioTask
+      DesiredCount: 1
+      AvailabilityZoneRebalancing: DISABLED
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 0
+        MaximumPercent: 100
+        DeploymentCircuitBreaker:
+          Enable: true
+          Rollback: true
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          SecurityGroups: [!GetAtt StudioSecurityGroup.GroupId]
+          Subnets: [!Ref PrivateSubnetId]
+
+Outputs:
+  ClusterName:
+    Value: !Ref Cluster
+  ServiceName:
+    Value: !GetAtt Service.Name
+  FileSystemId:
+    Value: !Ref Storage
+  LogGroup:
+    Value: !Ref Logs

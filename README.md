@@ -16,7 +16,7 @@ When a run fails, your agent can inspect the plan and run history through
 read-only MCP access.
 
 [Quickstart](#quickstart) · [Benchmarks](#cli-benchmarks) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) ·
-[Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) ·
+[Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) · [AWS Fargate](docs/ecs.md) ·
 [Coming from Mage](#coming-from-mage)
 
 > **Beta candidate** · Start with the included demo or a disposable project.
