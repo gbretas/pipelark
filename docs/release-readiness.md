@@ -386,3 +386,23 @@ version and missing-secret checks. Ubuntu x86-64 was checked during packaging.
 The [upgrade and rollback guide](install.md#upgrading-to-beta-7) covers
 the new schedule field. Hosted Git, independent hosts, cloud storage locks
 and representative private datasets require separate validation.
+
+## Protected Git updates after Beta 7
+
+At [1503ea7](https://github.com/gbretas/pipelark/commit/1503ea79790577900a0ef06631baebb7f066c999),
+[CI](https://github.com/gbretas/pipelark/actions/runs/52579150169) passed
+with the [two-clone exercise](../tests/stress_publish.py).
+With one required pipeline, an invalid local Python edit did not advance
+the remote branch. Invalid metadata, a missing loader and a Python syntax
+error on the remote left the accepted checkout unchanged. Studio ran the
+previous commit successfully. A correction synced even though an unrelated
+draft still had invalid metadata.
+
+A separate Chromium session observed the rejected commit ID on a 10-second
+poll interval. The previous plan stayed runnable. Once the corrected commit
+became active, the open editor disabled manual execution until it loaded
+the new plan. Schedules do not wait for an editor to review the change.
+
+These checks used file-only remotes. The [optional setting](deployment.md#require-pipelines-to-pass-before-syncing)
+protects future updates on configured clients. It does not replace branch
+protection, authorize a release or test business output.
