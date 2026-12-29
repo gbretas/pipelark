@@ -20,7 +20,7 @@ Pipelines and runs
 
 Agents
   mcp                    Start the MCP server on stdio
-  agent-config           Print an MCP client configuration (stdio, --http or --code-mode)
+  agent-config           Print an MCP client configuration (Code Mode by default)
 
 Options
       --cwd <directory>  Select a project (default: current directory)
@@ -50,15 +50,18 @@ const RUNS: &str = "Usage: pipelark runs list [--cwd <directory>] [--json]
 Example: pipelark runs list --json";
 
 pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
-    if let [cmd, mode] = args.as_slice()
-        && cmd == "agent-config"
-        && matches!(mode.as_str(), "--http" | "--code-mode")
+    if args.first().is_some_and(|cmd| cmd == "agent-config")
+        && args
+            .iter()
+            .skip(1)
+            .all(|a| matches!(a.as_str(), "--http" | "--code-mode" | "--tools" | "--json"))
     {
-        let path = if mode == "--http" {
-            "/mcp"
-        } else {
-            "/mcp/code"
-        };
+        let tools = args.iter().any(|a| a == "--tools");
+        ensure!(
+            !tools || !args.iter().any(|a| a == "--code-mode"),
+            "Choose either --tools or --code-mode"
+        );
+        let path = if tools { "/mcp/tools" } else { "/mcp" };
         println!(
             "{:#}",
             serde_json::json!({"mcpServers":{"pipelark":{"url":format!("http://127.0.0.1:7788{path}")}}})
@@ -214,12 +217,12 @@ fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> 
         ),
         "mcp" => (
             "",
-            "Start the MCP server on stdio. Access is read-only by default.",
+            "Start MCP Code Mode on stdio. Set PIPELARK_MCP_MODE=tools for individual tools.",
             " --cwd ./sales-demo",
         ),
         "agent-config" => (
             "",
-            "Print a read-only MCP configuration. Use agent-config --http or --code-mode for Pipe Studio.",
+            "Print the Pipe Studio Code Mode URL by default. Use --tools for individual tools or pass a project for stdio.",
             " --json",
         ),
         _ => bail!("Unknown command '{command}'. Try pipelark --help"),

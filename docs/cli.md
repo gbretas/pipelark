@@ -66,7 +66,7 @@ project.
 | `status` | `status .` | Runtime, Git revision, history backend and latest event |
 | `sync <branch>` | `sync . <branch>` | Fetch from origin and fast-forward a [dedicated checkout](deployment.md#optional-git-sync) |
 | `mcp` | `mcp .` | Start a stdio MCP server, read-only by default |
-| `agent-config` | `agent-config .` | Print a read-only [MCP client configuration](agents.md) |
+| `agent-config` | `agent-config --http` | Print Pipe Studio’s [Code Mode URL](agents.md) as client JSON |
 
 ## Output for scripts
 
@@ -78,8 +78,9 @@ reserves stdout for JSON-RPC messages.
 
 ## Connect a local agent
 
-Run `pipelark agent-config --http` for the standard Pipe Studio URL or
-`pipelark agent-config --code-mode` for [Code Mode](agents.md#code-mode).
-Both print client JSON without tokens. Supply team authorization through
+Run `pipelark agent-config` for [Code Mode](agents.md#code-mode) over HTTP.
+The flags `--http` and `--code-mode` select the same URL. Use `--tools` for
+individual HTTP tools or pass a project path for stdio. Commands print
+client JSON without tokens. Supply team authorization through
 the client's secure header settings. Use `pipelark workspace --help` for
 [storage operations](workspaces.md).

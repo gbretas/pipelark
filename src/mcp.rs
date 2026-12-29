@@ -174,7 +174,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 }
 
 enum Transport {
-    Stdio { initialized: bool },
+    Stdio { initialized: bool, code: bool },
     Studio(Option<Access>),
     Code(Option<Access>),
 }
@@ -184,6 +184,14 @@ async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -
         return Some(error(&Value::Null, -32700, "Parse error"));
     };
     let studio = !matches!(transport, Transport::Stdio { .. });
+    let code = matches!(
+        transport,
+        Transport::Code(_) | Transport::Stdio { code: true, .. }
+    );
+    let access = match &*transport {
+        Transport::Studio(a) | Transport::Code(a) => a.as_ref(),
+        _ => None,
+    };
     if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
         return Some(error(&Value::Null, -32600, "Invalid request"));
     }
@@ -207,7 +215,7 @@ async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -
                 "2025-03-26" | "2025-06-18" => version,
                 _ => "2025-11-25",
             };
-            if let Transport::Stdio { initialized } = transport {
+            if let Transport::Stdio { initialized, .. } = transport {
                 *initialized = true;
             }
             json!({
@@ -216,33 +224,28 @@ async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -
                 "serverInfo": {"name": "pipelark", "version": env!("CARGO_PKG_VERSION")}
             })
         }
-        _ if matches!(transport, Transport::Stdio { initialized: false }) => {
+        _ if matches!(
+            transport,
+            Transport::Stdio {
+                initialized: false,
+                ..
+            }
+        ) =>
+        {
             return Some(error(id, -32002, "Server not initialized"));
         }
-        "tools/list" if matches!(transport, Transport::Code(_)) => crate::code_mode::tools(),
-        "tools/call" if let Transport::Code(access) = transport => {
-            match crate::code_mode::call(project, access.as_ref(), params).await {
-                Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
-                Err(e) => tool_error(&e.to_string()),
-            }
-        }
+        "tools/list" if code => crate::code_mode::tools(),
+        "tools/call" if code => match crate::code_mode::call(project, access, params).await {
+            Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
+            Err(e) => tool_error(&e.to_string()),
+        },
         "tools/list" => {
             json!({"tools": TOOLS.into_iter().filter(|(name,_)| !studio || !writes(name)).map(definition).collect::<Vec<_>>()})
         }
         "tools/call" if studio && params["name"].as_str().is_some_and(writes) => {
             return Some(error(id, -32602, "Studio MCP is read-only"));
         }
-        "tools/call" => match call(
-            match transport {
-                Transport::Studio(a) => a.as_ref(),
-                _ => None,
-            },
-            studio,
-            project,
-            params,
-        )
-        .await
-        {
+        "tools/call" => match call(access, studio, project, params).await {
             Ok(result) => result,
             Err(message) => return Some(error(id, -32602, message)),
         },
@@ -254,7 +257,15 @@ async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -
 pub async fn serve(mut project: Project) -> anyhow::Result<()> {
     let mut input = BufReader::new(io::stdin()).lines();
     let mut output = io::stdout();
-    let mut transport = Transport::Stdio { initialized: false };
+    let code = match std::env::var("PIPELARK_MCP_MODE").as_deref() {
+        Ok("code") | Err(std::env::VarError::NotPresent) => true,
+        Ok("tools") => false,
+        _ => anyhow::bail!("PIPELARK_MCP_MODE must be code or tools"),
+    };
+    let mut transport = Transport::Stdio {
+        initialized: false,
+        code,
+    };
     while let Some(line) = input.next_line().await? {
         if let Some(response) = respond(&mut project, &mut transport, &line).await {
             output.write_all(format!("{response}\n").as_bytes()).await?;
@@ -292,7 +303,7 @@ pub async fn http(
         return StatusCode::BAD_REQUEST.into_response();
     }
     let access = access.map(|a| a.0);
-    let mut transport = if uri.path() == "/mcp/code" {
+    let mut transport = if uri.path() != "/mcp/tools" {
         Transport::Code(access)
     } else {
         Transport::Studio(access)

@@ -47,7 +47,7 @@ async fn protect(
             && (h
                 .get("sec-fetch-site")
                 .is_some_and(|v| v != "same-origin" && v != "none")
-                || (!matches!(req.uri().path(), "/mcp" | "/mcp/code")
+                || (!matches!(req.uri().path(), "/mcp" | "/mcp/code" | "/mcp/tools")
                     && !h.contains_key("x-pipelark"))))
     {
         return StatusCode::FORBIDDEN.into_response();
@@ -372,6 +372,7 @@ pub async fn serve(project: Project) -> Result<()> {
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("studio.html")) }))
         .route("/mcp", post(crate::mcp::http))
+        .route("/mcp/tools", post(crate::mcp::http))
         .route("/mcp/code", post(crate::mcp::http))
         .route("/api/inspect", get(inspect))
         .route("/api/history", get(history))
@@ -384,7 +385,7 @@ pub async fn serve(project: Project) -> Result<()> {
         .with_state((project, runs::Runs::new(limit)))
         .layer(middleware::from_fn_with_state(policy, protect));
     eprintln!("Pipe Studio ready at http://127.0.0.1:7788");
-    eprintln!("Read-only MCP at http://127.0.0.1:7788/mcp");
+    eprintln!("MCP Code Mode at http://127.0.0.1:7788/mcp");
     axum::serve(listener, app).await?;
     Ok(())
 }

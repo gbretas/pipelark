@@ -96,16 +96,18 @@ Open **Connect agent · MCP** in Pipe Studio. Copy `http://127.0.0.1:7788/mcp`
 into a local MCP client using **Streamable HTTP**. The endpoint starts and
 stops with Pipe Studio and reads the same project. No second process is needed.
 
-For [Code Mode](docs/agents.md#code-mode), check the box before copying
-the URL. Agents can filter metadata with JavaScript and return just the
-answer. Both HTTP modes use the same team policy.
+[Code Mode](docs/agents.md#code-mode) is the default. Agents can filter
+metadata with JavaScript and return just the answer. Run `pipelark agent-config`
+to print the client JSON. Existing clients using individual tool names
+can switch to `/mcp/tools`. Both HTTP modes use the same team policy.
 
 > Did the last `daily_sales` run finish? Which blocks feed `summary`?
 
 | MCP access | Tools |
 | --- | --- |
-| Pipe Studio URL or default stdio | `inspect`, `plan`, `status`, `history` |
-| Trusted [stdio clients](docs/agents.md) with `PIPELARK_MCP_WRITE=1` | Also `configure`, `sync`, `run` |
+| `/mcp`, `/mcp/code` or default stdio | `search`, `execute` (read-only JavaScript) |
+| `/mcp/tools` or stdio with `PIPELARK_MCP_MODE=tools` | `inspect`, `plan`, `status`, `history` |
+| Trusted [stdio clients](docs/agents.md) in tools mode with `PIPELARK_MCP_WRITE=1` | Also `configure`, `sync`, `run` |
 
 History shows the last 50 events with duration, attempts, last block and
 Git revision when available. Parameters, outputs and logs stay out of history.

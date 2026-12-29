@@ -26,7 +26,7 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
                 "version": env!("CARGO_PKG_VERSION"),
                 "runtime": project.runtime, "block_limit_seconds":project.block_limit,
                 "branch": branch, "revision": revision,
-                "mcp_write": env::var("PIPELARK_MCP_WRITE").as_deref()==Ok("1"),
+                "mcp_write": env::var("PIPELARK_MCP_MODE").as_deref()==Ok("tools") && env::var("PIPELARK_MCP_WRITE").as_deref()==Ok("1"),
                 "sync_required": branch.is_some() && revision.is_none()
             }));
         }
