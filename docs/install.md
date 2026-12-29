@@ -19,11 +19,14 @@ The script builds `target/release/pipelark` with `cargo build --release --locked
 
 Run `target/release/pipelark local` to open Pipe Studio on
 [127.0.0.1:7788](http://127.0.0.1:7788). It creates a separate workspace
-in `~/.local/share/pipelark/studio` and inherits only HOME, PATH, LANG and
-PIPELARK_PYTHON. Select a trusted interpreter. To work on an existing
+in `~/.local/share/pipelark/studio`. It keeps `HOME`, `PATH`, `LANG`,
+`PIPELARK_PYTHON`, `PIPELARK_TOOLCHAINS`, `PIPELARK_MAX_RUNS`,
+`PIPELARK_ACCESS_FILE` and `PIPELARK_ENVIRONMENT`. It clears inherited
+secret mappings, Git sync and remote worker pools. To work on an existing
 project, use `target/release/pipelark serve /absolute/project`. This inherits
 the calling environment. Pipe Studio assumes a trusted, single-user machine.
-It has no login screen. Never expose it on a shared network. The native
+By default it requires no login. Configure [team access](teams.md) for
+trusted operators. Keep the listener private. The native
 path does not install Mage, Node or a database.
 
 ## Explore a working graph

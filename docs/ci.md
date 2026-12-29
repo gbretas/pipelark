@@ -6,7 +6,8 @@
 targeting `main`. It skips changes confined to `docs/` and Markdown files.
 A new run cancels the previous run for the same branch or pull request.
 
-One read-only Ubuntu job checks both the inline Pipe Studio JavaScript and the
+One read-only Ubuntu job checks installer syntax and resolves both Compose
+files with placeholder paths, without starting services. It also checks both the inline Pipe Studio JavaScript and the
 legacy editor script for syntax errors. Its other commands include the following.
 
 ```sh

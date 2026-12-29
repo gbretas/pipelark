@@ -27,6 +27,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check installer syntax and Compose configuration
+        env:
+          PIPELARK_PROJECT: /workspace/project
+          PIPELARK_SSH_DIR: /run/worker-config
+        run: |
+          sh -n install.sh
+          docker compose --env-file /dev/null -f compose.yaml config --quiet
+          docker compose --env-file /dev/null -f deploy/pool.compose.yaml config --quiet
+
       - name: Check embedded editor syntax
         run: |
           node --check src/editor.js

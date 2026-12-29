@@ -6,7 +6,7 @@ default deployment needs no external Docker network or database service.
 ## Build and start locally
 
 1. From the Pipelark repository, point Compose at an existing, **trusted**
-   Mage project outside this checkout. Its root must contain `metadata.yaml`
+   Pipelark or Mage project outside this checkout. Its root must contain `metadata.yaml`
    and `pipelines/`. The container runs as UID and GID 1000 and needs write
    access. Editor changes go straight to the host and blocks can make
    external writes.
@@ -28,9 +28,24 @@ default deployment needs no external Docker network or database service.
 
 3. Once Pipe Studio is ready, open [http://127.0.0.1:7788](http://127.0.0.1:7788).
    Use that exact address for the gateway's host and origin checks.
-   Pipe Studio is single-user and has no login. Keep the container network
+   Pipe Studio defaults to one trusted operator. Mount an external
+   [access policy](teams.md) for token authentication. Keep the container network
    private. The default target includes Python, Git and the native worker.
    Install extra block dependencies in a derived image.
+
+### Choose an image target
+
+| Target | Contents |
+| --- | --- |
+| `studio` (default) | Pipe Studio, HTTP MCP, Git, SSH client, Python and PostgreSQL client |
+| `native` | CLI and Python. Supply extra tools in a derived image |
+| `executor` | [Restricted SSH worker](executors.md#one-controller-and-three-worker-services) with operator-mounted keys |
+| `compatibility` | Legacy Mage editor and runtime |
+
+Compose forwards [secret references](secrets.md), connection aliases and
+toolchain settings. Provide a private override for actual mounts. The
+remote worker must resolve its own references. Neither the Compose file
+nor the image transfers credentials to an executor.
 
 ### Optional compatibility image
 

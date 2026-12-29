@@ -7,23 +7,26 @@ fail() {
 }
 
 CDPATH= cd -P "$(dirname "$0")"
-[ -f Cargo.lock ] && [ -f requirements.txt ] && [ -f src/main.rs ] ||
+[ -f Cargo.lock ] && [ -f src/main.rs ] ||
     fail "Run ./install.sh from a trusted Pipelark checkout."
+
+for tool in cargo rustc cc; do
+    command -v "$tool" >/dev/null 2>&1 ||
+        fail "Missing $tool on PATH. See docs/install.md for prerequisites."
+done
 
 case "$*" in
     ""|--native)
         cargo build --release --locked --target-dir target
-        printf 'Studio, CLI and MCP server: %s/target/release/pipelark\n' "$PWD"
+        printf 'Pipe Studio, CLI and MCP Code Mode: %s/target/release/pipelark\n' "$PWD"
         exit 0
         ;;
     --compat) ;;
     *) fail "Usage: ./install.sh [--native|--compat]" ;;
 esac
 
-for tool in cargo rustc cc uv; do
-    command -v "$tool" >/dev/null 2>&1 ||
-        fail "Missing $tool on PATH. See docs/install.md for prerequisites."
-done
+[ -f requirements.txt ] || fail "Compatibility mode requires requirements.txt."
+command -v uv >/dev/null 2>&1 || fail "Compatibility mode requires uv. See docs/install.md."
 
 venv=.local/venv
 wrapper=.local/bin/pipelark

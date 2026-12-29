@@ -35,10 +35,31 @@ clients, retain dependencies, endpoint and workload identity bindings.
 Confirm the target provides the same role, token mount or credential chain
 and read access. Never substitute a static key.
 
+## Choose a native reference
+
+For environment-based blocks, use [Pipelark secret references](../../../../docs/secrets.md).
+Supply one `PIPELARK_SECRET_FILES` map to the worker. Preserve names and
+never copy the referenced values. Treat provider changes as a separate
+migration decision.
+
+| Original delivery | Native mapping for one environment name |
+| --- | --- |
+| File or Vault Agent rendering a single value | `{"DB_PASSWORD":"/run/secrets/db_password"}` |
+| AWS Secrets Manager with a JSON field | `{"DB_PASSWORD":{"aws":"service/db","region":"us-east-1","json_key":"password"}}` |
+| Existing Pipelark encrypted vault | `{"DB_PASSWORD":{"vault":"warehouse"}}` |
+
+The `vault` field selects the optional local encrypted store. It cannot
+resolve a HashiCorp Vault path. Preserve the Vault Agent mount or approved SDK.
+Direct AWS references require boto3 and an authorized workload identity.
+The [reader template](../../../../deploy/aws-reader.yaml) is optional and
+creates IAM resources only when explicitly deployed. The local vault needs
+`cryptography`, a separate key file and a vault file. Do not provision
+keys, assume roles or read secrets during assessment.
+
 ## Connect the target runtime
 
 1. **Local processes.** Supply the environment to Pipelark before launch.
-   The Mage server and run worker are separate Python processes using
+   Use `serve PROJECT` for inherited references. The isolated `local` launcher clears them. In compatibility mode the Mage server and run worker are separate Python processes using
    `PIPELARK_PYTHON` (default `python3`). Server-only changes do not reach
    workers. Do not assume automatic `.env` loading. Workers start in the
    project directory.
@@ -61,7 +82,7 @@ and read access. Never substitute a static key.
    and `mage_data` at `/home/pipelark/.mage_data`. A fresh volume has no
    prior Mage state. Use a private override for explicit service environment
    or `env_file` and read-only credential mounts readable by UID 1000.
-   Use container paths outside the checkout for snapshot runs.
+   Use container paths outside the checkout for snapshot runs. For SSH pools, map references on each executor. Never send secrets as run overrides.
 
 ## Adapt a mounted secret to an environment lookup
 
