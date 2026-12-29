@@ -6,6 +6,7 @@ def load_secret_files():
     import os
     from pathlib import Path
 
+    is_server = "PIPELARK_INTERNAL_TOKEN" in os.environ
     raw = os.environ.pop("PIPELARK_SECRET_FILES", None)
     if raw is None:
         return
@@ -16,6 +17,8 @@ def load_secret_files():
     if not isinstance(refs, dict):
         raise SystemExit("Expected an object mapping environment names to files")
     for key, location in refs.items():
+        if key == "DEFAULT_OWNER_PASSWORD" and not is_server:
+            continue
         if (
             not key.isascii()
             or not key.isidentifier()

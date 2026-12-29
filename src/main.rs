@@ -56,6 +56,8 @@ impl Project {
                     include_str!("../worker.py")
                 ),
             ])
+            .env_remove("PIPELARK_INTERNAL_TOKEN")
+            .env_remove("DEFAULT_OWNER_PASSWORD")
             .arg(&self.root)
             .args([id, partition])
             .stdin(Stdio::piped())

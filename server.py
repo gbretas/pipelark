@@ -32,6 +32,9 @@ def main():
     from tornado.routing import Matcher
     from tornado.web import ErrorHandler, HTTPError
 
+    # Mage has captured its bootstrap settings. Kernels and terminals do not need the password.
+    os.environ.pop("DEFAULT_OWNER_PASSWORD", None)
+
     class UntrustedRequest(Matcher):
         def match(self, request):
             supplied = request.headers.pop("x-pipelark-internal", "")

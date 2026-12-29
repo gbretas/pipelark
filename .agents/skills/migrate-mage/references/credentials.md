@@ -76,7 +76,9 @@ export PIPELARK_SECRET_FILES='{"WAREHOUSE_PASSWORD":"/run/secrets/warehouse_pass
 Use a read-only mount outside the project. The Python bootstrap reads each
 UTF-8 file at process startup, strips one trailing line ending and refuses
 empty values, invalid names or existing variables. No values go into the
-command line. Both the server and its subprocesses can see these variables.
+command line. Both the server and its subprocesses can see these variables, except
+`DEFAULT_OWNER_PASSWORD`, which is reserved for server initialization.
+Processes running as the same OS user can still access readable mounts.
 A new Pipelark run reads fresh files. Restart the editor to refresh its
 environment after rotation. For certificates and clients that accept a
 filename, pass the path directly using the original SDK configuration.
