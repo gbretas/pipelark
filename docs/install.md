@@ -27,6 +27,26 @@ required GLIBC_2.39 and could not run on Debian Bookworm. Use the
 [project Dockerfile](../Dockerfile) to build the Debian-based images or
 build from source on the target system.
 
+## Upgrading to Beta 10
+
+1. Pause schedules and drain active runs. Save the project revision, history,
+   schedule file and destination watermark. If coming from Beta 8 or earlier,
+   also follow the [worker upgrade order](#upgrading-to-beta-9).
+2. Rename any user parameter called `pipelark_scheduled_minute` in schedules,
+   metadata, environment variables and callers before upgrading. The name is
+   now reserved. A saved override with that name can cause a rejected start.
+3. Update workers, then web and scheduler processes. Confirm their versions.
+   Verify a delayed start against a disposable destination before adopting
+   [scheduled keys](languages.md#stable-keys-for-scheduled-writes-after-beta-9).
+   Resume only after reconciling the original watermark.
+
+To roll back, pause and drain again. Restore the previous pipeline revision
+before switching controllers and then workers to
+[Beta 9](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.9).
+Beta 9 cannot supply the new parameter. Keep destination constraints intact.
+Inspect older snapshots in [recovery mode](deployment.md#inspect-a-stale-backup-before-starting-the-scheduler)
+and reconcile outstanding minutes before allowing writes.
+
 ## Upgrading to Beta 9
 
 1. Pause schedules, drain current runs and preserve the accepted revision,
