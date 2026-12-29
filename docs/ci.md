@@ -12,15 +12,19 @@ One read-only Ubuntu job runs these commands in order.
 cargo fmt --all --check
 cargo build --locked
 uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py secret_files.py
-uv pip compile --python-version 3.11 requirements.txt
+uv pip compile --python 3.11 --universal --no-annotate --no-header pyproject.toml -o requirements.txt
+git diff --exit-code -- requirements.txt
 ```
 
 The Cargo cache groups downloads and build output by runner OS, architecture,
 Rust version and `Cargo.lock`. The uv cache tracks `requirements.txt`. Keep the
 uv version in CI aligned with the [Dockerfile](../Dockerfile).
 
-Dependency resolution checks whether uv can find compatible packages for
-Python 3.11. CI does not install the application dependencies, run pipelines,
+The Python 3.11 runtime is declared in [pyproject.toml](../pyproject.toml).
+The local installer and Docker build share the generated dependency pins in
+[requirements.txt](../requirements.txt). After changing dependencies, run
+the compile command above and commit the updated pins. CI fails if regenerating
+them changes the file. CI does not install the application dependencies, run pipelines,
 build an image or publish anything.
 
 ## Publish a private image

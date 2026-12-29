@@ -59,5 +59,7 @@ jobs:
       - name: Compile embedded Python entry points
         run: uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py secret_files.py
 
-      - name: Resolve Python dependencies
-        run: uv pip compile --python-version 3.11 requirements.txt > /dev/null
+      - name: Check Python dependency pins
+        run: |
+          uv pip compile --python 3.11 --universal --no-annotate --no-header pyproject.toml -o requirements.txt > /dev/null
+          git diff --exit-code -- requirements.txt
