@@ -52,7 +52,9 @@ Open [127.0.0.1:6789](http://127.0.0.1:6789), sign in through Mage and open
 a pipeline editor. For a new owner, use `admin@admin.com` and the initial
 password file reported at startup. [Existing users](docs/install.md#owner-login)
 keep their passwords. **Run with Pipelark** opens the local execution panel.
-It shows progress and lets you stop the worker. Stopping cannot undo writes.
+Expand the block list to see execution order, completed blocks, repeated
+attempts and where execution stopped. The panel keeps only the most recent
+run in memory and lets you stop the worker. Stopping cannot undo writes.
 The native Mage controls keep their existing execution path. The Mage
 scheduler and native Git sync are off at startup.
 

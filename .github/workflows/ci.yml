@@ -27,6 +27,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check embedded editor syntax
+        run: node --check src/editor.js
+
       - name: Check Rust formatting
         run: cargo fmt --all --check
 

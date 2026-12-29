@@ -33,6 +33,13 @@
       #warning:empty { display:none }
       output { display:block; margin:12px 0 }
       progress { width:100%; accent-color:#79e8be }
+      ol { margin:8px 0; padding:0; max-height:180px; overflow:auto }
+      li { display:flex; justify-content:space-between; gap:10px; padding:5px 0; border-top:1px solid #303643 }
+      li span { font:12px/1.5 ui-monospace,monospace }
+      li small { flex:none; color:#b1bbca }
+      li[data-state="Done"] small { color:#79e8be }
+      li[data-state="Running"] small { color:#9cd9ff }
+      li[data-state="Failed"] small, li[data-state="Cancelled"] small { color:#ffb6ae }
       #start { color:#101820; background:#79e8be; width:100% }
       #stop { color:#ffb6ae; width:100% }
       #close { box-shadow:none; border:0; padding:2px 6px; font-size:16px }
@@ -53,6 +60,10 @@
       </details>
       <progress hidden aria-label="Blocks completed"></progress>
       <output aria-live="polite"></output>
+      <details id="steps" hidden>
+        <summary></summary>
+        <ol aria-label="Execution order"></ol>
+      </details>
       <button id="start">Run saved pipeline</button>
       <button id="stop" hidden>Stop run</button>
     </section>
@@ -60,6 +71,31 @@
   const el = selector => shadow.querySelector(selector);
   const toggle = el('#toggle'), details = el('#details'), start = el('#start'), stop = el('#stop');
   const output = el('output'), progress = el('progress');
+  const steps = el('#steps');
+  function showSteps(run, active) {
+    steps.hidden = !run.blocks.length;
+    if (steps.hidden) return;
+    if (steps.dataset.partition !== run.partition) {
+      steps.dataset.partition = run.partition;
+      steps.open = true;
+      el('ol').replaceChildren(...run.blocks.map(name => {
+        const row = document.createElement('li');
+        const label = document.createElement('span');
+        label.textContent = name;
+        row.append(label, document.createElement('small'));
+        return row;
+      }));
+    }
+    el('#steps summary').textContent = run.completed + ' of ' + run.blocks.length + ' blocks completed';
+    Array.from(el('ol').children).forEach((row, i) => {
+      const count = run.attempts[i];
+      let state = active ? 'Waiting' : 'Skipped';
+      if (i < run.completed) state = 'Done';
+      else if (count) state = run.state[0].toUpperCase() + run.state.slice(1);
+      row.dataset.state = state;
+      row.lastChild.textContent = state + (count > 1 ? ' · ×' + count : '');
+    });
+  }
   const variables = el('textarea');
   const pipeline = () => location.pathname.match(/^\/pipelines\/([^/]+)\/edit\/?$/)?.[1];
   let current, timer, partition, revision, sequence = 0;
@@ -85,7 +121,7 @@
       toggle.textContent = 'Run with Pipelark';
       el('strong').textContent = id ? decodeURIComponent(id) : '';
       output.textContent = '';
-      progress.hidden = true;
+      progress.hidden = steps.hidden = true;
     }
   }
 
@@ -154,11 +190,12 @@
         : 'Runs saved Python blocks locally. Save edits first. Exporters can write to external systems.';
       progress.hidden = !own;
       progress.max = run.blocks.length || 1;
-      progress.value = run.state === 'completed' ? run.blocks.length : Math.max(0, run.position - 1);
+      progress.value = run.completed;
+      showSteps(run, active);
       output.textContent = run.busy ? 'Another pipeline is running.' : run.message;
       if (run.revision) output.textContent += ' · ' + run.revision.slice(0, 9);
       if (notice) output.textContent = notice;
-      toggle.textContent = active && own ? 'Pipelark · ' + run.position + '/' + run.blocks.length : 'Run with Pipelark';
+      toggle.textContent = active && own ? 'Pipelark · ' + run.completed + '/' + run.blocks.length : 'Run with Pipelark';
       if (active || run.busy) timer = setTimeout(follow, 1000);
       else if (!details.hidden && run.git_branch && !revision) timer = setTimeout(follow, 5000);
     } catch (error) {

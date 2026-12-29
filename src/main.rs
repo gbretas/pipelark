@@ -31,6 +31,11 @@ fn partition() -> String {
     format!("pipelark_{}_{nanos}", std::process::id())
 }
 
+enum BlockEvent {
+    Attempt(u64),
+    Completed,
+}
+
 impl Project {
     fn python(&self) -> Command {
         let mut cmd = Command::new(&self.python);
@@ -44,7 +49,7 @@ impl Project {
         blocks: Vec<plan::Block>,
         partition: &str,
         overrides: serde_json::Map<String, serde_json::Value>,
-        mut progress: impl FnMut(&str, u64),
+        mut progress: impl FnMut(&str, BlockEvent),
     ) -> Result<()> {
         eprintln!("Running {id} in {partition}");
         let mut worker = self
@@ -87,9 +92,13 @@ impl Project {
                         format!("Block {} failed. See terminal for details.", block.uuid)
                     })?;
                     if event == "done" {
+                        progress(&block.uuid, BlockEvent::Completed);
                         return Ok::<(), anyhow::Error>(());
                     }
-                    progress(&block.uuid, event.parse().context("Invalid worker event")?);
+                    progress(
+                        &block.uuid,
+                        BlockEvent::Attempt(event.parse().context("Invalid worker event")?),
+                    );
                 }
             };
             if let Some(seconds) = block.timeout.filter(|s| *s > 0) {
@@ -166,7 +175,12 @@ async fn main() -> Result<()> {
                     blocks,
                     &partition(),
                     Default::default(),
-                    |b, attempt| eprintln!("Running {b} · attempt {attempt}"),
+                    |b, event| match event {
+                        BlockEvent::Attempt(attempt) => {
+                            eprintln!("Running {b} · attempt {attempt}")
+                        }
+                        BlockEvent::Completed => eprintln!("Completed {b}"),
+                    },
                 )
                 .await
         }

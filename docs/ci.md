@@ -9,6 +9,7 @@ A new run cancels the previous run for the same branch or pull request.
 One read-only Ubuntu job runs these commands in order.
 
 ```sh
+node --check src/editor.js
 cargo fmt --all --check
 cargo build --locked
 uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py secret_files.py

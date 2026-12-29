@@ -118,7 +118,10 @@ pub async fn serve(project: Project) -> Result<()> {
             "/_pipelark/editor.js",
             get(|| async {
                 (
-                    [(header::CONTENT_TYPE, "text/javascript")],
+                    [
+                        (header::CONTENT_TYPE, "text/javascript"),
+                        (header::CACHE_CONTROL, "no-store"),
+                    ],
                     include_str!("editor.js"),
                 )
             }),

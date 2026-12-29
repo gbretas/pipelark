@@ -1,4 +1,4 @@
-use crate::{Project, plan};
+use crate::{BlockEvent, Project, plan};
 use axum::{
     Json,
     extract::{Path, State},
@@ -15,7 +15,8 @@ struct Run {
     revision: Option<String>,
     partition: String,
     blocks: Vec<String>,
-    position: usize,
+    attempts: Vec<u64>,
+    completed: usize,
     state: &'static str,
     message: String,
     #[serde(skip)]
@@ -72,7 +73,8 @@ pub async fn start(
         revision: revision.sha.clone(),
         partition: partition.clone(),
         blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
-        position: 0,
+        attempts: vec![0; blocks.len()],
+        completed: 0,
         state: "running",
         message: format!("Starting {id}"),
         stop: Some(stop),
@@ -82,14 +84,24 @@ pub async fn start(
         let _permit = permit;
         let snapshot = revision;
         let project = &snapshot.project;
+        let progress = |block: &str, event| {
+            let mut run = runs.0.lock().unwrap();
+            let index = run.completed;
+            match event {
+                BlockEvent::Attempt(attempt) => {
+                    run.attempts[index] = attempt;
+                    run.message = format!("Running {id} · {block} · attempt {attempt}");
+                }
+                BlockEvent::Completed => {
+                    run.completed += 1;
+                    run.message = format!("Completed {block}");
+                }
+            }
+        };
         let outcome = tokio::select! {
             biased;
             _ = cancel => ("cancelled",format!("Stopped {id}")),
-            result = project.execute(&id,blocks,&partition,overrides,|block,attempt| {
-                let mut run=runs.0.lock().unwrap();
-                if attempt==1 {run.position+=1;}
-                run.message=format!("Running {id} · {block} · attempt {attempt}");
-            }) => match result {
+            result = project.execute(&id,blocks,&partition,overrides,progress) => match result {
                 Ok(())=>("completed",format!("Completed {id}")),
                 Err(e)=>("failed",format!("{id} · {e:#}")),
             }
