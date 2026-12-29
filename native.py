@@ -297,11 +297,29 @@ def check_sources(project):
     json.dump(findings, sys.stdout)
 
 
+def artifact_expiration(rules, provider, prefix, days):
+    if provider == 'R2':
+        # R2 buckets include a separate rule for abandoned multipart uploads.
+        multipart = {'ID', 'Status', 'Filter', 'Prefix', 'AbortIncompleteMultipartUpload'}
+        rules = [rule for rule in rules if 'AbortIncompleteMultipartUpload' not in rule
+                 or rule.keys() - multipart]
+    if len(rules) != 1:
+        return False
+    rule = rules[0]
+    if rule.get('Status') != 'Enabled' or rule.get('Expiration') != {'Days': days}:
+        return False
+    if provider == 'R2' and 'Filter' not in rule:
+        return rule.get('Prefix') == prefix
+    return 'Prefix' not in rule and rule.get('Filter') == {'Prefix': prefix}
+
+
 def artifact_writer(pipeline, partition, blocks, remaining):
-    raw = os.environ.pop('PIPELARK_S3_ARTIFACTS', None)
-    if raw is None:
-        return None
-    import re
+    def take_secret(name):
+        globals().get('_pipelark_secrets', {}).pop(name, None)
+        return os.environ.pop(name, None)
+
+    access_key = take_secret('R2_ARTIFACTS_ACCESS_KEY_ID')
+    secret_key = take_secret('R2_ARTIFACTS_SECRET_ACCESS_KEY')
 
     def unique(pairs):
         obj = dict(pairs)
@@ -309,60 +327,92 @@ def artifact_writer(pipeline, partition, blocks, remaining):
             raise ValueError
         return obj
 
-    try:
-        config = json.loads(raw, object_pairs_hook=unique)
-        if not isinstance(config, dict):
-            raise ValueError
-        if pipeline not in config:
+    def settings(name):
+        raw = os.environ.pop(name, None)
+        if raw is None:
             return None
-        spec = config[pipeline]
-        if not isinstance(spec, dict) or set(spec) != {'bucket', 'region', 'days', 'blocks', 'max_bytes'}:
+        try:
+            config = json.loads(raw, object_pairs_hook=unique)
+            if not isinstance(config, dict) or (pipeline in config and not isinstance(config[pipeline], dict)):
+                raise ValueError
+            return config.get(pipeline)
+        except (ValueError, RecursionError):
+            raise ValueError(f'Check {name} JSON and duplicate keys') from None
+
+    s3 = settings('PIPELARK_S3_ARTIFACTS')
+    r2 = settings('PIPELARK_R2_ARTIFACTS')
+    if s3 is None and r2 is None:
+        return None
+    if s3 is not None and r2 is not None:
+        raise ValueError('Select only one artifact store per pipeline')
+    import re
+
+    provider, location, spec = ('R2', 'account_id', r2) if r2 is not None else ('S3', 'region', s3)
+    try:
+        if set(spec) != {'bucket', location, 'days', 'blocks', 'max_bytes'}:
             raise ValueError
-        bucket, region, days, selected = (spec[k] for k in ('bucket', 'region', 'days', 'blocks'))
+        bucket, days, selected = (spec[k] for k in ('bucket', 'days', 'blocks'))
         limit = spec['max_bytes']
+        if provider == 'R2':
+            if '.' in bucket or not re.fullmatch(r'[0-9a-f]{32}', spec['account_id']):
+                raise ValueError
+        elif not re.fullmatch(r'[a-z0-9-]+', spec['region']):
+            raise ValueError
         if (type(limit) is not int or not 1 <= limit <= 5_000_000_000
                 or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', bucket)
-                or not re.fullmatch(r'[a-z0-9-]+', region)
                 or type(days) is not int or not 1 <= days <= 365
                 or not isinstance(selected, list) or not selected
                 or not all(re.fullmatch(r'[\w-]+', key) for key in [pipeline, partition, *selected])):
             raise ValueError
     except (ValueError, TypeError):
-        raise ValueError('Check PIPELARK_S3_ARTIFACTS bucket, region, days, max_bytes and blocks') from None
+        raise ValueError(
+            f'Check PIPELARK_{provider}_ARTIFACTS bucket, {location}, days, max_bytes and blocks'
+        ) from None
     if any(not remaining[key] or blocks[key].get('pipelark_output') != 'parquet' for key in selected):
         raise ValueError('Select intermediate producers with pipelark_output: parquet')
+
+    sdk = dict(ignore_configured_endpoint_urls=True, connect_timeout=5, read_timeout=15,
+               retries={'total_max_attempts': 2})
+    if provider == 'R2':
+        if not access_key or not secret_key:
+            raise ValueError('Set R2_ARTIFACTS_ACCESS_KEY_ID and R2_ARTIFACTS_SECRET_ACCESS_KEY')
+        options = dict(region_name='auto', endpoint_url=f"https://{spec['account_id']}.r2.cloudflarestorage.com",
+                       aws_access_key_id=access_key, aws_secret_access_key=secret_key)
+        sdk.update(request_checksum_calculation='when_required', s3={'addressing_style': 'path'})
+    else:
+        options = dict(region_name=spec['region'])
     try:
         import boto3
         from botocore.config import Config
     except ImportError:
-        raise ValueError('Install boto3 for S3 artifacts') from None
+        raise ValueError(f'Install boto3 for {provider} artifacts') from None
 
     prefix = f'pipelark-artifacts/{days}d/'
     try:
-        client = boto3.client('s3', region_name=region, config=Config(
-            ignore_configured_endpoint_urls=True, connect_timeout=5, read_timeout=15,
-            retries={'total_max_attempts': 2}))
-        versioning = client.get_bucket_versioning(Bucket=bucket)
+        client = boto3.client('s3', config=Config(**sdk), **options)
+        versioned = provider == 'S3' and client.get_bucket_versioning(Bucket=bucket).get('Status')
         rules = client.get_bucket_lifecycle_configuration(Bucket=bucket)['Rules']
-        valid = not versioning.get('Status') and len(rules) == 1 and all(
-            rule.get('Status') == 'Enabled' and rule.get('Filter') == {'Prefix': prefix}
-            and rule.get('Expiration', {}).get('Days') == days for rule in rules)
+        valid = not versioned and artifact_expiration(rules, provider, prefix, days)
     except Exception:
-        raise ValueError('Cannot verify S3 artifact bucket versioning and lifecycle') from None
+        checks = 'lifecycle' if provider == 'R2' else 'versioning and lifecycle'
+        raise ValueError(f'Cannot verify {provider} artifact bucket {checks}') from None
     if not valid:
-        raise ValueError(f'Require an unversioned bucket with {days}-day expiration for {prefix}')
+        requirement = 'an unversioned bucket' if provider == 'S3' else 'an R2 bucket'
+        raise ValueError(f'Require {requirement} with {days}-day expiration for {prefix}')
 
     def archive(key, file):
         if key not in selected:
             return
         if file.seek(0, os.SEEK_END) > limit:
-            raise ValueError('S3 artifact exceeds max_bytes')
+            raise ValueError(f'{provider} artifact exceeds max_bytes')
         file.seek(0)
         try:
             client.put_object(Bucket=bucket, Key=f'{prefix}{pipeline}/{partition}/{key}.parquet',
                               Body=file, IfNoneMatch='*')
         except Exception:
-            raise RuntimeError('S3 artifact write unconfirmed. Check the partition before retrying.') from None
+            raise RuntimeError(
+                f'{provider} artifact write unconfirmed. Check the partition before retrying.'
+            ) from None
     return archive
 
 

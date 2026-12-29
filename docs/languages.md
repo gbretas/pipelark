@@ -323,35 +323,76 @@ For native Python producers with consumers, `output.policy` and
 `output.consumers` also appear in the MCP plan. External programs still
 require JSON-compatible inputs.
 
-### Keep selected intermediate outputs in S3
+### Keep selected intermediate outputs in S3 or R2
 
-For example, archive one Parquet output for seven days with a 100 MiB
-limit per object. Set `PIPELARK_S3_ARTIFACTS` on each native worker.
+Use `serve` or `run` with pandas, PyArrow and a current boto3 on each
+native worker. Choose one store per pipeline. Both maps can coexist on
+a worker for different pipelines. Omitted pipelines keep their normal
+output policy. The `local` command clears these settings.
+
+These examples archive the `normalize` output for seven days with a
+100 MiB limit per object. Use a private, dedicated bucket and trusted
+workers. Configure one enabled expiration rule with the exact prefix
+`pipelark-artifacts/7d/` and a lifetime of seven days. Match both to
+`days` (1–365). Before running any block, the worker reads the rules
+and stops if it cannot verify expiration. It never changes bucket
+settings or deletes objects. Expiration is asynchronous.
+
+**Amazon S3** uses `PIPELARK_S3_ARTIFACTS` or
+`/run/worker/s3-artifacts.json` on the SSH worker.
 
 ```json
 {"daily_sales":{"bucket":"private-example","region":"us-west-2","days":7,"max_bytes":104857600,"blocks":["normalize"]}}
 ```
 
-Use `serve` or `run` with pandas, pyarrow and a recent boto3 supporting
-conditional writes. The SSH worker reads the same JSON from
-`/run/worker/s3-artifacts.json`. The `local` command clears the setting.
-Omitted pipelines keep their normal policy.
-
-Use a dedicated, private, never-versioned bucket with one enabled lifecycle
-rule. Set its filter to the exact prefix `pipelark-artifacts/7d/` and its
-expiration to seven days. Match both to `days` (1–365). Grant the worker
+Use an encrypted, never-versioned bucket with no other rules. Grant the worker
 role `s3:GetBucketVersioning` and `s3:GetLifecycleConfiguration` on the
-bucket and `s3:PutObject` on the selected prefix. Use bucket encryption
-and trusted workers. Pipelark checks the rule before running blocks and
-never changes the bucket or deletes objects. S3 expiration is asynchronous.
+bucket and `s3:PutObject` on the selected prefix.
 
-Each selected intermediate producer must use `pipelark_output: parquet`.
-One conditional PUT writes `<prefix><pipeline>/<partition>/<block>.parquet`
-before consumers read their local copy. An oversized file or unconfirmed
+**Cloudflare R2** uses `PIPELARK_R2_ARTIFACTS` or
+`/run/worker/r2-artifacts.json` on the SSH worker.
+
+```json
+{"daily_sales":{"bucket":"private-example","account_id":"0123456789abcdef0123456789abcdef","days":7,"max_bytes":104857600,"blocks":["normalize"]}}
+```
+
+Replace `account_id` with your 32-character lowercase hexadecimal
+[account ID](https://developers.cloudflare.com/r2/examples/aws/boto3/).
+The worker uses `https://<account_id>.r2.cloudflarestorage.com` with region
+`auto`. Custom endpoints and credentials in the JSON are rejected.
+The worker checks expiration with `GetBucketLifecycleConfiguration`.
+[R2 does not implement `GetBucketVersioning`](https://developers.cloudflare.com/r2/api/s3/api/).
+The [default cleanup rule for incomplete multipart uploads](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)
+can stay alongside the expiration rule.
+
+Supply dedicated [R2 S3 API credentials](https://developers.cloudflare.com/r2/api/tokens/)
+that allow `GetBucketLifecycleConfiguration` and `PutObject`. Map both names
+through [`PIPELARK_SECRET_FILES`](secrets.md) or `/run/worker/secret-files.json`
+on the SSH worker. For example, mount two read-only files outside the project.
+
+```json
+{
+  "R2_ARTIFACTS_ACCESS_KEY_ID": "/run/secrets/r2_access_key_id",
+  "R2_ARTIFACTS_SECRET_ACCESS_KEY": "/run/secrets/r2_secret_access_key"
+}
+```
+
+The native worker reserves these names and removes them from the environment
+and secret helper before loading blocks. Missing R2 credentials stop the run.
+The worker never falls back to AWS credentials for R2 artifacts.
+
+**Writing artifacts** works the same way on both stores. Each selected
+intermediate producer must use `pipelark_output: parquet`.
+One conditional PUT with [`If-None-Match: *`](https://developers.cloudflare.com/r2/api/s3/conditional-operations/)
+creates `<prefix><pipeline>/<partition>/<block>.parquet` before consumers
+read their local copy. An existing object, an oversized file or an unconfirmed
 write fails the run. The limit is per object (up to 5,000,000,000 bytes),
 so budget separately for run frequency and retries. A later block can fail
 after upload. Check run history before using an artifact. These files are
 not restart checkpoints.
+
+Run `python3 -B tests/stress_artifacts.py` to check both stores offline with
+synthetic data and a stubbed S3 client.
 
 ### Get a strategy suggestion
 
