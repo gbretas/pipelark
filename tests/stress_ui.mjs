@@ -261,7 +261,12 @@ async function exercise(context) {
     await visible('#fileState:text-is("Saved")');
   }
   await save(original.replace('    report =', "    assert kwargs['currency'] == 'EUR'\n    report ="));
-  await variables.fill('{"currency":"EUR"}');
+  await variables.fill('');
+  await click('#runFields');
+  await find('#paramRows input').first().fill('currency');
+  await find('#paramRows input').last().fill('EUR');
+  await click('#paramsForm .primary');
+  assert.deepEqual(JSON.parse(await variables.inputValue()), {currency:'EUR'});
   await click('#start');
   await state('completed');
   assert.equal(await variables.inputValue(), '');
@@ -306,7 +311,28 @@ async function exercise(context) {
   await click('#historyTab');
   await visible('#history :text("No recent runs")');
   assert.equal(await find('.event').count(), 0);
-  pass(94, 'history grouped by partition, details and isolation between pipelines');
+  await click('#openOverview');
+  await visible('#overviewList li:nth-child(4)');
+  await click('#overviewStats [value="failed"]');
+  assert.equal(await find('#overviewList li').count(), 1);
+  await click('#overviewList button');
+  await ready('summary.py');
+  assert.equal(await find('#title').textContent(), 'daily_sales');
+  await click('#scheduleEdit');
+  await click('#savedFields');
+  await find('#paramRows input').first().fill('batch');
+  await find('#paramRows select').selectOption('Number');
+  await find('#paramRows input').last().fill('42');
+  await click('#paramsForm .primary');
+  assert.deepEqual(JSON.parse(await find('#defaults').inputValue()), {batch:42});
+  await find('#enabled').uncheck();
+  await click('#saveSchedule');
+  await find('#scheduleDialog').waitFor({state:'hidden'});
+  await visible('#scheduleToggle:text-is("Resume")');
+  await click('#scheduleEdit');
+  assert.deepEqual(JSON.parse(await find('#defaults').inputValue()), {batch:42});
+  await click('#closeSchedule');
+  pass(94, 'history isolation, failed block navigation and typed schedule defaults');
 
   await Promise.all(Array.from({ length: 8 }, async (_, i) => {
     const tab = await context.newPage();
@@ -329,8 +355,9 @@ async function exercise(context) {
 
 try {
   seed();
+  mkdirSync(join(home, 'schedules'), {mode:0o700});
   server = spawn(bin, ['serve', project], {
-    cwd: home, env: { ...env, PIPELARK_BIND: new URL(origin).host }, stdio: ['ignore', 'ignore', 'pipe'],
+    cwd: home, env: { ...env, PIPELARK_SCHEDULE_FILE:join(home, 'schedules', 'state.json'), PIPELARK_BIND: new URL(origin).host }, stdio: ['ignore', 'ignore', 'pipe'],
   });
   const lines = createInterface({ input: server.stderr });
   const [line] = await Promise.race([

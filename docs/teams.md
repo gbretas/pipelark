@@ -155,7 +155,11 @@ pipelark dev --cwd ./sales-demo
 
 With team access enabled, grant `view`, `run` and `schedule` together.
 Use **Run → Set schedule** to choose weekdays, up to 24 daily start times
-and a JSON object of non-secret defaults. Saved values are stored as plain
+and non-secret defaults. Choose **Edit fields** to add text, numbers,
+booleans or nested JSON. **Apply fields** updates the draft. Choose
+**Save changes** to persist the schedule, or use the same field editor in
+**Run variables** for one run only. Values such as identifiers with leading
+zeros should use Text. Saved values are stored as plain
 JSON and apply to scheduled and manual Studio runs. One-run variables take
 precedence. In a local workspace, queued starts use the files on disk at dispatch time.
 With Git sync enabled, each start takes an isolated snapshot of the accepted

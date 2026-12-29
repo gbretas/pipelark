@@ -259,6 +259,15 @@ dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line)
 #times { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 18px }
 #times span { display:flex; gap:2px }
 #scheduleDialog .row input { accent-color:var(--teal) }
+#paramsDialog { width:min(620px,94vw) }
+#paramRows { max-height:45vh; overflow:auto; margin:12px 0 }
+.param-line { display:grid; grid-template-columns:1fr 100px 1.3fr 34px; gap:8px; margin-bottom:8px }
+.param-line :is(input,select) { width:100%; min-width:0; padding:9px; color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:7px }
+.param-line button { padding:0 }
+@media (max-width:530px) {
+  .param-line { grid-template-columns:1fr 104px 34px; padding-bottom:12px; border-bottom:1px solid var(--line) }
+  .param-line input:last-of-type { grid-row:2; grid-column:1 / -1 }
+}
 dialog::backdrop { background:#060809b8; backdrop-filter:blur(4px) }
 dialog p { font-size:13px; color:var(--soft); margin:12px 0 20px }
 dialog label { display:block; font-size:13px; font-weight:580 }
@@ -471,7 +480,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
             <div class="row spread"><button id="scheduleEdit">Edit schedule</button><button id="scheduleToggle"></button></div>
           </div>
           <div class="options">
-            <div class="row spread"><label for="variables">Run variables</label><small>JSON</small></div>
+            <div class="row spread"><label for="variables">Run variables</label><button id="runFields" type="button">Edit fields</button></div>
             <textarea id="variables" rows="4" placeholder='{&#10;  "batch_size": 500&#10;}' spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="hint"></textarea>
             <div class="notice" id="variableError" role="alert"></div>
             <small id="hint">Optional overrides for one run. Keep credentials out.</small>
@@ -482,6 +491,16 @@ dialog .notice { margin-top:14px; border-radius:6px }
     </div>
   </div>
 </main>
+<dialog id="paramsDialog" aria-labelledby="paramsTitle">
+  <form id="paramsForm">
+    <h2 id="paramsTitle">Parameters</h2>
+    <p id="paramsHelp"></p>
+    <div id="paramRows"></div>
+    <button type="button" id="addParam">+ Add field</button>
+    <div class="notice" id="paramsError" role="alert"></div>
+    <div class="row actions"><button type="button" id="cancelParams">Cancel</button><button class="primary">Apply fields</button></div>
+  </form>
+</dialog>
 <dialog id="scheduleDialog" aria-labelledby="scheduleTitle">
   <form id="scheduleForm">
     <div class="row spread"><h2 id="scheduleTitle">Schedule</h2><label class="row"><input id="enabled" type="checkbox"> Active</label></div>
@@ -489,7 +508,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
     <label>Repeat on</label><div id="weekdays"></div>
     <div class="row spread"><label>Start times</label><button type="button" id="addTime">+ Add time</button></div>
     <div id="times"></div>
-    <label for="defaults">Saved parameters · JSON</label>
+    <div class="row spread"><label for="defaults">Saved parameters</label><button id="savedFields" type="button">Edit fields</button></div>
     <textarea id="defaults" rows="4" spellcheck="false"></textarea>
     <small>Used for manual and scheduled Studio runs. One-run variables override these values. Never enter secrets.</small>
     <div class="notice" role="alert" id="scheduleError"></div>
@@ -645,7 +664,7 @@ function controls() {
   $('stop').hidden = !running();
   $('stop').disabled = locked || run?.state !== 'running' || !online;
   $('update').disabled = $('checkSource').disabled = !current || submitting;
-  variables.disabled = submitting || running();
+  variables.disabled = $('runFields').disabled = submitting || running();
   $('reloadCode').disabled = !file || locked;
   $('save').hidden = gitMode() && !canPublish();
   $('save').firstChild.textContent = gitMode() ? 'Commit & push ' : 'Save ';
@@ -1380,6 +1399,77 @@ async function loadSchedule(p, refresh = false) {
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
   } catch (e) { if (current === p) $('actionError').textContent = e.message; }
 }
+function editFields(target, error) {
+  const dialog = $('paramsDialog'), rows = $('paramRows');
+  let initial;
+  try {
+    initial = JSON.parse(target.value.trim() || '{}');
+    if (!initial || typeof initial !== 'object' || Array.isArray(initial)) throw Error();
+  } catch {
+    error.textContent = 'Fix the JSON object before opening fields.';
+    target.focus();
+    return;
+  }
+  function add(key, value) {
+    const row = element('div', 'param-line');
+    const name = element('input'), type = element('select'), input = element('input');
+    name.placeholder = 'Name'; name.value = key; name.required = true;
+    name.setAttribute('aria-label','Parameter name');
+    type.setAttribute('aria-label','Value type');
+    input.setAttribute('aria-label','Parameter value');
+    for (const kind of ['Text','Number','Boolean','JSON']) type.add(new Option(kind,kind));
+    type.value = ({string:'Text', number:'Number', boolean:'Boolean'})[typeof value] || 'JSON';
+    input.value = typeof value === 'string' ? value : JSON.stringify(value);
+    if (typeof value === 'string' && input.value !== value) {
+      type.value = 'JSON'; input.value = JSON.stringify(value);
+    }
+    type.onchange = () => {
+      input.placeholder = {Text:'Value', Number:'42', Boolean:'true or false', JSON:'JSON value'}[type.value];
+    };
+    type.onchange();
+    const remove = element('button', 'ghost', '×');
+    remove.type = 'button'; remove.setAttribute('aria-label','Remove field');
+    remove.onclick = () => row.remove();
+    row.append(name, type, input, remove); rows.append(row);
+    return name;
+  }
+  rows.replaceChildren();
+  for (const [key,value] of Object.entries(initial)) add(key,value);
+  if (!rows.children.length) add('', '');
+  $('paramsError').textContent = '';
+  $('paramsTitle').textContent = target === variables ? 'Variables for one run' : 'Saved parameters';
+  $('paramsHelp').textContent = (target === variables ? 'These override saved values once.' : 'Save the schedule to keep these values.') + ' Keep credentials out.';
+  $('addParam').onclick = () => add('', '').focus();
+  $('cancelParams').onclick = () => dialog.close();
+  $('paramsForm').onsubmit = event => {
+    event.preventDefault();
+    const values = Object.create(null);
+    for (const row of rows.children) {
+      const [name,type,input] = row.children;
+      const key = name.value;
+      function reject(field,message) { $('paramsError').textContent = message; field.focus(); }
+      if (!key.trim() || Object.hasOwn(values,key)) return reject(name,'Give each field a unique name.');
+      if (['execution_partition','retry','__pipelark_trigger'].includes(key)) return reject(name,'This name is reserved by the runner.');
+      let value = input.value;
+      if (type.value !== 'Text') {
+        try { value = JSON.parse(value); }
+        catch { return reject(input,'Enter a valid ' + type.value.toLowerCase() + ' value.'); }
+        if ((type.value === 'Number' && typeof value !== 'number') ||
+            (type.value === 'Boolean' && typeof value !== 'boolean') ||
+            (typeof value === 'number' && !Number.isFinite(value))) return reject(input,'Check the value type.');
+      }
+      values[key] = value;
+    }
+    target.value = rows.children.length ? JSON.stringify(values,null,2) : '';
+    target.dispatchEvent(new Event('input'));
+    error.textContent = '';
+    dialog.close();
+  };
+  dialog.showModal();
+}
+$('runFields').onclick = () => editFields(variables,$('variableError'));
+$('savedFields').onclick = () => editFields($('defaults'),$('scheduleError'));
+
 function addTime(value) {
   const row = element('span');
   const input = element('input');
