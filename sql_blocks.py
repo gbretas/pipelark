@@ -28,7 +28,7 @@ def _sql_connection(block):
     if not isinstance(spec, dict) or spec.keys() != {'driver', 'env'}:
         raise ValueError('Expected a PIPELARK_CONNECTIONS entry with only driver and env')
     driver, name = spec['driver'], spec['env']
-    if driver not in ('sqlite', 'postgresql', 'mysql', 'sqlalchemy'):
+    if driver not in ('sqlite', 'postgresql', 'mysql', 'sqlalchemy', 'bigquery'):
         raise ValueError('Unsupported SQL driver in PIPELARK_CONNECTIONS')
     if not isinstance(name, str) or not name.isascii() or not name.isidentifier():
         raise ValueError('Expected an environment variable name for the SQL connection')
@@ -74,6 +74,67 @@ def _sql_execute(connect, statement, params):
             raise
 
 
+def _bigquery_runner(value, statement):
+    try:
+        options = json.loads(value)
+    except ValueError:
+        raise ValueError('Expected BigQuery connection options as JSON') from None
+    fields = {'project', 'location', 'maximum_bytes_billed', 'timeout_seconds', 'parameter_types'}
+    if not isinstance(options, dict) or options.keys() - fields:
+        raise ValueError('Expected a BigQuery options object with supported fields only')
+    for key in ('project', 'location'):
+        if key == 'location' and key not in options:
+            continue
+        field = options.get(key)
+        if not isinstance(field, str) or not field.strip() or '\0' in field:
+            raise ValueError(f'Expected a nonblank string for BigQuery {key}')
+    limit = options.get('maximum_bytes_billed')
+    if type(limit) is not int or not 0 < limit < 2**63:
+        raise ValueError('Expected a positive INT64 for BigQuery maximum_bytes_billed')
+    timeout = options.get('timeout_seconds', 60)
+    if type(timeout) is not int or not 0 < timeout * 1000 < 2**63:
+        raise ValueError('Expected a positive integer for BigQuery timeout_seconds')
+    types = {'BOOL': bool, 'INT64': int, 'FLOAT64': float, 'BYTES': bytes, 'STRING': str,
+             'DATE': str, 'DATETIME': str, 'TIMESTAMP': str, 'TIME': str, 'NUMERIC': str}
+    declared = options.get('parameter_types', {})
+    if not isinstance(declared, dict) or any(
+        not name.isascii() or not name.isidentifier()
+        or not isinstance(kind, str) or kind not in types
+        for name, kind in declared.items()
+    ):
+        raise ValueError('Expected BigQuery parameter_types to map names to supported scalar types')
+
+    from google.cloud import bigquery
+
+    def run(params):
+        parameters = []
+        for name, kind in declared.items():
+            val = params[name]
+            if val is not None and type(val) is not types[kind]:
+                raise TypeError('Unexpected BigQuery parameter type')
+            parameters.append(bigquery.ScalarQueryParameter(name, kind, val))
+        config = bigquery.QueryJobConfig(
+            use_legacy_sql=False, query_parameters=parameters,
+            maximum_bytes_billed=limit, job_timeout_ms=timeout * 1000,
+        )
+        client = bigquery.Client(project=options['project'], location=options.get('location'))
+        with _sql_closing(client):
+            job = client.query(statement, job_config=config, timeout=timeout,
+                               retry=None, job_retry=None)
+            try:
+                rows = job.result(timeout=timeout, retry=None, job_retry=None)
+            except TimeoutError:
+                with suppress(Exception):
+                    job.cancel(retry=None, timeout=timeout)
+                raise
+            count = job.num_dml_affected_rows
+            if count is not None or not rows.schema:
+                return {'rowcount': count if count is not None else -1}
+            return _sql_rows([field.name for field in rows.schema], rows)
+
+    return run
+
+
 def _sql_runner(driver, value, statement):
     if driver == 'sqlite':
         import sqlite3
@@ -83,6 +144,8 @@ def _sql_runner(driver, value, statement):
     elif driver == 'postgresql':
         import psycopg
         connect = partial(psycopg.connect, value)
+    elif driver == 'bigquery':
+        return _bigquery_runner(value, statement)
     elif driver == 'mysql':
         import pymysql
         try:
@@ -133,7 +196,8 @@ def prepare_sql(path, block):
     try:
         run = _sql_runner(driver, value, statement)
     except ImportError:
-        packages = {'postgresql': 'psycopg', 'mysql': 'PyMySQL', 'sqlite': 'sqlite3'}
+        packages = {'postgresql': 'psycopg', 'mysql': 'PyMySQL', 'sqlite': 'sqlite3',
+                    'bigquery': 'google-cloud-bigquery>=3.14'}
         raise ValueError(f'Expected {packages.get(driver, driver)} in PIPELARK_PYTHON') from None
 
     def execute_sql(inputs, variables):

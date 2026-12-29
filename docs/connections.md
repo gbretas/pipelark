@@ -30,6 +30,7 @@ by `PIPELARK_PYTHON`. SQLite works with Python's standard library.
 | `sqlite` | [sqlite3](https://docs.python.org/3.11/library/sqlite3.html) | Absolute file path or `:memory:`. A missing file can be created. Each in-memory database lasts one block. |
 | `postgresql` | [Psycopg 3](https://www.psycopg.org/psycopg3/docs/basic/usage.html) (`psycopg[binary]`) | PostgreSQL connection URI or libpq connection string. |
 | `mysql` | [PyMySQL](https://pymysql.readthedocs.io/en/latest/modules/connections.html) | JSON object with nonblank strings for `host`, `user`, `password` and `database`. Optional fields are an integer `port` from 1 to 65535 and a nonblank CA certificate path in `ssl_ca`. Providing the CA enables certificate and hostname verification. |
+| `bigquery` | [Google Cloud BigQuery](https://docs.cloud.google.com/python/docs/reference/bigquery/latest) (`google-cloud-bigquery>=3.14`) | [JSON options](#bigquery) with a billing project and a per-query byte limit. The worker supplies the identity. |
 | `sqlalchemy` | [SQLAlchemy](https://docs.sqlalchemy.org/en/20/core/engines.html) plus a synchronous dialect and driver | SQLAlchemy URL for the installed dialect. Use this adapter for other databases. |
 
 Inject the referenced values through the deployment environment or use
@@ -77,7 +78,8 @@ Use unquoted placeholders for values. Keep identifiers and SQL syntax in
 the file. Pipelark passes parameters separately to the driver and does no
 template expansion.
 
-- Scalar run variables bind by name. Objects and arrays in run variables are skipped.
+- Scalar run variables bind by name. BigQuery requires a [type declaration](#bigquery)
+  for each parameter. Objects and arrays in run variables are skipped.
   Floating-point parameters must be finite. Convert NaN or infinity to `None`
   in Python if the intended SQL value is `NULL`.
 - Upstream outputs bind as `input_0`, `input_1` and so on in `upstream_blocks`
@@ -89,11 +91,63 @@ template expansion.
   Give each result column a unique name. Statements without a result set
   return `{"rowcount": n}` using the driver's count, which can be `-1` when unknown.
 
+## BigQuery
+
+Install `google-cloud-bigquery>=3.14` only on workers that use this driver.
+The native worker uses the official Python client without Mage or SQLAlchemy.
+Give the worker a least-privilege service account or federated identity through
+[Application Default Credentials](https://docs.cloud.google.com/docs/authentication/application-default-credentials).
+For reads, allow it to create jobs in the billing project and read the required
+tables. Keep keys, tokens and credential paths out of the connection options.
+
+To use the `sales` alias above with BigQuery, set these variables on the worker.
+
+```sh
+export PIPELARK_CONNECTIONS='{"sales":{"driver":"bigquery","env":"SALES_BQ"}}'
+export SALES_BQ='{
+  "project": "example-billing",
+  "location": "US",
+  "maximum_bytes_billed": 1073741824,
+  "timeout_seconds": 60,
+  "parameter_types": {"region": "STRING"}
+}'
+```
+
+Use GoogleSQL with [named parameters](https://docs.cloud.google.com/bigquery/docs/parameterized-queries)
+in `data_loaders/regional_orders.sql`.
+
+```sql
+SELECT id, amount FROM `example-data.sales.orders` WHERE region = @region
+```
+
+- `project` and `maximum_bytes_billed` are required. The example sets a 1 GiB
+  [on-demand billing limit](https://docs.cloud.google.com/bigquery/docs/best-practices-costs#restrict_the_number_of_bytes_billed_per_query)
+  per job. Choose a positive integer in bytes. A SQL `LIMIT` controls returned
+  rows and can still incur a full scan.
+- If specified, `location` must match the data location. The worker rejects
+  option names outside the example.
+- `timeout_seconds` is a positive integer, defaulting to 60. It sets the
+  submission timeout, result wait and server-side job timeout. The worker
+  requests cancellation on a wait timeout. Cancellation is best effort.
+  Leave time in the outer block limit for authentication, downloads and cleanup.
+  A stopped worker can leave a running job. Check its state before retrying.
+- `parameter_types` lists exactly which values the alias sends. Omit it for
+  queries without parameters. Each declared name must be an ASCII identifier
+  and have a matching run variable or upstream input, such as `input_0`.
+  Use separate aliases for different parameter sets. A supplied `null` retains
+  its declared type.
+
+Use `BOOL` for booleans, `INT64` for integers, `FLOAT64` for floats and `BYTES`
+for Python bytes. Use strings for `STRING`, `DATE`, `TIME`, `DATETIME`,
+`TIMESTAMP` and `NUMERIC`. BigQuery validates their format. Upstream JSON text
+binds as `STRING`. DML returns the affected row count, including zero. A statement
+without a result set or a reported count returns `{"rowcount": -1}`.
+
 ## Operational limits
 
 The native worker reuses the parsed alias map while `PIPELARK_CONNECTIONS`
-is unchanged. It resolves each referenced variable, checks MySQL option
-types and imports drivers before the first block runs. Empty SQL files and
+is unchanged. It resolves each referenced variable, checks MySQL and BigQuery
+option types and imports drivers before the first block runs. Empty SQL files and
 files containing a NUL byte stop the run at this stage. It opens a fresh
 connection when each SQL block starts. A plan does not verify credentials,
 connectivity or SQL syntax.
