@@ -263,10 +263,13 @@ blocks:
 - **shared** passes the same Python object to each downstream block.
   A mutation is visible to later readers. Use for read-only consumers.
 - **copy** calls Python's `copy.deepcopy` for each consumer. This requires
-  extra memory. Copy semantics depend on the object. For example, nested
-  Python objects inside pandas object columns can still be shared.
+  extra memory. For a top-level pandas DataFrame, the worker also copies
+  cells in object columns, including nested lists and dictionaries.
+  Custom Python classes still control their own deepcopy behavior.
 - **parquet** writes one pandas DataFrame to a temporary file and reads it
-  back separately for each consumer. Install pandas and PyArrow in the
+  back separately for each consumer. Nested Arrow fields are rejected to
+  avoid silently converting Python collections. Use `copy` for nested
+  payloads or flatten them upstream. Install pandas and PyArrow in the
   worker interpreter. Use a private temporary directory on suitable storage
   and configure `TMPDIR` on the worker. The worker closes the file after
   the final consumer. Process exit also closes it. Validate schema and
@@ -275,7 +278,8 @@ blocks:
 The native worker runs these blocks sequentially. It drops cached outputs
 after the last direct consumer. User references, shared buffers and Python
 allocators can retain memory. Parquet reduces retained data between blocks
-but still materializes the frame for each read. It does not stream oversized
+but still materializes the frame for each read. Encoding and decoding
+can increase [peak memory](../benchmarks/README.md#one-transform-ten-exporters). It does not stream oversized
 inputs or persist a checkpoint. Files remain local to one worker and run.
 
 Open the block in Studio or run `pipelark pipelines plan <id> --json`.

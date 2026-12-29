@@ -66,7 +66,10 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/pyt
 [The comparison](parity.py) ran 13 synthetic cases against the native
 engine at `0b8faf8` and Mage AI 0.9.78. Each engine ran the same four-block
 graph in a separate disposable project with its own output file. Both
-matched the expected results in all 13 cases.
+matched the expected results in all 13 cases. The expanded comparison
+also replays all seven pandas cases on Pipelark with both `copy` and
+`parquet` on the loader and first transformer. It checks each against
+the same independent expectations.
 
 - The pandas cases cover an empty partition, one order, a refund with a
   missing region, a duplicate delivery, a late correction and out-of-order
@@ -163,5 +166,13 @@ original DataFrame, whether Parquet released it before the first read,
 and whether it was gone by process exit. The warm-up deliberately mutates
 the first row in one exporter and checks the effect on the other nine.
 The six timed runs per policy alternate forward and reverse order and
-verify all ten sums without mutation. This measures local data transfer
-with a small sink. It does not measure peak RAM or remote database writes.
+verify all ten sums without mutation. Local history writes use a directory
+outside the project. The benchmark fails if the CLI reports a history
+write error. Older samples had the home directory inside the project,
+which prevented history writes. The current table replaces those samples.
+
+Each worker records its own peak resident set size at interpreter exit
+with `getrusage(RUSAGE_SELF).ru_maxrss`. Convert bytes on macOS and KiB
+on Linux to MiB. Each number is the median of six process peaks, including
+imports, input generation, transformations and serialization. This is
+neither aggregate host memory nor a measure of remote database writes.

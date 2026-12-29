@@ -63,9 +63,15 @@ OUTPUTS = [
 ]
 
 
-def replay(home, engine, case, rows):
+def replay(home, engine, case, rows, policy="shared"):
     root = home / 'project'
     setup(root, 0)
+    if policy != 'shared':
+        metadata = root / 'pipelines/orders/metadata.yaml'
+        doc = json.loads(metadata.read_text())
+        for block in doc['blocks'][:2]:
+            block['pipelark_output'] = policy
+        metadata.write_text(json.dumps(doc))
     if case in CASES:
         (root / 'data_loaders/generate_orders.py').write_text(LOADER)
         (root / 'transformers/total_amount.py').write_text(TRANSFORM)
@@ -107,6 +113,11 @@ def main():
                 actual = replay(Path(tmp) / case / engine.name, engine, case, rows)
                 if actual != reference:
                     raise ValueError(f'{case} {engine.name}: {actual!r} != {reference!r}')
+            if case in CASES:
+                for policy in ('copy', 'parquet'):
+                    actual = replay(Path(tmp) / case / policy, PIPELARK, case, rows, policy)
+                    if actual != reference:
+                        raise ValueError(f'{case} {policy}: {actual!r} != {reference!r}')
             print(case, 'PASS', flush=True)
 
 

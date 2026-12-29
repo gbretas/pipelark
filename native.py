@@ -303,7 +303,7 @@ def output_handlers(blocks):
         try:
             import pandas as pd
             import pyarrow.parquet as parquet
-            from pyarrow import Table
+            from pyarrow import Table, types
         except ImportError:
             raise ValueError('Parquet outputs require pandas and pyarrow in PIPELARK_PYTHON') from None
 
@@ -314,7 +314,10 @@ def output_handlers(blocks):
             raise ValueError(f'{key} requires a single pandas DataFrame for Parquet output')
         file = TemporaryFile()
         try:
-            parquet.write_table(Table.from_pandas(value), file)
+            table = Table.from_pandas(value)
+            if any(types.is_nested(field.type) for field in table.schema):
+                raise ValueError(f'{key} contains nested Parquet fields. Use copy or flatten the output')
+            parquet.write_table(table, file)
             return file
         except BaseException:
             file.close()
@@ -322,10 +325,20 @@ def output_handlers(blocks):
 
     def read(key, value):
         if policies[key] == 'copy':
-            return deepcopy(value)
+            result = deepcopy(value)
+            # pandas deep copies the object array but retains references to its cells.
+            pandas = sys.modules.get('pandas')
+            if pandas is not None and isinstance(value, pandas.DataFrame):
+                memo = {}
+                for i, dtype in enumerate(value.dtypes):
+                    if dtype == 'object':
+                        data = value.iloc[:, i].to_numpy(copy=False)
+                        result.isetitem(i, deepcopy(data, memo))
+            return result
         if policies[key] == 'parquet':
             value.seek(0)
-            return parquet.read_table(value, use_threads=False).to_pandas()
+            table = parquet.ParquetFile(value).read(use_threads=False)
+            return table.to_pandas(use_threads=False)
         return value
 
     def release(key, value):

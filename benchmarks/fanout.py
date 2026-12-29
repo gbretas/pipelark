@@ -20,13 +20,17 @@ def load(**kwargs):
 
 TRANSFORM = """@transformer
 def transform(df, **kwargs):
-    import atexit, weakref
+    import atexit, resource, sys, weakref
     from pathlib import Path
     Path('transformed').touch(exist_ok=False)
     frame = df.assign(cents=df.order * 3)
     ref = weakref.ref(frame)
     kwargs['context']['original'] = ref
-    atexit.register(lambda: Path('released').write_text(str(ref() is None)))
+    def report():
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        mib = peak / (1024**2 if sys.platform == 'darwin' else 1024)
+        Path('released').write_text(f'{ref() is None} {mib:.2f}')
+    atexit.register(report)
     return frame
 """
 
@@ -44,7 +48,8 @@ def export(frame, **kwargs):
 
 def trial(policy, mutate=False):
     with TemporaryDirectory() as tmp:
-        root = Path(tmp).resolve()
+        root = Path(tmp).resolve() / 'project'
+        root.mkdir()
         (root / 'metadata.yaml').write_text('project_type: standalone\n')
         folder = root / 'pipelines/fanout'
         folder.mkdir(parents=True)
@@ -68,14 +73,17 @@ def trial(policy, mutate=False):
         elapsed = (time.perf_counter_ns() - start) / 1e6
         if proc.returncode:
             raise RuntimeError(proc.stderr.decode()[-1400:])
+        if b'Cannot record run history' in proc.stderr:
+            raise RuntimeError('History write failed')
         for i in range(10):
             row = json.loads((root / f'destination_{i}.json').read_text())
             changed = mutate and policy == 'shared' and i > 0
             if row != [1_000_000, 1499998500000 - changed, policy == 'shared', policy == 'parquet']:
                 raise ValueError((policy, i, row))
-        if (root / 'released').read_text() != 'True':
+        released, peak = (root / 'released').read_text().split()
+        if released != 'True':
             raise ValueError('Producer retained until interpreter shutdown')
-        return round(elapsed, 2)
+        return round(elapsed, 2), float(peak)
 
 
 if __name__ == '__main__':
@@ -83,10 +91,13 @@ if __name__ == '__main__':
     for key in samples:
         trial(key, True)
         print(key, 'mutation check passed', flush=True)
+    print('policy trial elapsed_ms worker_peak_mib')
     for i in range(6):
         for key in list(samples)[::1 if i % 2 == 0 else -1]:
-            ms = trial(key)
-            samples[key].append(ms)
-            print(key, i, ms, flush=True)
+            ms, peak = trial(key)
+            samples[key].append((ms, peak))
+            print(key, i, ms, peak, flush=True)
     for key, values in samples.items():
-        print(key, 'median_ms', round(statistics.median(values), 2))
+        times, peaks = zip(*values)
+        print(key, 'median_ms', round(statistics.median(times), 2),
+              'median_peak_mib', round(statistics.median(peaks), 2))

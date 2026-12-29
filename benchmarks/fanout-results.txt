@@ -1,24 +1,25 @@
 shared mutation check passed
 copy mutation check passed
 parquet mutation check passed
-shared 0 345.9
-copy 0 343.42
-parquet 0 488.56
-parquet 1 468.89
-copy 1 346.39
-shared 1 319.97
-shared 2 344.05
-copy 2 336.98
-parquet 2 459.41
-parquet 3 461.7
-copy 3 332.43
-shared 3 355.52
-shared 4 332.82
-copy 4 363.51
-parquet 4 453.81
-parquet 5 466.72
-copy 5 329.89
-shared 5 331.72
-shared median_ms 338.44
-copy median_ms 340.2
-parquet median_ms 464.21
+policy trial elapsed_ms worker_peak_mib
+shared 0 286.78 125.58
+copy 0 306.87 156.23
+parquet 0 417.24 175.59
+parquet 1 414.47 174.59
+copy 1 316.8 156.36
+shared 1 322.52 125.73
+shared 2 324.17 126.58
+copy 2 320.22 156.2
+parquet 2 430.68 175.53
+parquet 3 419.5 174.86
+copy 3 315.67 156.67
+shared 3 281.42 125.7
+shared 4 295.76 126.0
+copy 4 299.58 156.25
+parquet 4 416.14 175.06
+parquet 5 411.15 174.91
+copy 5 322.31 156.94
+shared 5 298.81 125.95
+shared median_ms 297.28 median_peak_mib 125.84
+copy median_ms 316.24 median_peak_mib 156.31
+parquet median_ms 416.69 median_peak_mib 174.99

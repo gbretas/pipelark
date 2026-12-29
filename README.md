@@ -27,18 +27,20 @@ the fix through Git and start the next run. You choose what it can do.
 
 ## Load once. Transform once. Feed ten exporters.
 
-One million rows, one pandas transformation and ten exporters in **338 ms**
+One million rows, one pandas transformation and ten exporters in **297 ms**
 on an Apple M4 Pro. All ten Python blocks read the same DataFrame in
 sequence. The worker released its reference after the last consumer.
 
-| Output policy | What each exporter gets | Median CLI time |
-| --- | --- | ---: |
-| Shared memory · default | The same object, suitable for read-only consumers | 338 ms |
-| Copy | A separate copy of the numeric DataFrame | 340 ms |
-| Temporary Parquet | A fresh DataFrame from one worker-managed file | 464 ms |
+| Output policy | What each exporter gets | Median CLI time | Median worker peak RSS |
+| --- | --- | ---: | ---: |
+| Shared memory · default | The same object, suitable for read-only consumers | 297 ms | 126 MiB |
+| Copy | A separate copy of the numeric DataFrame | 316 ms | 156 MiB |
+| Temporary Parquet | A fresh DataFrame from one worker-managed file | 417 ms | 175 MiB |
 
 These local exporters each sum a column and write a small JSON report.
-External databases and network delivery are outside the measurement.
+The CLI timer includes local run history. Peak memory covers the Python
+worker. Parquet released the original frame earlier but used more memory
+at peak on this workload. External delivery is outside the measurement.
 Copy and Parquet are available on main after Beta 5.
 [Choose a policy](docs/languages.md#python-output-policies) · [Reproduce the benchmark](benchmarks/README.md#one-transform-ten-exporters)
 
