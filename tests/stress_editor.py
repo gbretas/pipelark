@@ -70,7 +70,7 @@ def exercise(home):
         assert states==['completed']*4,states
         print('74 PASS four Studio to SQLite runs')
         for i in range(40):
-            key=['execution_partition','retry'][i%2]
+            key=['execution_partition','retry','pipelark_scheduled_minute'][i%3]
             assert api('_pipelark/run/single','POST',{key:i},'run')[0]==422
         assert len(api('api/history')[1]['events'])==8
         print('75 PASS 40 reserved overrides refused without extra history')

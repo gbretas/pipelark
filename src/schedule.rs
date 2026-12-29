@@ -572,7 +572,10 @@ pub async fn settings(
             || s.parameters.keys().any(|k| {
                 matches!(
                     k.as_str(),
-                    "execution_partition" | "retry" | "__pipelark_trigger"
+                    "execution_partition"
+                        | "retry"
+                        | "pipelark_scheduled_minute"
+                        | "__pipelark_trigger"
                 )
             })
             || !id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c))

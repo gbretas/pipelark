@@ -153,6 +153,11 @@ def exercise():
         mcp('schedules.set', 'slow', input=defaults, fail=True)
         saved = cli('schedules.get', 'slow')['settings']
         assert saved['times'] == ['06:12']
+        forged = {'pipelark_scheduled_minute': 123}
+        for client in (cli, mcp, bridge):
+            client('schedules.set', 'slow', input=dict(saved, parameters=forged), fail=True)
+            client('runs.start', 'slow', parameters=forged, fail=True)
+        assert not cli('runs.history')['events']
         mcp('schedules.set', 'slow', input=dict(saved, hold_on_failure=True))
         assert cli('schedules.get', 'slow')['settings']['hold_on_failure'] is True
         mcp('alerts.set', input=dict(stall_seconds=1))

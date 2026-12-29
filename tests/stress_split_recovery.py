@@ -59,17 +59,23 @@ chown -R 1000:1000 /state /workspace /sink /home/pipelark/.ssh
                 parameters={}, last=minute+1, queue=dict(checked_through=minute+1,
                 pending=[minute, minute+1]))
     loader = f'''@data_loader
-def orders(*, execution_partition):
+def orders(*, execution_partition, pipelark_scheduled_minute):
     import os, sqlite3, time
     assert 'SSH_CONNECTION' in os.environ
     with sqlite3.connect('/sink/out.db') as db:
-        db.execute('CREATE TABLE IF NOT EXISTS deliveries (partition TEXT)')
-        db.execute('INSERT INTO deliveries VALUES (?)', (execution_partition,))
+        db.execute('CREATE TABLE IF NOT EXISTS deliveries (partition TEXT, slot INTEGER UNIQUE)')
+        db.execute('INSERT INTO deliveries VALUES (?, ?) ON CONFLICT(slot) DO NOTHING',
+                   (execution_partition, pipelark_scheduled_minute))
         first = db.execute('SELECT COUNT(*) FROM deliveries').fetchone()[0] == 1
+    assert pipelark_scheduled_minute == ({minute} if first else {minute+1})
     if first:
         time.sleep(20)
         with sqlite3.connect('/sink/out.db') as db:
-            db.execute('INSERT INTO deliveries VALUES (?)', (execution_partition,))
+            if {loss == 'freeze'}:
+                db.execute('INSERT INTO deliveries VALUES (?, ?) ON CONFLICT(slot) DO NOTHING',
+                           (execution_partition, pipelark_scheduled_minute))
+            else:
+                db.execute('INSERT INTO deliveries (partition) VALUES (?)', (execution_partition,))
     elif {loss == 'network'}:
         time.sleep(14)
     return {{'orders':[{{'customer':'A','amount':42}}]}}
@@ -125,7 +131,10 @@ with sqlite3.connect('file:/sink/out.db?mode=ro', uri=True) as db:
     first = wait(rows)
     assert len(first) == 1 and cli('runs.status')['partition'] == first[0]
     began = time.monotonic()
-    if loss == 'network':
+    if loss == 'freeze':
+        docker('pause', executor_id)
+        cleanup.callback(docker, 'unpause', executor_id, check=False)
+    elif loss == 'network':
         docker('network', 'disconnect', network, executor_id)
     else:
         docker('kill', {'web': web, 'executor': executor_id, 'scheduler': scheduler}[loss])
@@ -137,18 +146,21 @@ with sqlite3.connect('file:/sink/out.db?mode=ro', uri=True) as db:
         assert queue()['review_minute'] is None
         cli('runs.start', reject=True)
         cli('runs.stop', partition=first[0])
-    if loss == 'network':
+    if loss in ('freeze', 'network'):
         cli('runs.start', reject=True)
     wait(lambda: queue()['review_minute'] == minute, timeout=22)
     detection = time.monotonic() - began
-    if loss == 'network':
+    if loss == 'freeze':
+        time.sleep(max(0, 22 - detection))
+        docker('unpause', executor_id)
+    elif loss == 'network':
         time.sleep(max(0, 22 - detection))
         print(f'network: after 22s state={cli("runs.status")["state"]}, deliveries={len(rows())}', flush=True)
         assert rows() == first, 'Disconnected worker committed a second write'
         assert queue()['review_minute'] == minute
         docker('network', 'connect', '--alias', 'worker', network, executor_id)
     state = cli('runs.status')['state']
-    assert state == {'web':'cancelled', 'executor':'failed', 'scheduler':'unknown', 'network':'failed'}[loss], state
+    assert state == {'web':'cancelled', 'executor':'failed', 'scheduler':'unknown', 'network':'failed', 'freeze':'failed'}[loss], state
     cli('runs.start', reject=True)
     if loss == 'scheduler':
         # Fence any orphaned remote process before reconciling the sink.
@@ -180,6 +192,6 @@ with sqlite3.connect('file:/sink/out.db?mode=ro', uri=True) as db:
 if __name__ == '__main__':
     if not __debug__ or len(sys.argv) != 3:
         raise SystemExit('Run with STUDIO_IMAGE EXECUTOR_IMAGE and assertions enabled')
-    for loss in ('web', 'executor', 'scheduler', 'network'):
+    for loss in ('web', 'executor', 'scheduler', 'network', 'freeze'):
         with ExitStack() as cleanup:
             exercise(*sys.argv[1:], loss, cleanup)

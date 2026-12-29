@@ -26,14 +26,18 @@ def exercise(home, crash):
         parameters={}, **policy, last=pending[-1],
         queue=dict(checked_through=pending[-1], pending=pending)))))
     queue.chmod(0o600)
+    snapshot = queue.read_bytes()
     with sqlite3.connect(sink) as db:
-        db.execute('CREATE TABLE deliveries (partition TEXT)')
+        db.execute('CREATE TABLE deliveries (partition TEXT, slot INTEGER PRIMARY KEY)')
     (root / 'data_loaders/orders.py').write_text(f'''
 @data_loader
-def orders(*, execution_partition):
+def orders(*, execution_partition, pipelark_scheduled_minute):
     import os, sqlite3, time
     with sqlite3.connect("{sink}") as db:
-        db.execute("INSERT INTO deliveries VALUES (?)", (execution_partition,))
+        inserted = db.execute("INSERT INTO deliveries VALUES (?, ?) ON CONFLICT(slot) DO NOTHING",
+                              (execution_partition, pipelark_scheduled_minute))
+        if not inserted.rowcount:
+            return {{"orders": [{{"customer":"A","amount":42}}]}}
         if db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] > 1:
             return {{"orders": [{{"customer":"A","amount":42}}]}}
     if "{crash}" == "controller":
@@ -63,7 +67,7 @@ def orders(*, execution_partition):
         raise AssertionError('Timed out waiting for ' + condition.__name__)
 
     def deliveries():
-        return db.execute('SELECT partition FROM deliveries').fetchall()
+        return db.execute('SELECT partition, slot FROM deliveries ORDER BY slot').fetchall()
 
     def start():
         return subprocess.Popen(['pipelark', 'serve', root], env=env)
@@ -88,7 +92,7 @@ def orders(*, execution_partition):
         expected = [terminal, 'running'] if crash != 'controller' else ['running']
         assert [e['state'] for e in events] == expected, events
         assert all(e['scheduled_minute'] == minute for e in events)
-        assert deliveries() == [(events[0]['partition'],)]
+        assert deliveries() == [(events[0]['partition'], minute)]
         assert all(e['partition'] == deliveries()[0][0] for e in events)
         report = read('/api/schedule/daily_sales')
         assert report['queue']['pending'] == pending[1:]
@@ -98,7 +102,18 @@ def orders(*, execution_partition):
         reply = read('/mcp', dict(jsonrpc='2.0', id=1, method='tools/call',
                      params=dict(name='execute', arguments=dict(code='history'))))
         assert json.loads(reply['result']['content'][0]['text']) == events, reply
-        if crash != 'worker':
+        if crash == 'worker':
+            server.terminate()
+            server.wait(5)
+            queue.write_bytes(snapshot)
+            server = start()
+            until(lambda: read('/api/history')['events'][0]['state'] == 'completed')
+            replay = read('/api/history')['events'][0]
+            assert replay['partition'] != events[0]['partition']
+            assert replay['scheduled_minute'] == minute
+            assert deliveries() == [(events[0]['partition'], minute)]
+            print('Stale queue restored. Destination deduplicated two partitions for one minute.')
+        else:
             def cli(*args, data=None):
                 return subprocess.run(['pipelark', 'studio', *args], env=env, timeout=5,
                                       input=json.dumps(data), text=True, capture_output=True)
@@ -107,7 +122,7 @@ def orders(*, execution_partition):
             edit = ('schedules.set', 'daily_sales', '--input')
             wrong = cli(*edit, data={'input': dict(settings, acknowledge_minute=minute+1)})
             assert '409' in wrong.stderr, wrong.stderr
-            assert deliveries() == [(events[0]['partition'],)]
+            assert deliveries() == [(events[0]['partition'], minute)]
             if guarded:
                 del settings['hold_on_failure']  # Older clients omit this field.
             accepted = cli(*edit, data={'input': dict(settings, acknowledge_minute=minute)})
@@ -117,12 +132,13 @@ def orders(*, execution_partition):
             assert len(set(deliveries())) == 2
             after = read('/api/history')['events']
             assert after[2:] == events
+            assert deliveries()[1] == (after[0]['partition'], minute+1)
             assert [r['scheduled_minute'] for r in after[:2]] == [minute+1, minute+1]
             if guarded:
                 assert after[0]['state'] == 'completed', after
                 assert read('/api/schedule/daily_sales')['settings']['hold_on_failure']
             print('Manual and automatic starts held. Review released only the next scheduled minute.')
-        print(crash, 'one initial write, no replay, matching CLI, Studio and MCP events', flush=True)
+        print(crash, 'one initial write, matching CLI, Studio and MCP events', flush=True)
     finally:
         server.terminate()
         server.wait(5)

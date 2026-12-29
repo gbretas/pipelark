@@ -217,12 +217,18 @@ pub fn admit(
     if let Some(Json(values)) = values {
         overrides.extend(values);
     }
-    if overrides.contains_key("execution_partition") || overrides.contains_key("retry") {
+    if overrides.contains_key("execution_partition")
+        || overrides.contains_key("retry")
+        || overrides.contains_key("pipelark_scheduled_minute")
+    {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
-            "execution_partition and retry are assigned by the runtime",
+            "execution_partition, retry and pipelark_scheduled_minute are assigned by the runtime",
         )
             .into_response();
+    }
+    if let Some(minute) = scheduled_minute {
+        overrides.insert("pipelark_scheduled_minute".into(), minute.into());
     }
     let blocks = match plan::load(&revision.project.root, &id) {
         Ok(blocks) => blocks,

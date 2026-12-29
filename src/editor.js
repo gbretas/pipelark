@@ -238,8 +238,8 @@
     try {
       const values = JSON.parse(variables.value.trim() || '{}');
       if (!values || typeof values !== 'object' || Array.isArray(values)) throw Error();
-      if ('execution_partition' in values || 'retry' in values) {
-        output.textContent = 'Remove execution_partition and retry. Pipelark assigns these fields.';
+      if ('execution_partition' in values || 'retry' in values || 'pipelark_scheduled_minute' in values) {
+        output.textContent = 'Remove execution_partition, retry and pipelark_scheduled_minute. Pipelark assigns these fields.';
         return;
       }
     } catch {

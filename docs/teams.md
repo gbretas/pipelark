@@ -258,6 +258,10 @@ up the write at the destination. Manual and older events have no scheduled
 minute. The event timestamp records when the worker was started or finished,
 which may be later than the scheduled minute.
 
+After Beta 9, native blocks can also use the
+[original scheduled minute](languages.md#stable-keys-for-scheduled-writes-after-beta-9)
+to deduplicate a replay after restoring an older queue snapshot.
+
 For example, in MCP Code Mode, use
 `history.filter(e => e.pipeline === "daily_sales" && e.scheduled_minute === 30000000)`.
 A start without a terminal result can mean an interrupted controller or

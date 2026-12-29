@@ -2027,8 +2027,8 @@ async function submit(action) {
     try {
       const values = JSON.parse(body);
       if (!values || typeof values !== 'object' || Array.isArray(values)) throw Error();
-      if ('execution_partition' in values || 'retry' in values) {
-        $('variableError').textContent = 'Remove execution_partition and retry. Pipelark assigns these fields.';
+      if ('execution_partition' in values || 'retry' in values || 'pipelark_scheduled_minute' in values) {
+        $('variableError').textContent = 'Remove execution_partition, retry and pipelark_scheduled_minute. Pipelark assigns these fields.';
         variables.focus();
         return;
       }
@@ -2174,7 +2174,7 @@ function editFields(target, error) {
       const key = name.value;
       function reject(field,message) { $('paramsError').textContent = message; field.focus(); }
       if (!key.trim() || Object.hasOwn(values,key)) return reject(name,'Give each field a unique name.');
-      if (['execution_partition','retry','__pipelark_trigger'].includes(key)) return reject(name,'This name is reserved by the runner.');
+      if (['execution_partition','retry','pipelark_scheduled_minute','__pipelark_trigger'].includes(key)) return reject(name,'This name is reserved by the runner.');
       let value = input.value;
       if (type.value !== 'Text') {
         try { value = JSON.parse(value); }

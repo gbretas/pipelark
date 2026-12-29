@@ -171,6 +171,38 @@ parameters in the block or check. For example, `def scale(rows, *, factor, offse
 receives the upstream rows and the run variable `factor`. The default for `offset`
 applies when the variable is absent.
 
+### Stable keys for scheduled writes (after Beta 9)
+
+Native scheduled blocks receive `pipelark_scheduled_minute`, the integer
+Unix minute originally queued, including delayed starts. It matches
+`scheduled_minute` in History. Manual runs omit it. Rename any existing
+variable with this reserved name before upgrading. Studio rejects it in
+saved parameters and run requests, and the native runner ignores defaults
+with that name. Upgrade the scheduler and workers before relying on it.
+
+For a destination with one delivery per pipeline per minute, enforce a
+unique constraint on `(pipeline, scheduled_minute)`. For multiple exporters
+or multiple rows include the exporter and business key as appropriate.
+For example, a scheduled-only Python exporter using SQLite can write:
+
+```python
+@data_exporter
+def deliver(total, *, pipeline_uuid, pipelark_scheduled_minute):
+    import sqlite3
+    with sqlite3.connect("deliveries.db") as db:
+        db.execute(
+            "INSERT INTO totals (pipeline, scheduled_minute, total) VALUES (?, ?, ?) "
+            "ON CONFLICT(pipeline, scheduled_minute) DO NOTHING",
+            (pipeline_uuid, pipelark_scheduled_minute, total),
+        )
+```
+
+This requires an existing table with that constraint. All writers must
+reach the same database. Use a transaction for related writes. This example
+keeps the first total on replay, so reconcile corrections separately.
+A manual run lacks the required argument and fails before writing.
+Keep `execution_partition` for tracing individual attempts.
+
 The project directory and its parent are on the Python import path. For a
 project named `demo`, import a helper as `from helpers import clean` or
 `from demo.helpers import clean`. Use the same import path throughout the

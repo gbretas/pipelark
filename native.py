@@ -363,6 +363,8 @@ def main(project, pipeline, partition):
     os.chdir(root)
     sys.path[:0] = [str(root), str(root.parent)]
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
+    if 'pipelark_scheduled_minute' not in overrides:
+        variables.pop('pipelark_scheduled_minute', None)
     if '__pipelark_trigger' in variables:
         raise ValueError('Saved triggers require the Mage runtime')
     with sql_sessions() as sessions:

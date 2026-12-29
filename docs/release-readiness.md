@@ -52,6 +52,27 @@ Restore the previous known-good release and configuration. Confirm the
 last successful partition directly at the destination before re-enabling
 exactly one scheduler. Never infer that a failed worker made no writes.
 
+## Scheduled write recovery after Beta 9
+
+On local ARM64 in isolated Docker containers, `tests/stress_partial_write.py`
+restored an old queue after SQLite committed and the worker exited.
+Two different partitions reached the same scheduled minute. A unique
+destination key and conflict handling preserved the first row. CLI, Studio
+and MCP agreed on the initial failed run. The other cases covered controller
+loss, guarded worker failure and cancellation. `tests/stress_operations.py`
+rejected forged minutes on both schedule edits and manual starts through
+CLI, HTTP MCP and the stdio bridge.
+
+In `tests/stress_split_recovery.py`, with failure holds enabled, review
+appeared after 11.67 s for a paused executor and 11.46 s for a network
+disconnect. Each remained interrupted for at least 22 s. The freeze case
+used a unique key on the delayed write. The network case left the delayed
+write unguarded and still observed one row. Web, scheduler and executor
+loss also passed. Each case released only the next minute after review.
+These are single-host observations. A suspended process cannot enforce a
+deadline until it runs again. Fence the previous writer before releasing
+a hold. No cross-host or exactly-once guarantee follows from this exercise.
+
 ## Development candidate evidence
 
 Revision [6af1c4d](https://github.com/gbretas/pipelark/commit/6af1c4d1c2e2c32fdad27417fd9a27eef640a96b)
