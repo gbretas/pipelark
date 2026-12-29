@@ -130,6 +130,12 @@ heartbeat. A quiet Python block can continue as long as the controller
 keeps sending heartbeats. These timers assume the supervisor can run.
 A suspended VM or delayed packets can change the actual detection time.
 
+In source builds after Beta 10, a separate Unix supervisor checks every
+25 ms whether its parent `pipelark worker` is still present. If that
+process dies, the supervisor stops the local Python process group. This
+requires upgrading the executor. It cannot stop detached tasks or undo
+writes already handed to another service.
+
 The SSH client also uses a three-second server check interval with three
 missed responses allowed. The bundled SSH server uses the matching client
 checks. A custom SSH daemon has its own settings. The controller may report

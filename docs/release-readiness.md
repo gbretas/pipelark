@@ -704,3 +704,17 @@ Both Mage with `--test` and native Pipelark rejected the same total before
 export. For each cutover, record the actual validation policy of the source
 scheduler and compare both accepted and rejected deliveries. This check
 does not establish production schedule parity or undo earlier side effects.
+
+### Executor process loss after Beta 10
+
+On macOS the [worker interruption drill](../tests/stress_worker_loss.py)
+used a temporary file and the worker protocol over local pipes. At
+`f5e33df`, killing `pipelark worker` after a flushed write allowed Python
+to append another record one second later. With parent supervision, only
+the first record remained after executor loss, a closed input stream or
+an acknowledged stop. A normal run still appended both records.
+
+This isolates process loss from transport failure. Repeat on the candidate
+executor hosts with SSH, a durable test destination and the intended
+transaction boundaries before cutover. Acknowledging a stop does not
+reconcile the first write.
