@@ -9,10 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
-from tempfile import TemporaryDirectory
 
 
 LANGUAGES = {
@@ -151,14 +148,24 @@ def compiler_env(language):
 
 
 @cache
+def external_tools():
+    import shutil
+    import subprocess
+    from tempfile import TemporaryDirectory
+    return shutil.which, subprocess, TemporaryDirectory
+
+
+@cache
 def pinned_tool(language, version):
+    which, subprocess, _ = external_tools()
+
     try:
         registry = json.loads(os.environ.get('PIPELARK_TOOLCHAINS', '{}'))
     except ValueError:
         raise ValueError('Invalid PIPELARK_TOOLCHAINS JSON') from None
     versions = registry.get(language) if isinstance(registry, dict) else None
     tool = versions.get(version) if isinstance(versions, dict) else None
-    if not isinstance(tool, str) or not Path(tool).is_absolute() or not shutil.which(tool):
+    if not isinstance(tool, str) or not Path(tool).is_absolute() or not which(tool):
         raise ValueError(f'Set an absolute executable path for {language} {version} in PIPELARK_TOOLCHAINS')
 
     if language == 'go':
@@ -174,6 +181,8 @@ def pinned_tool(language, version):
 
 
 def execute_external(root, path, language, tool, inputs, variables):
+    _, subprocess, TemporaryDirectory = external_tools()
+
     try:
         data = json.dumps({'inputs': inputs, 'variables': variables}, allow_nan=False, separators=(',', ':'))
     except (TypeError, ValueError) as error:
@@ -221,7 +230,8 @@ def prepare_block(root, block, toolchains, parents):
     if language in ('go', 'rust') and language in toolchains:
         tool = pinned_tool(language, toolchains[language])
     else:
-        tool = shutil.which(command)
+        which, _, _ = external_tools()
+        tool = which(command)
         if not tool:
             raise ValueError(f'{uuid} requires {command} on PATH for {language}')
     return partial(execute_external, root, path, language, tool)
@@ -291,9 +301,12 @@ def main(project, pipeline, partition):
     with open(os.devnull) as empty:
         os.dup2(empty.fileno(), 0)
     root = Path(project).resolve()
+    overrides, inputs, defaults, blocks, toolchains = json.loads(commands.readline())
+    # Resolve standard library tools before adding project modules to the import path.
+    if any(b.get('language') not in (None, '', 'python', 'sql') for b in blocks.values()):
+        external_tools()
     os.chdir(root)
     sys.path[:0] = [str(root), str(root.parent)]
-    overrides, inputs, defaults, blocks, toolchains = json.loads(commands.readline())
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
     if '__pipelark_trigger' in variables:
         raise ValueError('Saved triggers require the Mage runtime')
