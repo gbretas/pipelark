@@ -261,6 +261,7 @@ impl Project {
             .env_remove("PIPELARK_TOKEN_FILE")
             .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
             .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
+            .env_remove("PIPELARK_SMTP_CA_FILE")
             .env_remove("PIPELARK_ALERTS_FILE")
             .env_remove("PIPELARK_SSH_HOME")
             .env_remove("PIPELARK_INTERNAL_TOKEN")
@@ -428,6 +429,7 @@ async fn remote_worker(
         .env_remove("PIPELARK_TOKEN_FILE")
         .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
         .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
+        .env_remove("PIPELARK_SMTP_CA_FILE")
         .env_remove("PIPELARK_ALERTS_FILE")
         .env_remove("PIPELARK_SSH_HOME")
         .env_remove("PIPELARK_INTERNAL_TOKEN")
@@ -559,6 +561,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             "PIPELARK_MCP_ADMIN",
             "PIPELARK_TWILIO_TOKEN_FILE",
             "PIPELARK_SMTP_PASSWORD_FILE",
+            "PIPELARK_SMTP_CA_FILE",
             "PIPELARK_ALERTS_FILE",
             "PIPELARK_SSH_HOME",
             "PIPELARK_ACCESS_FILE",

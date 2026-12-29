@@ -42,12 +42,30 @@ sys.exit(2 if 'smtp' in channels else 0)
         queue, = (home/'state/history').glob('*.alerts.json')
         assert not queue.stat().st_mode & 0o077
         assert all(s not in queue.read_text() for s in ['private-marker','example.org','12025550100'])
-        assert mcp('alerts.get')['queue'] == {'pending':1, 'failed':0}
+        assert mcp('alerts.get')['queue'] == {'pending':1, 'failed':0, 'exhausted':[]}
     items = json.loads(queue.read_text())
     assert items[0]['attempts'] == 1
     items[0]['due'] = 0
     queue.write_text(json.dumps(items))
     with server(home, 'write', restore=True, config=settings) as (cli, mcp, bridge):
-        wait(lambda: cli('alerts.get')['queue'] == {'pending':0, 'failed':0})
+        wait(lambda: cli('alerts.get')['queue'] == {'pending':0, 'failed':0, 'exhausted':[]})
         assert (home/'attempts').read_text().splitlines() == ['smtp,sms','sms']
     print('PASS persisted failed SMS only, restart, no SMTP replay, private metadata')
+
+    items[0]['attempts'] = 5
+    queue.write_text(json.dumps(items))
+    with server(home, 'write', restore=True, config=settings) as (cli, mcp, bridge):
+        alert, = cli('alerts.get')['queue']['exhausted']
+        assert alert['sms'] and not alert['smtp'] and alert['same_destination']
+        data = dict(id=alert['id'])
+        original = config.read_text()
+        config.write_text(original.replace('12025550101', '12025550102'))
+        assert not mcp('alerts.get')['queue']['exhausted'][0]['same_destination']
+        cli('alerts.retry', input=data, fail=True)
+        config.write_text(original)
+        result = bridge('alerts.retry', input=data)
+        assert result['queued'] and result['id'] != alert['id']
+        mcp('alerts.retry', input=data, fail=True)
+        wait(lambda: json.loads(queue.read_text()) == [])
+        assert (home/'attempts').read_text().splitlines() == ['smtp,sms','sms','sms']
+    print('PASS operator retry, recipient binding and stale retry rejection')

@@ -18,7 +18,7 @@ Use the workspace served by native Pipe Studio at 127.0.0.1:7788.
   blocks.show <id> --input     blocks.edit <id> --input
   schedules.get <id>           schedules.set <id> --input
   connections.list             connections.check --input
-  alerts.get                   alerts.set --input
+  alerts.get                   alerts.set --input           alerts.retry --input
   ssh.list                     ssh.generate --input
   ssh.register --input         git.sync
 

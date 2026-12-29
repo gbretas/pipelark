@@ -126,6 +126,7 @@ def exercise():
             request('runs.start', pipeline, fail=True)
             request('schedules.get', pipeline, fail=True)
             request('alerts.get', fail=True)
+            request('alerts.retry', input={'id':'old'}, fail=True)
             request('connections.list', fail=True)
             request('connections.check', alias='internal', fail=True)
             request('ssh.list', fail=True)

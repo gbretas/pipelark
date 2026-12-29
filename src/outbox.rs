@@ -60,10 +60,37 @@ fn update<T>(path: &Path, edit: impl FnOnce(&mut Vec<Alert>) -> Result<T>) -> Re
     Ok(result)
 }
 
-pub fn status(p: &Project) -> Result<Value> {
+pub fn status(p: &Project, target: &str) -> Result<Value> {
     let items = load(&history::history_path(&p.workspace)?.with_extension("alerts.json"))?;
-    let failed = items.iter().filter(|a| a.attempts >= MAX_ATTEMPTS).count();
-    Ok(json!({"pending":items.len()-failed,"failed":failed}))
+    let failed: Vec<_> = items.iter().filter(|a| a.attempts >= MAX_ATTEMPTS).map(|a| json!({
+        "id":a.id, "pipeline":a.event["pipeline"], "partition":a.event["partition"],
+        "state":a.event["state"], "block":a.event["block"], "same_destination":a.target==target,
+        "smtp":a.channels & 1 != 0, "sms":a.channels & 2 != 0
+    })).collect();
+    Ok(json!({"pending":items.len()-failed.len(),"failed":failed.len(),"exhausted":failed}))
+}
+
+pub fn retry(p: &Project, id: &str, target: &str) -> Result<Value> {
+    let path = history::history_path(&p.workspace)?.with_extension("alerts.json");
+    let owner = lock(&path.with_extension("sender-lock"))?;
+    ensure!(
+        owner.try_lock().is_ok(),
+        "Delivery in progress. Refresh alerts and try again."
+    );
+    update(&path, |items| {
+        let item = items
+            .iter_mut()
+            .find(|a| a.id == id && a.attempts >= MAX_ATTEMPTS)
+            .ok_or_else(|| anyhow::anyhow!("Alert is no longer exhausted. Refresh alerts."))?;
+        ensure!(
+            item.target == target,
+            "Delivery destination changed. Check the original configuration."
+        );
+        item.id = crate::partition();
+        item.attempts = 0;
+        item.due = now();
+        Ok(json!({"queued":true,"id":item.id}))
+    })
 }
 
 pub fn enqueue(p: &Project, event: Value, target: String, channels: u8) -> Result<()> {

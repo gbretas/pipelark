@@ -56,6 +56,13 @@ export PIPELARK_TWILIO_TOKEN_FILE=/run/secrets/twilio-token
 pipelark serve /absolute/path/to/project
 ```
 
+For an internal SMTP relay, set `PIPELARK_SMTP_CA_FILE` to the absolute
+path of a trusted, read-only PEM CA bundle on the controller. This replaces
+the default trust roots for SMTP only. The relay hostname must match its
+certificate. Missing or invalid bundles fail email delivery before login.
+Leave it unset to use system roots. Twilio always uses its own default TLS
+context.
+
 Use an integer from 1 to 604800 for `stall_seconds`. With
 `PIPELARK_ALERTS_FILE` unset, the progress warning uses 900 seconds and
 direct delivery is off. To change only the threshold, set `stall_seconds`
@@ -97,7 +104,25 @@ Check the partition before taking action. Changing channel settings blocks
 old messages from going to a new destination. The retry budget still applies.
 
 Check **Delivery queue** in Studio or `alerts.get` through the authorized
-CLI or MCP client. Monitor stderr independently for disk and queue failures.
+CLI or MCP client. Review the provider receipt for each exhausted notification
+before selecting **Retry**. A duplicate is possible if the provider accepted
+the message but the response was lost.
+
+For a terminal session, copy the ID from `queue.exhausted` and run the
+following commands against the same Studio.
+
+```sh
+pipelark studio alerts.get
+printf '%s\n' '{"input":{"id":"REPLACE_WITH_ALERT_ID"}}' | pipelark studio alerts.retry --input
+```
+
+MCP operators can submit `alerts.retry` with the same `input` through
+Code Mode. The action starts a new retry cycle for the outstanding channels
+only. It replaces the ID to prevent reuse and never starts the pipeline.
+A changed destination, a pending notification or a busy sender prevents
+the retry. Team clients and recovery controllers cannot trigger delivery.
+
+Monitor stderr independently for disk and queue failures.
 At 1,000 entries, including exhausted ones, new alerts are rejected and
 logged. To clear exhausted entries, stop all senders, back up the private
 queue, investigate undelivered events and remove only records with

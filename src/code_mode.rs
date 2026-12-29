@@ -93,7 +93,8 @@ fn actions() -> Vec<&'static str> {
     if operations::admin() {
         fields.extend(["connections.list lists aliases on this controller without connection strings",
         "connections.check requires alias to open one connection for SELECT 1 on the controller",
-        "alerts.get shows configured delivery channels",
+        "alerts.get shows delivery channels, queue counts and exhausted alerts",
+        "alerts.retry requires input {id} from alerts.get queue.exhausted. Retry only after checking provider acceptance. May duplicate a notification. Does not run the pipeline.",
         "alerts.set requires input {stall_seconds,email?,phone?} for configured channels",
         "ssh.list shows public keys and workers",
         "ssh.generate requires input {name} for a new Ed25519 key",

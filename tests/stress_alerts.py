@@ -124,4 +124,11 @@ if __name__ == "__main__":
             os.environ[f"PIPELARK_{name}_FILE"] = str(path)
         deliveries(smtp, secure, https)
         failures(smtp, https)
+        bad = Path(tmp) / 'invalid.pem'
+        bad.write_text('invalid')
+        with patch.dict(os.environ, PIPELARK_SMTP_CA_FILE=str(bad)):
+            https.return_value.getresponse.return_value.__enter__.return_value.status = 201
+            assert send({"smtp": SMTP, "sms": SMS}) == 1
+            smtp.assert_not_called()
+            verify_tls(https.call_args.kwargs)
     print("PASS 24 dual-channel alerts, TLS, timeout isolation, redirects and invalid inputs")

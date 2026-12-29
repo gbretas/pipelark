@@ -80,11 +80,14 @@ pub async fn settings(State((p, _)): State<(Project, Runs)>) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     match file(&p.workspace) {
-        Ok(Some((_, c))) => Json(json!({"enabled":true,"config":{"stall_seconds":c.stall_seconds,"smtp":c.smtp.map(|s|json!({"to":s.to})),"sms":c.sms.map(|s|json!({"to":s.to}))},
-          "queue":crate::outbox::status(&p).ok(),
+        Ok(Some((_, c))) => {
+            let queue = crate::outbox::status(&p, &target(&c)).ok();
+            Json(json!({"enabled":true,"config":{"stall_seconds":c.stall_seconds,"smtp":c.smtp.map(|s|json!({"to":s.to})),"sms":c.sms.map(|s|json!({"to":s.to}))},
+          "queue":queue,
           "smtp_secret":env::var_os("PIPELARK_SMTP_PASSWORD_FILE").is_some(),
           "sms_secret":env::var_os("PIPELARK_TWILIO_TOKEN_FILE").is_some()}))
-        .into_response(),
+        .into_response()
+        }
         Ok(None) => Json(json!({"enabled":false})).into_response(),
         Err(_) => (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -171,6 +174,13 @@ fn target(config: &Config) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+pub fn retry(p: &Project, id: &str) -> Result<serde_json::Value> {
+    let Some((_, config)) = file(&p.workspace)? else {
+        anyhow::bail!("Delivery is disabled");
+    };
+    crate::outbox::retry(p, id, &target(&config))
+}
+
 pub async fn deliver(p: &Project, item: &crate::outbox::Alert) -> u8 {
     let Ok(Some((_, mut config))) = file(&p.workspace) else {
         return item.channels;
@@ -196,6 +206,7 @@ pub async fn deliver(p: &Project, item: &crate::outbox::Alert) -> u8 {
     for key in [
         "PATH",
         "PIPELARK_SMTP_PASSWORD_FILE",
+        "PIPELARK_SMTP_CA_FILE",
         "PIPELARK_TWILIO_TOKEN_FILE",
     ] {
         if let Some(value) = env::var_os(key) {
