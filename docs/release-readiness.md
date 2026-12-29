@@ -148,3 +148,31 @@ passed. The following observations came from an isolated checkout at this revisi
 The ECS test shared one kernel and filesystem. It did not exercise AWS
 networking, IAM, Secrets Manager, EFS lock recovery or a live rolling
 update. Keep these layouts in evaluation until validated in your account.
+
+## Beta 3 evidence
+
+[Beta 3](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.3)
+uses commit `0d171f0b3d2c5a39672d00bee092faaf3b9cd121`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52559224810) and
+[commit checks](https://github.com/gbretas/pipelark/actions/runs/52559224357)
+passed. The following checks used a clean clone and disposable data.
+
+| Area | Observed result |
+| --- | --- |
+| Studio | 20 Chromium cases passed. A separate browser session changed the inactivity threshold, saw the warning and stage durations, and cancelled the run at mobile width. The [screenshot](run-overview.png) uses a one-second threshold and intentional delays. |
+| Alerts | 24 synthetic dual-channel events used simulated SMTP and Twilio. An offline controller sent one stall event and one failure event for a delayed failing block to a local capture process. Neither included the exception text. |
+| SSH | A server-generated identity and verified host key dispatched scheduled and manual work in an offline container. A cancelled worker and its subprocess produced no delayed writes. |
+| Git | Studio pushed an edit to a disposable origin. An in-flight SSH job retained its old helper after a fast-forward, a new job used the update and a revert restored the original result. A missing commit was rejected. |
+| Recovery | A pending start survived restart once. Neither worker loss nor controller loss replayed a committed SQLite write. A stalled PostgreSQL operation was bounded at 7.02 s. Restoring two events and grants took 0.22 s in the disposable database. |
+| Compatibility | 13 synthetic comparisons with Mage passed. A 30-round Linux run passed 628 checks including failure, cancellation and Studio/MCP history agreement. |
+
+Delivery to live providers, separate cloud hosts, EFS lock recovery and real
+warehouse workloads remain unverified. An inactivity warning does not prove
+a block is dead. Use independent monitoring for controller outages. These
+checks do not authorize a production cutover.
+
+The [binary workflow](https://github.com/gbretas/pipelark/actions/runs/52559611808)
+passed on all three platforms. Downloaded archives matched their SHA-256
+files. The published installer ran in a temporary directory on Apple
+Silicon. CLI, Studio and MCP reported 0.1.0-beta.3. The installed package
+also passed missing-secret handling, live warning and cancellation checks.

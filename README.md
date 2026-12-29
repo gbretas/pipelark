@@ -33,6 +33,8 @@ pausing its schedule. Configure [SMTP and Twilio alerts](docs/alerts.md)
 to hear about failures and missing progress when the browser is closed.
 Use [SSH executors](docs/ssh-keys.md) to run blocks on a separate machine.
 
+![Live monitor showing a slow block, stage durations and the P95 of three synthetic runs](docs/run-overview.png)
+
 ## One graph, six languages
 
 Load records with **SQL**, transform them in **Python** and pass the result
@@ -86,7 +88,7 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
 ## Quickstart
 
-**[Download the Beta 2 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.2)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 3 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.3)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
