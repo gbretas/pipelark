@@ -116,13 +116,15 @@ impl Runs {
         self.schedule.as_ref()?.live_path(id).map(Live)
     }
     pub fn can_start(&self, id: &str) -> bool {
-        self.permits.available_permits() > 0
-            && !self
-                .latest
-                .lock()
-                .unwrap()
-                .get(id)
-                .is_some_and(|run| matches!(run.state, "running" | "stopping"))
+        self.permits.available_permits() > 0 && !self.active(id)
+    }
+
+    pub fn active(&self, id: &str) -> bool {
+        self.latest
+            .lock()
+            .unwrap()
+            .get(id)
+            .is_some_and(|run| matches!(run.state, "running" | "stopping"))
     }
 
     pub fn reserve(&self) -> Result<OwnedSemaphorePermit, TryAcquireError> {
@@ -200,6 +202,13 @@ pub fn admit(
     } else {
         None
     };
+    if scheduled_minute.is_none() && runs.schedule.as_ref().is_some_and(|s| s.held(&id)) {
+        return (
+            StatusCode::CONFLICT,
+            "Scheduled start in progress or awaiting review. Check the schedule.",
+        )
+            .into_response();
+    }
     let mut overrides = runs
         .schedule
         .as_ref()
@@ -334,6 +343,9 @@ pub fn admit(
             Ok(crate::Outcome::Cancelled) => ("cancelled", format!("Stopped {id}")),
             Err(e) => ("failed", format!("{id} · {e:#}")),
         };
+        if let (Some(store), Some(minute)) = (&runs.schedule, scheduled_minute) {
+            store.finish(&id, minute).await;
+        }
         let state = outcome.0;
         let last_block = {
             let mut latest = runs.latest.lock().unwrap();

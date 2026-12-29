@@ -51,6 +51,8 @@ struct Queue {
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Schedule {
+    #[serde(default, skip_serializing)]
+    acknowledge_minute: Option<i64>,
     enabled: bool,
     times: Vec<String>,
     days: Vec<i32>,
@@ -226,7 +228,6 @@ impl Store {
                         .is_none_or(|&m| Some(m) <= s.last && Some(m) <= s.queue.checked_through),
                 "Invalid schedule queue"
             );
-            // The next handoff overwrites this marker, so leave a trace in the log.
             if startup && let Some(minute) = s.queue.last_uncertain {
                 eprintln!("Unconfirmed scheduled start for {id} at minute {minute}. Check History");
             }
@@ -301,6 +302,35 @@ impl Store {
         state.unsaved = false;
         Ok(())
     }
+    pub fn held(&self, id: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .entries
+            .get(id)
+            .is_some_and(|s| s.queue.last_uncertain.is_some())
+    }
+
+    pub async fn finish(&self, id: &str, minute: i64) {
+        let _guard = self.dispatch.lock().await;
+        for _ in 0..20 {
+            if let Ok(_transaction) = self.transaction() {
+                let mut state = self.state.lock().unwrap();
+                if let Some(s) = state.entries.get_mut(id)
+                    && s.queue.last_uncertain == Some(minute)
+                {
+                    s.queue.last_uncertain = None;
+                    if let Err(error) = self.save(&mut state) {
+                        eprintln!("Cannot persist schedule completion for {id}: {error}");
+                    }
+                }
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        eprintln!("Cannot clear scheduled start for {id} at minute {minute}. Check History");
+    }
+
     pub fn defaults(&self, id: &str) -> Map<String, Value> {
         self.state
             .lock()
@@ -339,7 +369,8 @@ impl Store {
                 s.scan(now, &mut available)?;
                 changed = true;
             }
-            if let Some(&minute) = s.queue.pending.front()
+            if s.queue.last_uncertain.is_none()
+                && let Some(&minute) = s.queue.pending.front()
                 && minute <= now
             {
                 ready.push((s.queue.last_attempt_at, minute, id.clone()));
@@ -370,13 +401,17 @@ impl Store {
         // Serialize edits with admission. admit() reads defaults under the state lock.
         let _guard = self.dispatch.lock().await;
         let _transaction = self.transaction()?;
-        let (minute, previous) = {
+        let minute = {
             let mut state = self.state.lock().unwrap();
             let Some(s) = state.entries.get_mut(id) else {
                 return Ok(());
             };
             let q = &mut s.queue;
-            let Some(&minute) = q.pending.front().filter(|_| s.enabled) else {
+            let Some(&minute) = q
+                .pending
+                .front()
+                .filter(|_| s.enabled && q.last_uncertain.is_none())
+            else {
                 return Ok(());
             };
             let now = now_seconds();
@@ -393,7 +428,7 @@ impl Store {
                 state.entries.get_mut(id).unwrap().queue = before;
                 return Err(error);
             }
-            (minute, before.last_uncertain)
+            minute
         };
         let status = runs::admit(
             runs.clone(),
@@ -407,7 +442,9 @@ impl Store {
         .status();
         let mut state = self.state.lock().unwrap();
         let q = &mut state.entries.get_mut(id).unwrap().queue;
-        q.last_uncertain = previous;
+        if status != StatusCode::ACCEPTED {
+            q.last_uncertain = None;
+        }
         q.last_status = Some(status.as_u16());
         match status {
             StatusCode::CONFLICT => q.pending.push_front(minute),
@@ -445,7 +482,7 @@ pub async fn settings(
     access: Option<Extension<Access>>,
     update: Option<Json<Schedule>>,
 ) -> Response {
-    let Some(store) = runs.schedule else {
+    let Some(store) = &runs.schedule else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if access.is_some_and(|a| !a.allows(&id, "run") || !a.allows(&id, "schedule")) {
@@ -477,9 +514,23 @@ pub async fn settings(
     };
     let mut state = store.state.lock().unwrap();
     let mut current = state.entries.get(&id).cloned().unwrap_or_default();
+    let review = current
+        .queue
+        .last_uncertain
+        .filter(|_| !runs.active(&id) && store.run_lock(&id).is_ok());
     if let Some(Json(mut s)) = update {
         if s.revision != current.revision {
             return (StatusCode::CONFLICT, "Schedule changed. Reopen settings.").into_response();
+        }
+        if let Some(minute) = s.acknowledge_minute.take() {
+            if review != Some(minute) {
+                return (
+                    StatusCode::CONFLICT,
+                    "Review the current scheduled start first.",
+                )
+                    .into_response();
+            }
+            current.queue.last_uncertain = None;
         }
         s.times.sort();
         s.times.dedup();
@@ -556,6 +607,7 @@ pub async fn settings(
     }
     let mut settings = json!(current);
     let mut queue = settings.as_object_mut().unwrap().remove("queue").unwrap();
+    queue["review_minute"] = json!(review);
     queue["depth"] = json!(current.queue.pending.len());
     queue["unsaved"] = json!(state.unsaved);
     Json(json!({

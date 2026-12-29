@@ -86,7 +86,7 @@ only on the command line. Keep secrets out of parameters and settings.
 | `blocks.show <id>` | `{"input":{"block":"orders"}}` |
 | `blocks.edit <id>` | `input` with `block` and `edit`, as shown below |
 | `schedules.get <id>` | None |
-| `schedules.set <id>` | Pass the [schedule](teams.md#manage-a-local-schedule) `settings` object as `input`, retaining its numeric `revision`. |
+| `schedules.set <id>` | Pass the [schedule](teams.md#manage-a-local-schedule) `settings` object as `input`, retaining its numeric `revision`. For a held run, follow the [review procedure](teams.md#queue-limits-and-recovery). |
 | `connections.list` | None. Lists controller aliases and drivers. |
 | `connections.check` | `{"alias":"warehouse"}` for a [fixed connectivity check](connections.md#check-connectivity-from-studio) |
 | `alerts.get`, `ssh.list` | None |

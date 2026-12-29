@@ -198,18 +198,37 @@ The scheduler requires native Pipe Studio on macOS or Linux.
   changes during dispatch, only a `409` conflict returns the start to the
   queue. Manual requests still return conflicts directly.
 
-**A crash can lose a start.** Before handing off a slot, Studio removes it
-from the queue and saves it as uncertain. If Studio stops before recording
-the response, it never automatically retries that slot. Check History, the
-worker and downstream writes before starting it manually. An accepted run
-can still fail or be interrupted. The scheduler neither retries failed runs
-nor resumes workers. Use idempotent writes where possible.
+**Interrupted scheduled runs require review in builds after Beta 4.**
+Before dispatch, the scheduler removes the minute from the queue and
+persists it as `last_uncertain`. It keeps that marker until it observes
+a terminal outcome. If the controller dies during this interval, later
+scheduled starts stay queued and manual starts through Studio return
+a conflict for this pipeline. Other pipelines continue. Queue limits and
+expiry still apply. The standalone `pipelark run` command bypasses Studio.
 
-- At startup, Studio logs the last unconfirmed start of each pipeline to
-  stderr. The queue keeps only the most recent one, so retain these logs.
-- A worker can outlive a crashed Studio and finish its current block. Studio
-  cannot detect it after a restart and may dispatch the next pending start.
-  Stop leftover local and remote workers before restarting.
+1. In **Schedule**, look for **Review required**. A worker can outlive
+   the controller. Check local and remote processes and stop any leftover
+   worker before releasing the hold.
+2. Match the scheduled minute and partition against History and inspect
+   committed writes at the destination. A missing terminal event cannot
+   tell you whether the write succeeded. Reconcile partial results first.
+3. Choose **Confirm review**. This never retries the interrupted minute.
+   Later queued starts may run immediately. To keep the schedule disabled,
+   pause it before confirming. Pausing clears waiting starts.
+
+From the CLI, run `pipelark studio schedules.get daily_sales`. After review,
+copy its current `settings` object and add `acknowledge_minute` equal to
+the exact integer from `queue.review_minute`. Pass that object as
+`{"input": ...}` on stdin to `pipelark studio schedules.set daily_sales --input`.
+MCP uses the same input with action `schedules.set` and the pipeline ID.
+A stale revision, a different minute or a still-active run rejects the
+acknowledgment. Never automate the acknowledgment on restart.
+
+A reported worker failure ends the hold and can still leave partial
+writes. The scheduler never retries the failed slot. Check the destination
+before rerunning. This guard covers scheduled starts through the controller.
+It cannot infer missing markers for runs accepted by older releases.
+
 - If the clock moves back, Studio waits until it passes `checked_through`
   instead of repeating minutes. If the clock had run more than 24 hours
   ahead, correct it, then pause and resume the schedule. Check History first:
@@ -243,7 +262,8 @@ tracks the last matching minute, even when the queue was full.
 | --- | --- |
 | `depth`, `pending`, `checked_through` | Count, waiting Unix minutes and last minute scanned. |
 | `last_attempt_at`, `last_status` | Most recent dispatch time in Unix **seconds** and HTTP response code. A missing response leaves the code null. |
-| `last_accepted`, `last_rejected`, `last_uncertain` | Most recent scheduled Unix minute for each outcome, or null. A `202` confirms admission only. |
+| `last_accepted`, `last_rejected` | Most recent scheduled Unix minute for each outcome, or null. A `202` confirms admission only. |
+| `last_uncertain`, `review_minute` | The outstanding minute and the minute requiring operator review. During execution only the first is set. |
 | `dropped`, `cancelled` | Cumulative expired or overflowed starts, and starts cleared by a pause or edit. Minutes outside the recovery window are never scanned or counted. |
 | `unsaved` | The workspace has a pending storage write. Studio stops dispatching until a save succeeds. Check stderr, permissions and free space. |
 

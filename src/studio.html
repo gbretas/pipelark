@@ -574,6 +574,10 @@ pipelark dev --cwd sales-demo</textarea>
             <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
             <small id="scheduleSummary"></small>
             <small id="queueSummary" hidden></small>
+            <div id="scheduleReview" hidden>
+              <p id="reviewDetails"></p>
+              <button id="ackSchedule">Confirm review</button>
+            </div>
             <div class="row spread"><button id="scheduleEdit">Edit schedule</button><button id="scheduleToggle"></button></div>
           </div>
           <div class="options">
@@ -1871,6 +1875,19 @@ async function loadSchedule(p, refresh = false) {
     const days = schedule.days.length === 7 ? 'Daily' : schedule.days.map(i => weekdays[i]).join(' ');
     $('scheduleSummary').textContent = (schedule.times.length ? days + ' · ' + schedule.times.join(', ') : 'No start times') + ' · ' + zone;
     const queue = result.queue || schedule.queue;
+    const review = queue?.review_minute;
+    $('scheduleReview').hidden = review == null;
+    if (review != null) {
+      $('scheduleState').textContent = 'Review required';
+      $('scheduleState').dataset.state = 'failed';
+      const stamp = new Date(review * 60000).toISOString().slice(0,16).replace('T',' ') + ' UTC';
+      $('reviewDetails').textContent = 'Starts are on hold. Check the worker, history and destination for ' + stamp + ' before releasing the queue.';
+      $('ackSchedule').onclick = () => {
+        if (confirm('Have you verified that the previous worker stopped and reconciled its writes? The interrupted start will not be retried. Later queued starts may run immediately.')) {
+          saveSchedule({...schedule, acknowledge_minute: review});
+        }
+      };
+    }
     const line = $('queueSummary');
     line.hidden = !queue;
     if (queue) {
@@ -1879,7 +1896,7 @@ async function loadSchedule(p, refresh = false) {
       if (queue.unsaved) parts.push('Queue changes not persisted');
       if (queue.dropped) parts.push(queue.dropped + ' dropped');
       if (queue.cancelled) parts.push(queue.cancelled + ' cancelled');
-      if (queue.last_uncertain != null) parts.push('Check dispatch at ' + new Date(queue.last_uncertain * 60000).toLocaleString());
+      if (queue.last_uncertain != null && review == null) parts.push('Scheduled run in progress');
       if (queue.last_rejected != null) parts.push('Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString());
       line.textContent = parts.join(' · ');
     }
@@ -1991,15 +2008,15 @@ $('scheduleEdit').onclick = () => {
   $('scheduleDialog').showModal();
 };
 async function saveSchedule(next) {
-  if (queueDepth && !confirm('Changing or pausing this schedule clears pending starts (' + queueDepth + ' at last refresh). Active runs continue. Proceed?')) return;
+  if (next.acknowledge_minute == null && queueDepth && !confirm('Changing or pausing this schedule clears pending starts (' + queueDepth + ' at last refresh). Active runs continue. Proceed?')) return;
   const p = current;
   const error = $('scheduleDialog').open ? $('scheduleError') : $('actionError');
   error.textContent = '';
   $('saveSchedule').disabled = $('scheduleToggle').disabled = true;
   try {
     ++scheduleRequest;
-    const {enabled, times, days, parameters, revision} = next;
-    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, parameters, revision}));
+    const {enabled, times, days, parameters, revision, acknowledge_minute} = next;
+    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, parameters, revision, acknowledge_minute}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);

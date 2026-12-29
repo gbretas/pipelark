@@ -111,6 +111,9 @@ The synthetic loader commits a SQLite row, then the worker exits abruptly
 or the controller is killed. The test restarts Studio with the same state,
 waits for another scheduling pass, checks the destination for a single row
 and compares the original minute and partition across CLI, HTTP and MCP.
+After controller loss it checks that the following queued minute and manual
+starts stay blocked. A stale acknowledgment fails. Acknowledging the exact
+minute releases only the next queued start.
 
 ### ECS roles
 

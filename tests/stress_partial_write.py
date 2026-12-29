@@ -18,9 +18,10 @@ def exercise(home, crash):
                PIPELARK_SCHEDULE_FILE=str(queue), TZ='UTC')
     subprocess.run(['pipelark', 'init', root], env=env, check=True)
     minute = int(time.time() // 60) - 7
+    pending = [minute, minute + 1] if crash == 'controller' else [minute]
     queue.write_text(json.dumps(dict(daily_sales=dict(
         enabled=True, days=list(range(7)), times=[time.strftime('%H:%M', time.gmtime(minute * 60))],
-        parameters={}, last=minute, queue=dict(checked_through=minute, pending=[minute])))))
+        parameters={}, last=pending[-1], queue=dict(checked_through=pending[-1], pending=pending)))))
     queue.chmod(0o600)
     with sqlite3.connect(sink) as db:
         db.execute('CREATE TABLE deliveries (partition TEXT)')
@@ -77,12 +78,32 @@ def orders(*, execution_partition):
         assert all(e['scheduled_minute'] == minute for e in events)
         assert deliveries() == [(events[0]['partition'],)]
         assert all(e['partition'] == deliveries()[0][0] for e in events)
-        assert read('/api/schedule/daily_sales')['queue']['depth'] == 0
+        report = read('/api/schedule/daily_sales')
+        assert report['queue']['pending'] == pending[1:]
+        assert report['queue']['review_minute'] == (minute if crash == 'controller' else None)
         cli = subprocess.check_output(['pipelark', 'history', root], env=env)
         assert json.loads(cli) == history
         reply = read('/mcp', dict(jsonrpc='2.0', id=1, method='tools/call',
                      params=dict(name='execute', arguments=dict(code='history'))))
         assert json.loads(reply['result']['content'][0]['text']) == events, reply
+        if crash == 'controller':
+            def cli(*args, data=None):
+                return subprocess.run(['pipelark', 'studio', *args], env=env, timeout=5,
+                                      input=json.dumps(data), text=True, capture_output=True)
+            assert '409' in cli('runs.start', 'daily_sales').stderr
+            settings = report['settings']
+            edit = ('schedules.set', 'daily_sales', '--input')
+            wrong = cli(*edit, data={'input': dict(settings, acknowledge_minute=minute+1)})
+            assert '409' in wrong.stderr, wrong.stderr
+            assert deliveries() == [(events[0]['partition'],)]
+            accepted = cli(*edit, data={'input': dict(settings, acknowledge_minute=minute)})
+            assert not accepted.returncode, accepted.stderr
+            until(lambda: len(deliveries()) == 2)
+            until(lambda: read('/api/schedule/daily_sales')['queue']['last_uncertain'] is None)
+            assert len(set(deliveries())) == 2
+            after = read('/api/history')['events']
+            assert [r['scheduled_minute'] for r in after] == [minute+1, minute+1, minute]
+            print('Manual and automatic starts held. Review released only the next scheduled minute.')
         print(crash, 'loss: one write, no replay, matching CLI, Studio and MCP events', flush=True)
     finally:
         server.terminate()
