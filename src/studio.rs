@@ -246,7 +246,7 @@ pub async fn save(
     if let Some(branch) = branch {
         let base = rev.sha.as_deref().context("Missing Git revision")?;
         let sha = crate::publish::push(
-            &project.root,
+            project,
             &branch,
             base,
             path.strip_prefix(root)?,

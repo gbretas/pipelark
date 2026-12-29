@@ -188,7 +188,69 @@ async fn ensure_clean(root: &Path) -> Result<()> {
 
 static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub async fn sync(root: &Path, branch: &str) -> Result<String> {
+pub(crate) async fn validate_candidate(project: &Project, sha: &str) -> Result<()> {
+    let Some(required) = env::var_os("PIPELARK_GIT_REQUIRED_PIPELINES") else {
+        return Ok(());
+    };
+    let required = required
+        .to_str()
+        .context("Invalid PIPELARK_GIT_REQUIRED_PIPELINES")?;
+    let ids: Vec<_> = required.split(',').map(str::trim).collect();
+    ensure!(
+        project.runtime == "native"
+            && ids
+                .iter()
+                .all(|id| !id.is_empty()
+                    && id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c))),
+        "PIPELARK_GIT_REQUIRED_PIPELINES requires native mode and comma-separated pipeline IDs"
+    );
+    let (_snapshot, root) = checkout(&project.root, sha).await?;
+    let candidate = Project {
+        root,
+        ..project.clone()
+    };
+    let report = tokio::time::timeout(
+        Duration::from_secs(60),
+        crate::inventory::check_selected(&candidate, &ids),
+    )
+    .await
+    .context("Git preflight timed out")?
+    .map_err(|_| anyhow::anyhow!("Git preflight failed. Check the project and PIPELARK_PYTHON."))?;
+    let rows = report["pipelines"]
+        .as_array()
+        .context("Missing Git preflight report")?;
+    // Sync status is visible to users with access to different subsets of the project.
+    for id in ids {
+        let message = if let Some(row) = rows.iter().find(|row| row["uuid"] == id) {
+            if row["verdict"] != "plannable" {
+                "invalid native plan"
+            } else if let Some(issue) = report["source_issues"][id]
+                .as_array()
+                .and_then(|v| v.first())
+            {
+                match issue["reason"].as_str() {
+                    Some("Python syntax error") => "Python syntax error",
+                    Some("Expected a regular local source file") => {
+                        "missing or non-regular block file"
+                    }
+                    _ => "invalid block source",
+                }
+            } else {
+                continue;
+            }
+        } else {
+            "missing required pipeline"
+        };
+        anyhow::bail!(
+            "Git preflight rejected {} ({message}). Run pipelark pipelines check on the candidate checkout.",
+            &sha[..12]
+        );
+    }
+    Ok(())
+}
+
+pub async fn sync(project: &Project, branch: &str) -> Result<String> {
+    let root = &project.root;
     let fetch_timeout = env::var("PIPELARK_GIT_FETCH_TIMEOUT_SECONDS")
         .unwrap_or_else(|_| "60".into())
         .parse::<NonZeroU32>()
@@ -219,7 +281,11 @@ pub async fn sync(root: &Path, branch: &str) -> Result<String> {
             "fast-forward check",
         )
         .await?;
-        let _candidate = checkout(root, &sha).await?;
+        if env::var_os("PIPELARK_GIT_REQUIRED_PIPELINES").is_some() {
+            validate_candidate(project, &sha).await?;
+        } else {
+            checkout(root, &sha).await?;
+        }
         ensure!(
             branch_head(root, branch).await? == before,
             "Local revision changed during fetch"
@@ -232,7 +298,18 @@ pub async fn sync(root: &Path, branch: &str) -> Result<String> {
         .await?;
         eprintln!("Updated {branch} to {sha}");
     } else {
-        check_tree(root, &sha).await?;
+        // A restored ready ref alone is not evidence of validation in this process.
+        let verified = {
+            let last = project.sync.lock().unwrap();
+            last.checked_at.is_some()
+                && last.error.is_none()
+                && last.revision.as_ref() == Some(&sha)
+        };
+        if !verified && env::var_os("PIPELARK_GIT_REQUIRED_PIPELINES").is_some() {
+            validate_candidate(project, &sha).await?;
+        } else {
+            check_tree(root, &sha).await?;
+        }
     }
     ensure!(
         branch_head(root, branch).await? == sha,
@@ -320,7 +397,7 @@ pub async fn watch(project: Project, branch: String, seconds: u64) {
 pub async fn refresh(project: &Project, branch: &str) -> Result<String> {
     let _guard = REFRESH.lock().await;
     project.sync.lock().unwrap().checking = true;
-    let result = sync(&project.root, branch).await;
+    let result = sync(project, branch).await;
     let (revision, error) = match &result {
         Ok(sha) => (Some(sha.clone()), None),
         Err(e) => {

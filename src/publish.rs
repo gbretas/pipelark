@@ -50,13 +50,14 @@ async fn blob(root: &Path, contents: &str, write: bool) -> Result<String> {
 }
 
 pub async fn push(
-    root: &Path,
+    project: &crate::Project,
     branch: &str,
     base: &str,
     relative: &Path,
     original: &str,
     code: &str,
 ) -> Result<String> {
+    let root = &project.root;
     let checked = output(
         git(root).args(["check-ref-format", "--branch", branch]),
         "branch validation",
@@ -133,6 +134,7 @@ pub async fn push(
     .await
     .context("Cannot create a commit. Check the publisher's Git user.name and user.email.")?;
 
+    source::validate_candidate(project, &commit).await?;
     check_base(root, branch, base).await?;
     // The only parent is base. The explicit lease also rejects remote rewinds.
     let target = format!("refs/heads/{branch}");

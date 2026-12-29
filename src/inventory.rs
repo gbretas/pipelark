@@ -88,13 +88,14 @@ pub fn report(root: &Path) -> Result<serde_json::Value> {
 }
 
 pub fn inventory(root: &Path, native: bool) -> Result<serde_json::Value> {
-    scan(root, native, None)
+    scan(root, native, None, &[])
 }
 
 fn scan(
     root: &Path,
     native: bool,
     mut inputs: Option<&mut serde_json::Map<String, serde_json::Value>>,
+    only: &[&str],
 ) -> Result<serde_json::Value> {
     // Check each component before looking below it, including in the supplied path.
     let mut prefix = PathBuf::new();
@@ -122,6 +123,9 @@ fn scan(
         let Ok(id) = entry.file_name().into_string() else {
             continue;
         };
+        if !only.is_empty() && !only.contains(&id.as_str()) {
+            continue;
+        }
         let dir = entry.path();
         if id == "__pycache__" || id.starts_with('.') || !dir.symlink_metadata()?.is_dir() {
             continue;
@@ -201,10 +205,14 @@ fn scan(
 }
 
 pub async fn check(project: &crate::Project) -> Result<serde_json::Value> {
+    check_selected(project, &[]).await
+}
+
+pub async fn check_selected(project: &crate::Project, only: &[&str]) -> Result<serde_json::Value> {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     let mut inputs = serde_json::Map::new();
-    let mut report = scan(&project.root, true, Some(&mut inputs))?;
+    let mut report = scan(&project.root, true, Some(&mut inputs), only)?;
     // Exclude the secret loader, project imports and interpreter startup hooks.
     let script = concat!(
         "__name__ = 'preflight'\n",

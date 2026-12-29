@@ -148,6 +148,40 @@ SSH directory read-only at
 verified `known_hosts` entries readable by the container user. Keep credentials
 outside both repositories. Project code can read files mounted into the service.
 
+### Require pipelines to pass before syncing
+
+On main after Beta 7, opt in to native checks for the pipelines that must
+remain runnable. This lets a project keep incomplete migration drafts.
+Set the same list in each controller and every standalone publisher.
+The standard Compose service forwards this variable.
+
+```sh
+export PIPELARK_GIT_REQUIRED_PIPELINES=daily_sales,monthly_invoices
+pipelark sync "$PIPELARK_PROJECT" "$PIPELARK_GIT_BRANCH"
+```
+
+Start with a clean, trusted checkout. Confirm the initial sync succeeds
+before enabling schedules. Enabling the check does not revoke an already
+accepted revision. Omitting the variable retains the previous tree checks.
+An empty list, missing ID or non-native runtime fails the configured check.
+
+Before fast-forwarding, Pipelark checks the candidate snapshot. It also
+checks commits created by Studio, CLI and MCP before pushing them. A check
+covers the selected native plans, regular local block files, Python source
+compilation and SQL alias presence. It never imports project modules or
+opens a database. It cannot validate driver availability, credentials,
+business logic or non-Python compilation. Studio reuses a successful
+check while the same commit remains current in the same process.
+
+A rejected update leaves the working tree and accepted revision in place.
+The remote tracking ref can advance. Studio shows a short candidate SHA
+and a general reason without exposing other pipelines' IDs or code.
+Check `pipelark studio runs.status daily_sales` or the MCP `runs.status`
+action for the same sync state. Run `pipelark pipelines check` in a
+separate checkout of the rejected commit for details. Push a correction
+and use `pipelark studio git.sync` or wait for the next poll. A rejected
+local edit has not been pushed and needs to be corrected and saved again.
+
 ## Credentials
 
 Keep the original SDK identity or provide read-only secret mounts through a

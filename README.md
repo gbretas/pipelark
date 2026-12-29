@@ -286,6 +286,11 @@ the remote branch has moved. Each plan and run uses a temporary
 snapshot of one accepted commit. **If `main` moves after the loader starts,
 the exporter still runs the loader's revision.**
 
+On main after Beta 7, set `PIPELARK_GIT_REQUIRED_PIPELINES=daily_sales`
+to [check selected plans and block files](docs/deployment.md#require-pipelines-to-pass-before-syncing)
+before publishing or accepting a commit. A rejected update leaves the
+previous revision available for runs.
+
 Keep [credentials](.agents/skills/migrate-mage/references/credentials.md)
 and persistent outputs outside the snapshot. Update the Python environment
 when dependencies change. Without [Git sync](docs/deployment.md#optional-git-sync),

@@ -37,6 +37,10 @@ def exercise(home):
     run('git', 'clone', '--bare', a, origin)
     run('git', 'remote', 'add', 'origin', origin, cwd=a)
     run('git', 'clone', origin, b)
+    env['PIPELARK_GIT_REQUIRED_PIPELINES'] = 'daily_sales,missing'
+    run(BIN, 'sync', 'dev', cwd=a, error='missing required pipeline')
+    assert json.loads(run(BIN, 'status', cwd=a))['sync_required']
+    env['PIPELARK_GIT_REQUIRED_PIPELINES'] = 'daily_sales'
     first = run(BIN, 'sync', 'dev', cwd=a)
     assert run(BIN, 'sync', 'dev', cwd=b) == first
     block = ['daily_sales', 'revenue']
@@ -47,6 +51,9 @@ def exercise(home):
     data = json.dumps(doc)
     run(*edit, cwd=a, data=data, error='disabled')
     env['PIPELARK_GIT_WRITE'] = '1'
+    invalid = dict(doc, code='def broken(:\n')
+    run(*edit, cwd=a, data=json.dumps(invalid), error='Python syntax error')
+    assert run('git', 'rev-parse', 'dev', cwd=origin) == first
     published = json.loads(run(*edit, cwd=a, data=data))
     assert published['synced'] and published['published'] == published['revision']
     assert run('git', 'diff', '--name-only', first, 'HEAD', cwd=a) == 'transformers/revenue.py'
@@ -151,6 +158,59 @@ def exercise(home):
         settings = request('GET')['settings']
         request('PUT', dict(settings, enabled=False), 204)
         print('Scheduled run used the published SHA despite a dirty checkout')
+        (a / 'transformers/revenue.py').write_text(update['code'])
+        loader = b / 'data_loaders/orders.py'
+        previous = loader.read_text()
+        metadata = b / 'pipelines/daily_sales/metadata.yaml'
+        original = metadata.read_text()
+
+        def publish_candidate():
+            run('git', 'add', '-A', cwd=b)
+            run('git', 'commit', '-m', 'test: update candidate', cwd=b)
+            run('git', 'push', 'origin', 'dev', cwd=b)
+            return run('git', 'rev-parse', 'HEAD', cwd=b)
+
+        path = '/mcp'
+        sync_call = dict(jsonrpc='2.0', id=4, method='tools/call',
+                         params=dict(name='execute', arguments=dict(action='git.sync')))
+        for reason, file, content in [
+            ('invalid native plan', metadata, 'blocks: [invalid'),
+            ('missing or non-regular block file', loader, None),
+            ('Python syntax error', loader, 'def private_example(:'),
+        ]:
+            metadata.write_text(original)
+            if content is None:
+                file.unlink()
+            else:
+                file.write_text(content)
+            bad = publish_candidate()
+            run(BIN, 'sync', 'dev', cwd=a, error=reason)
+            rejected = request('POST', sync_call)['result']
+            assert rejected['isError'] and reason in str(rejected), rejected
+            sync = json.loads(run(BIN, 'studio', 'runs.status', 'daily_sales'))['sync']
+            assert sync['revision'] == result['published'] and bad[:12] in sync['error']
+            assert 'private_example' not in str(sync) and 'daily_sales' not in str(sync)
+            assert run('git', 'rev-parse', 'HEAD', cwd=a) == result['published']
+            assert json.loads(run(*show, cwd=a))['original'] == update['code']
+        run(BIN, 'studio', 'runs.start', 'daily_sales', '--input',
+            data=json.dumps({'revision': result['published']}))
+        for _ in range(100):
+            latest = json.loads(run(BIN, 'studio', 'runs.status', 'daily_sales'))
+            if latest['state'] == 'completed':
+                break
+            time.sleep(.05)
+        assert latest['state'] == 'completed' and latest['revision'] == result['published']
+        loader.write_text(previous)
+        draft = b / 'pipelines/unfinished'
+        draft.mkdir()
+        (draft / 'metadata.yaml').write_text('blocks: [invalid')
+        repaired = publish_candidate()
+        reply = request('POST', sync_call)['result']
+        assert json.loads(reply['content'][0]['text'])['revision'] == repaired
+        sync = json.loads(run(BIN, 'studio', 'runs.status', 'daily_sales'))['sync']
+        assert sync['revision'] == repaired and sync['error'] is None
+        print('Required pipeline protected on publish and fetch, repaired revision accepted')
+
     finally:
         server.terminate()
         server.wait(timeout=5)

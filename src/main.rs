@@ -638,7 +638,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             Ok(())
         }
         [cmd, _, branch] if cmd == "sync" => {
-            println!("{}", source::sync(&project.root, branch).await?);
+            println!("{}", source::sync(&project, branch).await?);
             Ok(())
         }
         [cmd, _, id] if cmd == "run" || cmd == "plan" => {

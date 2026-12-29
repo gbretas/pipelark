@@ -7,6 +7,7 @@ services:
     command: ["serve", "/workspace/${PIPELARK_PROJECT_NAME:-project}"]
     environment:
       - PIPELARK_GIT_BRANCH
+      - PIPELARK_GIT_REQUIRED_PIPELINES
       - PIPELARK_GIT_WRITE
       - PIPELARK_MCP_WRITE
       - PIPELARK_GIT_FETCH_TIMEOUT_SECONDS
