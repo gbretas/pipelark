@@ -82,3 +82,26 @@ default is the project path. Grant only insert, select and sequence use
 to the writer. The database retains events until your retention policy
 removes them. Reads return the latest 50. No fallback is attempted if a
 configured database is unavailable.
+
+## Code Mode
+
+Select **Code Mode** under **Connect agent · MCP** or connect to
+`http://127.0.0.1:7788/mcp/code`. Inspired by [Cloudflare Code Mode](https://blog.cloudflare.com/code-mode-mcp/),
+this endpoint presents two read-only tools.
+
+1. Call `search` with `{}` or `{"query":"history"}` to discover available fields.
+2. Call `execute` with a synchronous JavaScript expression. Supply `pipeline`
+   to include its plan.
+
+```json
+{"pipeline":"daily_sales","code":"({files:plan.blocks.map(b=>b.uuid+'.'+b.extension), executor:plan.executor, failures:history.filter(e=>e.pipeline===plan.pipeline && e.state==='failed').length})"}
+```
+
+Each call sees a fresh view of the authorized inventory, recent history,
+status and optional plan. The history window covers up to 50 project events
+before authorization filtering. Counts apply only to that window.
+QuickJS receives data in a separate process with an empty environment
+and no host bindings for network, files, commands or pipeline writes.
+The JavaScript heap limit is 16 MiB. The interrupt deadline is 300 ms,
+with a two-second process timeout and a 64 KiB JSON result limit.
+Use trusted local clients only. A subprocess shares the service OS identity.

@@ -10,7 +10,7 @@ ships with Pipe Studio, a CLI and an MCP server. They share a planner, a Python
 worker and run history. Give your agent read-only access to investigate
 a failure, then ship the fix through Git without redeploying the runner.
 
-[Quickstart](#quickstart) · [CLI demo](#try-a-four-block-pipeline) · [MCP](#connect-an-agent) ·
+[Quickstart](#quickstart) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) ·
 [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) ·
 [Coming from Mage](#coming-from-mage)
 
@@ -27,6 +27,20 @@ Python and the tools for the languages you select.
   An encrypted local vault with a separate key is optional.
 - **Teams.** Group pipelines, grant access by environment and route
   [run notifications](docs/teams.md) to your own delivery command.
+
+## Choose where each pipeline runs
+
+Keep Pipe Studio on one machine. Run blocks locally or select an
+[executor pool](docs/executors.md) per pipeline. Pin [Go and Rust versions](docs/languages.md#pin-go-and-rust-versions)
+in the project and override them in a pipeline. Use local files, a mounted
+volume or [verified snapshots from S3 and R2](docs/workspaces.md).
+
+| Setup | Best fit | Cost to consider |
+| --- | --- | --- |
+| Local files and one process group | Development and small private jobs | Blocks share the service account |
+| Shared volume or EFS | Multiple hosts that need the same files | Mount permissions and concurrent changes |
+| S3 or R2 snapshots | Reproducing a release on independent workers | Explicit upload and restore before a run |
+| [Pipe Studio and three workers](deploy/pool.compose.yaml) | Separate controller and execution environments | SSH identities and matching releases. Studio schedules one run at a time |
 
 ## Quickstart
 
@@ -81,6 +95,10 @@ and `pipelines/`.
 Open **Connect agent · MCP** in Pipe Studio. Copy `http://127.0.0.1:7788/mcp`
 into a local MCP client using **Streamable HTTP**. The endpoint starts and
 stops with Pipe Studio and reads the same project. No second process is needed.
+
+For [Code Mode](docs/agents.md#code-mode), check the box before copying
+the URL. Agents can filter metadata with JavaScript and return just the
+answer. Both HTTP modes use the same team policy.
 
 > Did the last `daily_sales` run finish? Which blocks feed `summary`?
 

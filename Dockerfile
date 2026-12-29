@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM rust:1-slim-bookworm AS rust-build
 WORKDIR /build
-COPY Cargo.toml Cargo.lock secret_files.py server.py worker.py native.py sql_blocks.py ./
+COPY Cargo.toml Cargo.lock secret_files.py server.py worker.py native.py sql_blocks.py workspace.py ./
 COPY src/ src/
 ARG TARGETARCH
 # Rebuild the embedded sources even when a checkout predates the cached target.
@@ -51,6 +51,18 @@ EXPOSE 7788
 STOPSIGNAL SIGINT
 ENTRYPOINT ["pipelark"]
 CMD ["serve", "/workspace/project"]
+
+FROM native AS executor
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
+    && rm -f /etc/ssh/ssh_host_* \
+    && groupadd --gid 1000 pipelark && useradd -p '*' --uid 1000 --gid pipelark --create-home pipelark \
+    && install -d -m 0755 /run/sshd /run/worker
+COPY deploy/worker-entry.py /usr/local/lib/
+COPY deploy/worker-sshd.conf /etc/ssh/
+EXPOSE 2222
+ENTRYPOINT ["/usr/sbin/sshd", "-D", "-e", "-f", "/etc/ssh/worker-sshd.conf"]
+CMD []
 
 FROM native AS studio
 USER root

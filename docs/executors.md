@@ -1,0 +1,134 @@
+# Run a native pipeline over SSH
+
+Pipelark can start one worker on a private VM or in a separate container.
+All blocks in a run stay on that worker. The controller sends instructions
+and reads progress over SSH stdin and stdout. No Pipelark TCP listener,
+port forwarding or remote Pipe Studio instance is required.
+
+## Choose a pool
+
+Add `pipelark_executor` to `pipelines/daily_sales/metadata.yaml` at the same
+level as `uuid` and `blocks`.
+
+```yaml
+pipelark_executor: sales
+```
+
+The pipeline overrides the project-wide setting in `metadata.yaml`. Use
+`pipelark_executor: local` to opt out of a remote default. Omit both settings
+for local execution. This is a native runtime feature. Mage's `executor_type`
+has separate semantics.
+
+The operator defines the available pools in the **controller's** environment.
+This example gives `pipelark serve` two workers in the `sales` pool.
+
+```sh
+export PIPELARK_EXECUTORS='{
+  "sales": [
+    {"host": "sales-a", "project": "/srv/projects/sales"},
+    {"host": "sales-b", "project": "/srv/projects/sales"}
+  ]
+}'
+```
+
+The pipeline selects only a pool name. Keep hosts, paths and SSH options
+under operator control. Pool names and SSH aliases accept ASCII letters,
+digits, underscores and hyphens, with no leading hyphen. Use an absolute
+Unix project path containing only ASCII letters, digits, `/`, `.`, `_` and
+`-`. Parent directory components (`..`) are rejected. Remote pipeline IDs and
+partitions accept letters, numbers, underscores and hyphens, with no leading
+hyphen. SSH passes the remote command through the account's shell.
+
+## Set up public-key access
+
+1. Give the controller a dedicated SSH identity. Install only its **public**
+   key in the worker account's `~/.ssh/authorized_keys`. Keep the private key
+   outside the project and worker images. Use an unprivileged account and
+   [restrict the key](https://man.openbsd.org/sshd#AUTHORIZED_KEYS_FILE_FORMAT).
+   The `restrict` option alone still allows command execution.
+2. Verify each server's host key through a trusted channel and provision
+   `known_hosts` for the controller account. Configure both aliases in that
+   account's `~/.ssh/config`. Replace the example hostnames with private
+   addresses reachable from the controller.
+
+   ```sshconfig
+   Host sales-a
+       HostName worker-a.example
+   Host sales-b
+       HostName worker-b.example
+   Host sales-a sales-b
+       User pipelark
+       IdentityFile ~/.ssh/sales_worker
+       IdentitiesOnly yes
+   ```
+
+3. Deploy the same Pipelark build and project revision on each target.
+   Make `pipelark` available on the non-interactive SSH `PATH`. Install
+   Python, block dependencies and toolchains there. Configure
+   [worker secrets](secrets.md) there as well. Keep stdout free of login
+   messages and send diagnostics to stderr.
+
+The controller uses [OpenSSH](https://man.openbsd.org/ssh_config) in batch
+mode with public-key authentication and strict host key checking. It
+disables TTY allocation, connection sharing, agent, X11, port and tunnel
+forwarding. The remote command has the form
+`pipelark worker /srv/projects/sales daily_sales PARTITION`.
+
+## Choose where the worker runs
+
+| Target | Setup | Trade-off |
+| --- | --- | --- |
+| Private VM | Point the alias at the VM's SSH service and deploy the project under the worker account. | A separate kernel gives stronger isolation. Each VM needs OS updates and capacity. |
+| Separate container | Mount the project at the configured path **inside** the worker. Use a private SSH endpoint or a restricted SSH command on the host that starts the worker inside a fixed container with stdin attached and no TTY. | Images make dependencies reproducible and workers cheap to replace. Containers share a kernel and need an SSH entry point. |
+
+The default [Pipe Studio image](deployment.md) has no SSH server. For an existing container, use a host-side wrapper. A host-side
+wrapper must validate the command, project and identifiers and pass them as
+individual arguments. Never evaluate `SSH_ORIGINAL_COMMAND` as shell code.
+Keep the host's container socket and controller keys out of workers. Use
+separate accounts and controllers for projects that do not trust each other.
+
+## Scheduling and failures
+
+- Round-robin selection is independent per pool and controller process.
+  A running controller picks `sales-a`, then `sales-b`, then `sales-a`.
+  Each new CLI process starts at the first entry. Selection ignores
+  worker load, health and capacity.
+- Unknown or empty pools and invalid targets fail before SSH starts. There
+  is no automatic failover or local fallback. A failed connection consumes
+  its turn.
+- Pipelark compares project metadata, pipeline metadata and block files
+  before sending run inputs. External block sources are unsupported. The
+  check excludes imported helpers, dependencies and data. Deploy those
+  separately and keep files stable during each run.
+- A disconnect, timeout or cancellation can leave remote work running.
+  Check the worker and any external writes before retrying.
+
+## One controller and three worker services
+
+[Pool Compose](../deploy/pool.compose.yaml) uses two targets of the same
+Dockerfile. The `executor` target runs OpenSSH on private port 2222 with a
+forced command. Each connection starts the same Rust binary under UID 1000.
+The controller rotates through three workers for successive runs. Pipe Studio
+still admits one active run at a time. This layout separates dependencies
+and processes. It does not triple the throughput of one Studio instance.
+
+1. Use a dedicated project readable by UID 1000. Set `pipelark_executor: pool`
+   in project metadata. All mounts of the project are read-only.
+2. Prepare an absolute `PIPELARK_SSH_DIR` outside the repository. Under
+   `controller/`, supply an SSH identity readable only by UID 1000,
+   `config` with user `pipelark` and port `2222` for `worker-a`, `worker-b`
+   and `worker-c`, and verified `known_hosts` entries for each
+   `[worker-name]:2222`. Each of `a/`, `b/` and `c/` needs a distinct
+   root-owned private `host_key` (0600) and an `authorized_keys` file
+   (0644, root-owned) containing only the controller public key.
+3. Set `PIPELARK_PROJECT` to the absolute project path. From the checkout
+   run `docker compose -f deploy/pool.compose.yaml up --build`. Never
+   publish the worker ports. Extend the worker image for extra toolchains
+   and Python dependencies. SSH sessions do not inherit container secrets.
+   Provision the worker account separately for any external connections.
+
+This example uses an internal network. For ECS, deploy the two targets as
+separate private services with stable worker DNS names, provision SSH keys
+at runtime and mount EFS or stage the same verified snapshot on every task.
+Configure the pool aliases for those names. The example does not create
+cloud resources, autoscale workers or manage SSH identities.

@@ -6,6 +6,7 @@
 !worker.py
 !native.py
 !sql_blocks.py
+!workspace.py
 !src/
 src/**
 !src/*.rs
@@ -14,3 +15,7 @@ src/**
 !LICENSE
 !NOTICE
 !src/studio.html
+!deploy/
+deploy/**
+!deploy/worker-entry.py
+!deploy/worker-sshd.conf

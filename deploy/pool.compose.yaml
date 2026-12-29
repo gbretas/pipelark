@@ -1,0 +1,49 @@
+x-worker: &worker
+  build:
+    context: ..
+    target: executor
+  image: pipelark:executor
+  pull_policy: never
+  init: true
+  networks: [workers]
+
+services:
+  studio:
+    build:
+      context: ..
+      target: studio
+    image: pipelark:studio
+    pull_policy: never
+    init: true
+    ports: ["127.0.0.1:7788:7788"]
+    networks: [workers]
+    environment:
+      PIPELARK_EXECUTORS: >-
+        {"pool":[{"host":"worker-a","project":"/workspace/project"},
+                 {"host":"worker-b","project":"/workspace/project"},
+                 {"host":"worker-c","project":"/workspace/project"}]}
+    volumes:
+      - "${PIPELARK_PROJECT:?Set project path}:/workspace/project:ro"
+      - "${PIPELARK_SSH_DIR:?Set SSH mounts}/controller:/home/pipelark/.ssh:ro"
+      - state:/home/pipelark/.mage_data
+  worker-a:
+    <<: *worker
+    volumes:
+      - "${PIPELARK_PROJECT}:/workspace/project:ro"
+      - "${PIPELARK_SSH_DIR}/a:/run/worker:ro"
+  worker-b:
+    <<: *worker
+    volumes:
+      - "${PIPELARK_PROJECT}:/workspace/project:ro"
+      - "${PIPELARK_SSH_DIR}/b:/run/worker:ro"
+  worker-c:
+    <<: *worker
+    volumes:
+      - "${PIPELARK_PROJECT}:/workspace/project:ro"
+      - "${PIPELARK_SSH_DIR}/c:/run/worker:ro"
+
+networks:
+  workers:
+    internal: true
+volumes:
+  state:

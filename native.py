@@ -2,7 +2,7 @@
 
 import ast
 from collections import Counter
-from functools import partial
+from functools import cache, partial
 import inspect
 import json
 import os
@@ -76,6 +76,37 @@ def reject_constant(value):
     raise ValueError(f'Invalid JSON constant {value}')
 
 
+def compiler_env(language):
+    if language == 'go':
+        return dict(os.environ, GOTOOLCHAIN='local', GOPROXY='off', GONOPROXY='none')
+    env = dict(os.environ, RUSTUP_AUTO_INSTALL='0')
+    env.pop('RUSTC_OVERRIDE_VERSION_STRING', None)
+    return env
+
+
+@cache
+def pinned_tool(language, version):
+    try:
+        registry = json.loads(os.environ.get('PIPELARK_TOOLCHAINS', '{}'))
+    except ValueError:
+        raise ValueError('Invalid PIPELARK_TOOLCHAINS JSON') from None
+    versions = registry.get(language) if isinstance(registry, dict) else None
+    tool = versions.get(version) if isinstance(versions, dict) else None
+    if not isinstance(tool, str) or not Path(tool).is_absolute() or not shutil.which(tool):
+        raise ValueError(f'Set an absolute executable path for {language} {version} in PIPELARK_TOOLCHAINS')
+
+    if language == 'go':
+        flag, expected = 'version', ['go', 'version', f'go{version}']
+    else:
+        flag, expected = '--version', ['rustc', version]
+    result = subprocess.run([tool, flag], env=compiler_env(language), check=True,
+                            stdout=subprocess.PIPE, text=True, timeout=10)
+    reported = result.stdout.split()[:len(expected)]
+    if reported != expected:
+        raise ValueError(f"Expected {' '.join(expected)}, got {' '.join(reported)!r} from {tool}")
+    return tool
+
+
 def execute_external(root, path, language, tool, inputs, variables):
     try:
         data = json.dumps({'inputs': inputs, 'variables': variables}, allow_nan=False, separators=(',', ':'))
@@ -91,11 +122,10 @@ def execute_external(root, path, language, tool, inputs, variables):
         with TemporaryDirectory(prefix='pipelark-') as directory:
             binary = Path(directory) / 'block'
             if language == 'rust':
-                subprocess.run([tool, '--edition=2021', '--crate-name', 'block', path, '-o', binary],
-                               cwd=root, check=True)
+                command = [tool, '--edition=2021', '--crate-name', 'block', path, '-o', binary]
             else:
-                env = dict(os.environ, GOTOOLCHAIN='local', GOPROXY='off', GONOPROXY='none')
-                subprocess.run([tool, 'build', '-o', binary, path], cwd=root, env=env, check=True)
+                command = [tool, 'build', '-o', binary, path]
+            subprocess.run(command, cwd=root, env=compiler_env(language), check=True)
             output = run([binary])
     else:
         output = run([tool, path])
@@ -105,7 +135,7 @@ def execute_external(root, path, language, tool, inputs, variables):
         raise ValueError(f'{path.name} must write one JSON value to stdout. Log to stderr.') from None
 
 
-def prepare_block(root, block):
+def prepare_block(root, block, toolchains):
     kind, uuid = block['type'], block['uuid']
     language = block.get('language') or 'python'
     if language not in LANGUAGES:
@@ -120,9 +150,12 @@ def prepare_block(root, block):
         return prepare_python(path, block)
     if language == 'sql':
         return prepare_sql(path, block)
-    tool = shutil.which(command)
-    if not tool:
-        raise ValueError(f'{uuid} requires {command} on PATH for {language}')
+    if language in ('go', 'rust') and language in toolchains:
+        tool = pinned_tool(language, toolchains[language])
+    else:
+        tool = shutil.which(command)
+        if not tool:
+            raise ValueError(f'{uuid} requires {command} on PATH for {language}')
     return partial(execute_external, root, path, language, tool)
 
 
@@ -135,11 +168,11 @@ def main(project, pipeline, partition):
     root = Path(project).resolve()
     os.chdir(root)
     sys.path[:0] = [str(root), str(root.parent)]
-    overrides, inputs, defaults, blocks = json.loads(commands.readline())
+    overrides, inputs, defaults, blocks, toolchains = json.loads(commands.readline())
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
     if '__pipelark_trigger' in variables:
         raise ValueError('Saved triggers require the Mage runtime')
-    runners = {key: prepare_block(root, blocks[key]) for key, _ in inputs}
+    runners = {key: prepare_block(root, blocks[key], toolchains) for key, _ in inputs}
     remaining = Counter(parent for _, parents in inputs for parent in parents)
     cache = {}
     context = variables.get('context', {})

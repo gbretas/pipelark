@@ -50,7 +50,13 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
                 })
             })
             .collect();
-        return Ok(json!({"pipeline":id,"revision":revision.sha,"blocks":graph}));
+        let mut result = json!({"pipeline":id,"revision":revision.sha,"blocks":graph});
+        if project.runtime == "native" {
+            let config = plan::native_parameters(&project.root, id, &blocks)?;
+            result["toolchains"] = json!(config.toolchains);
+            result["executor"] = json!(config.executor.as_deref().unwrap_or("local"));
+        }
+        return Ok(result);
     }
     let vars = match args.get("variables") {
         Some(v) => v.as_object().context("Expected variables object")?.clone(),

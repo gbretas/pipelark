@@ -1,5 +1,8 @@
 mod access;
+mod cli;
+mod code_mode;
 mod control;
+mod executor;
 mod gateway;
 mod history;
 mod inventory;
@@ -153,9 +156,17 @@ impl Project {
             .iter()
             .map(|b| (&b.uuid, &b.upstream_blocks))
             .collect();
+        let mut remote = None;
         let payload = if native {
-            let (defaults, specs) = plan::native_parameters(&self.root, id, &blocks)?;
-            serde_json::to_string(&(overrides, inputs, defaults, specs))?
+            let settings = plan::native_parameters(&self.root, id, &blocks)?;
+            remote = settings.executor;
+            serde_json::to_string(&(
+                overrides,
+                inputs,
+                settings.defaults,
+                settings.specs,
+                settings.toolchains,
+            ))?
         } else {
             ensure!(
                 blocks.iter().all(|b| b.language() == "python"),
@@ -163,45 +174,53 @@ impl Project {
             );
             serde_json::to_string(&(overrides, inputs))?
         };
-        let mut command = self.python();
-        #[cfg(unix)]
-        command.process_group(0);
-        let mut worker = command
-            .args([
-                "-c",
-                if native {
-                    concat!(
-                        include_str!("../secret_files.py"),
-                        "\n",
-                        include_str!("../sql_blocks.py"),
-                        "\n",
-                        include_str!("../native.py")
-                    )
+        let mut command = if let Some(alias) = &remote {
+            executor::command(alias, id, partition)?
+        } else {
+            let mut cmd = self.python();
+            cmd.arg("-c")
+                .arg(if native {
+                    NATIVE
                 } else {
                     concat!(
                         include_str!("../secret_files.py"),
                         "\n",
                         include_str!("../worker.py")
                     )
-                },
-            ])
+                })
+                .arg(&self.root)
+                .args([id, partition]);
+            cmd
+        };
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut worker = command
+            .kill_on_drop(true)
             .env_remove("PIPELARK_ACCESS_FILE")
             .env_remove("PIPELARK_NOTIFY")
             .env_remove("PIPELARK_INTERNAL_TOKEN")
             .env_remove("DEFAULT_OWNER_PASSWORD")
-            .arg(&self.root)
-            .args([id, partition])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .context("Could not start Python. Set PIPELARK_PYTHON to your project interpreter")?;
+            .context("Could not start the selected worker")?;
         #[cfg(unix)]
         let _group = worker.id().map(|pid| WorkerGroup(pid as i32));
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
-        input.write_all(payload.as_bytes()).await?;
-        input.write_all(b"\n").await?;
         let mut replies =
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();
+        if remote.is_some() {
+            let expected = plan::fingerprint(&self.root, id, &blocks)?;
+            let digest =
+                tokio::time::timeout(std::time::Duration::from_secs(30), replies.next_line())
+                    .await??;
+            ensure!(
+                digest.as_deref() == Some(&expected),
+                "Remote project differs or worker unavailable"
+            );
+        }
+        input.write_all(payload.as_bytes()).await?;
+        input.write_all(b"\n").await?;
         ensure!(
             replies.next_line().await?.as_deref() == Some("ready"),
             "Python worker initialization failed. See terminal for details."
@@ -247,9 +266,74 @@ impl Project {
     }
 }
 
+const NATIVE: &str = concat!(
+    include_str!("../secret_files.py"),
+    "\n",
+    include_str!("../sql_blocks.py"),
+    "\n",
+    include_str!("../native.py")
+);
+
+fn remote_worker(root: &str, id: &str, partition: &str) -> Result<()> {
+    let path = PathBuf::from(root).canonicalize()?;
+    let blocks = plan::load(&path, id)?;
+    println!("{}", plan::fingerprint(&path, id, &blocks)?);
+    let mut cmd = std::process::Command::new(
+        env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()),
+    );
+    cmd.args(["-u", "-c", NATIVE])
+        .arg(path)
+        .args([id, partition])
+        .env_remove("PIPELARK_ACCESS_FILE")
+        .env_remove("PIPELARK_NOTIFY")
+        .env_remove("PIPELARK_INTERNAL_TOKEN")
+        .env_remove("DEFAULT_OWNER_PASSWORD");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(cmd.exec().into())
+    }
+    #[cfg(not(unix))]
+    {
+        ensure!(cmd.status()?.success(), "Remote worker failed");
+        Ok(())
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.as_slice() == ["__expression"] {
+        return code_mode::evaluate();
+    }
+    if let [cmd, root, id, partition] = args.as_slice()
+        && cmd == "worker"
+    {
+        return remote_worker(root, id, partition);
+    }
+    if args.first().is_some_and(|s| s == "workspace") {
+        if args.len() == 1 || matches!(args[1].as_str(), "--help" | "-h") {
+            println!(
+                "Usage: pipelark workspace push ALIAS SOURCE\n       pipelark workspace pull ALIAS DEST [SHA256]\n\nConfigure PIPELARK_WORKSPACES outside the project. Pull requires a new destination and a trusted digest."
+            );
+            return Ok(());
+        }
+        let status =
+            Command::new(env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()))
+                .args(["-I", "-c", include_str!("../workspace.py")])
+                .args(&args[1..])
+                .status()
+                .await?;
+        ensure!(status.success(), "Workspace operation failed");
+        return Ok(());
+    }
+    let json_plan = args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--json");
+    let Some(args) = cli::parse(args)? else {
+        return Ok(());
+    };
     let local = args.as_slice() == ["local"];
     if local {
         #[cfg(unix)]
@@ -261,6 +345,7 @@ async fn main() -> Result<()> {
             "PATH",
             "LANG",
             "PIPELARK_PYTHON",
+            "PIPELARK_TOOLCHAINS",
             "PIPELARK_ACCESS_FILE",
             "PIPELARK_ENVIRONMENT",
         ] {
@@ -352,6 +437,13 @@ async fn main() -> Result<()> {
             Ok(())
         }
         [cmd, _, id] if cmd == "run" || cmd == "plan" => {
+            if cmd == "plan" && json_plan {
+                println!(
+                    "{}",
+                    control::call(&project, "plan", serde_json::json!({"pipeline":id})).await?
+                );
+                return Ok(());
+            }
             let revision = project.revision().await?;
             if let Some(sha) = &revision.sha {
                 eprintln!("Revision {sha}");

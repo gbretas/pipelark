@@ -15,7 +15,47 @@ or empty language defaults to Python. Mixed pipelines require the native runtime
 
 Use the block UUID as the filename stem. The block type selects the directory
 (`data_loaders/`, `transformers/`, `data_exporters/` or `custom/`). Install the
-tools on the worker's `PATH`, including inside the image for Docker deployments.
+tools on the worker. For Docker deployments, include them in the image.
+By default the worker looks up executables on `PATH`.
+
+## Pin Go and Rust versions
+
+Set exact versions in the project root's `metadata.yaml` to share defaults
+across native pipelines.
+
+```yaml
+toolchains:
+  go: "1.24.2"
+  rust: "1.86.0"
+```
+
+Override either language at the top level of `pipelines/<pipeline>/metadata.yaml`.
+This pipeline uses Go 1.24.3 and inherits Rust 1.86.0.
+
+```yaml
+toolchains:
+  go: "1.24.3"
+```
+
+Set `PIPELARK_TOOLCHAINS` in the worker's environment. For a remote executor,
+configure it on the remote host. Map each version to the absolute path of
+the installed `go` or `rustc` binary. Keep these paths out of project metadata.
+
+```sh
+export PIPELARK_TOOLCHAINS='{
+  "go": {
+    "1.24.2": "/opt/go/1.24.2/bin/go",
+    "1.24.3": "/opt/go/1.24.3/bin/go"
+  },
+  "rust": {"1.86.0": "/opt/rust/1.86.0/bin/rustc"}
+}'
+```
+
+Before any block runs, the worker checks the pinned compilers used by the
+pipeline with `go version` or `rustc --version`. A missing or invalid mapping,
+an unavailable executable or a version mismatch stops the run. The worker
+does not download toolchains or fall back to `PATH` for pinned versions.
+Languages without a pin still use `PATH`.
 
 ## Pass a Python result to TypeScript
 

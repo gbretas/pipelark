@@ -284,11 +284,41 @@ fn enabled(v: &Value) -> bool {
     }
 }
 
-pub fn native_parameters(
-    root: &Path,
-    id: &str,
-    blocks: &[Block],
-) -> Result<(Value, HashMap<String, Value>)> {
+pub struct NativeSettings {
+    pub toolchains: HashMap<String, String>,
+    pub executor: Option<String>,
+    pub defaults: Value,
+    pub specs: HashMap<String, Value>,
+}
+
+pub fn fingerprint(root: &Path, id: &str, blocks: &[Block]) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    let mut add = |path: std::path::PathBuf| -> Result<()> {
+        ensure!(
+            path.canonicalize()?.starts_with(root) && path.is_file(),
+            "Expected a local project file"
+        );
+        hash.update(Sha256::digest(fs::read(path)?));
+        Ok(())
+    };
+    add(root.join("metadata.yaml"))?;
+    add(root.join("pipelines").join(id).join("metadata.yaml"))?;
+    for b in blocks {
+        ensure!(!b.external_file(), "External sources cannot be verified");
+        let folder = if b.kind() == "custom" {
+            "custom".to_owned()
+        } else {
+            format!("{}s", b.kind())
+        };
+        add(root
+            .join(folder)
+            .join(format!("{}.{}", b.uuid, extension(b.language())?)))?;
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+pub fn native_parameters(root: &Path, id: &str, blocks: &[Block]) -> Result<NativeSettings> {
     let mut project: Value =
         serde_yaml_ng::from_str(&fs::read_to_string(root.join("metadata.yaml"))?)?;
     project.apply_merge()?;
@@ -315,5 +345,29 @@ pub fn native_parameters(
         defaults.is_null() || defaults.is_mapping(),
         "Expected a variables mapping"
     );
-    Ok((defaults, specs))
+    let mut toolchains = HashMap::new();
+    let mut executor = None;
+    for settings in [&project, &doc] {
+        if let Some(raw) = settings.get("toolchains") {
+            let versions: HashMap<String, String> = serde_yaml_ng::from_value(raw.clone())?;
+            ensure!(
+                versions.keys().all(|k| matches!(k.as_str(), "go" | "rust")),
+                "Unknown toolchain"
+            );
+            toolchains.extend(versions);
+        }
+        if let Some(value) = settings.get("pipelark_executor") {
+            let name = value
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("Expected an executor alias")?;
+            executor = (name != "local").then(|| name.to_owned());
+        }
+    }
+    Ok(NativeSettings {
+        toolchains,
+        executor,
+        defaults,
+        specs,
+    })
 }

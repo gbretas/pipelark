@@ -176,13 +176,14 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 enum Transport {
     Stdio { initialized: bool },
     Studio(Option<Access>),
+    Code(Option<Access>),
 }
 
 async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -> Option<Value> {
     let Ok(request) = serde_json::from_str::<Value>(line) else {
         return Some(error(&Value::Null, -32700, "Parse error"));
     };
-    let studio = matches!(transport, Transport::Studio(_));
+    let studio = !matches!(transport, Transport::Stdio { .. });
     if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
         return Some(error(&Value::Null, -32600, "Invalid request"));
     }
@@ -217,6 +218,13 @@ async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -
         }
         _ if matches!(transport, Transport::Stdio { initialized: false }) => {
             return Some(error(id, -32002, "Server not initialized"));
+        }
+        "tools/list" if matches!(transport, Transport::Code(_)) => crate::code_mode::tools(),
+        "tools/call" if let Transport::Code(access) = transport => {
+            match crate::code_mode::call(project, access.as_ref(), params).await {
+                Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
+                Err(e) => tool_error(&e.to_string()),
+            }
         }
         "tools/list" => {
             json!({"tools": TOOLS.into_iter().filter(|(name,_)| !studio || !writes(name)).map(definition).collect::<Vec<_>>()})
@@ -260,6 +268,7 @@ pub async fn serve(mut project: Project) -> anyhow::Result<()> {
 pub async fn http(
     State((mut project, _)): State<(Project, crate::runs::Runs)>,
     access: Option<axum::Extension<Access>>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     body: String,
 ) -> Response {
@@ -282,13 +291,13 @@ pub async fn http(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    match respond(
-        &mut project,
-        &mut Transport::Studio(access.map(|a| a.0)),
-        &body,
-    )
-    .await
-    {
+    let access = access.map(|a| a.0);
+    let mut transport = if uri.path() == "/mcp/code" {
+        Transport::Code(access)
+    } else {
+        Transport::Studio(access)
+    };
+    match respond(&mut project, &mut transport, &body).await {
         None => StatusCode::ACCEPTED.into_response(),
         Some(value) if matches!(value["error"]["code"].as_i64(), Some(-32700 | -32600)) => {
             (StatusCode::BAD_REQUEST, Json(value)).into_response()

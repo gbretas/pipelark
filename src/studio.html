@@ -448,6 +448,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
 <dialog id="agentDialog" aria-labelledby="agentTitle">
   <h2 id="agentTitle">Connect an agent</h2>
   <p>Choose Streamable HTTP in your MCP client and paste this local URL. Keep Studio running.</p>
+  <label><input type="checkbox" id="codeMode" style="width:auto"> Code Mode · search and execute</label>
   <input id="agentUrl" readonly aria-label="MCP server URL" style="width:100%">
   <p>Read-only access to pipelines, plans, status and run history on this machine.</p>
   <div class="row actions"><button id="closeAgent">Done</button><button class="primary" id="copyAgent">Copy URL</button></div>
@@ -462,7 +463,11 @@ dialog .notice { margin-top:14px; border-radius:6px }
 <script type="module">
 const $ = id => document.getElementById(id);
 $('connectAgent').onclick = () => {
-  $('agentUrl').value = new URL('/mcp', location.origin).href;
+  $('codeMode').onchange = () => {
+    $('agentUrl').value = new URL($('codeMode').checked ? '/mcp/code' : '/mcp', location.origin).href;
+    $('copyAgent').textContent = 'Copy URL';
+  };
+  $('codeMode').onchange();
   $('copyAgent').textContent = 'Copy URL';
   $('agentDialog').showModal();
 };
@@ -1028,12 +1033,14 @@ function showSource() {
     ? 'Git mode is read-only. Runs use a snapshot of the selected commit. Local edits are excluded.'
     : 'Runs use saved block files in this workspace. Save your edits before running.';
   $('sourceError').textContent = $('statusError').textContent || warning;
+  const runtime = {Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust};
   details($('sourceInfo'), git ? {
+    ...runtime,
     Branch:branch, 'Plan revision':plan?.revision || '—', 'Synced revision':available || '—',
     [running() ? 'Running' : 'Last run']:run?.revision,
     'Last checked':sync?.checking ? 'Checking origin…' : sync?.checked_at
       ? new Date(sync.checked_at * 1000).toLocaleString('en') : 'Waiting for sync'
-  } : { Source:'Local files', 'Git sync':'Off', Repository:inventory?.git ? 'Detected' : 'Not detected' });
+  } : { ...runtime, Source:'Local files', 'Git sync':'Off', Repository:inventory?.git ? 'Detected' : 'Not detected' });
 }
 $('source').onclick = () => $('sourceDialog').showModal();
 $('closeSource').onclick = () => $('sourceDialog').close();

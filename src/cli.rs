@@ -1,0 +1,227 @@
+use anyhow::{Context, Result, bail, ensure};
+
+const HELP: &str = "Pipelark — manage pipelines and run history
+
+Usage: pipelark <command> [options]
+
+Projects
+  init <directory>       Create a new project with the daily_sales demo
+  dev                    Start Pipe Studio at http://127.0.0.1:7788
+  local                  Start Pipe Studio in its own persistent workspace
+  workspace pull|push    Transfer a project snapshot (workspace --help)
+  status                 Show runtime, Git revision and latest run event
+  sync <branch>          Fast-forward a dedicated Git checkout
+
+Pipelines and runs
+  pipelines list         Inspect pipeline IDs and planning support
+  pipelines plan <id>    Show block order and dependencies
+  pipelines run <id>     Run a trusted pipeline
+  runs list              Show the last 50 run events
+
+Agents
+  mcp                    Start the MCP server on stdio
+  agent-config           Print an MCP client configuration (stdio, --http or --code-mode)
+
+Options
+      --cwd <directory>  Select a project (default: current directory)
+      --json             Request JSON for lists, plans, status and agent-config
+  -h, --help             Show help for a command or group
+  -v, --version          Print the Pipelark version
+
+Examples
+  pipelark dev --cwd ./sales-demo
+  pipelark pipelines plan daily_sales
+  pipelark runs list --json
+
+Use --help with inspect, plan, run, history or serve for the original syntax.";
+
+const PIPELINES: &str = "Usage: pipelark pipelines <command> [--cwd <directory>]
+
+  list [--json]    Inspect pipeline IDs and planning support
+  plan <id> [--json] Show dependencies without running blocks
+  run <id>         Execute a trusted pipeline
+
+Example: pipelark pipelines plan daily_sales --cwd ./sales-demo";
+
+const RUNS: &str = "Usage: pipelark runs list [--cwd <directory>] [--json]
+
+  list             Show the last 50 run events
+
+Example: pipelark runs list --json";
+
+pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
+    if let [cmd, mode] = args.as_slice()
+        && cmd == "agent-config"
+        && matches!(mode.as_str(), "--http" | "--code-mode")
+    {
+        let path = if mode == "--http" {
+            "/mcp"
+        } else {
+            "/mcp/code"
+        };
+        println!(
+            "{:#}",
+            serde_json::json!({"mcpServers":{"pipelark":{"url":format!("http://127.0.0.1:7788{path}")}}})
+        );
+        return Ok(None);
+    }
+    let mut words = Vec::new();
+    let mut cwd = None;
+    let mut help = false;
+    let mut json = false;
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "-h" | "--help" => help = true,
+            "-v" | "-V" | "--version" => {
+                println!("pipelark {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "--json" => json = true,
+            "--" => {
+                words.extend(args);
+                break;
+            }
+            _ if arg == "--cwd" || arg.starts_with("--cwd=") => {
+                let dir = arg.strip_prefix("--cwd=").or_else(|| args.next());
+                let dir = dir
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
+                    .context("Expected a project directory after --cwd")?;
+                ensure!(cwd.replace(dir).is_none(), "Specify --cwd only once");
+            }
+            _ if arg.starts_with('-') => bail!("Unknown option '{arg}'. Try pipelark --help"),
+            _ => words.push(arg),
+        }
+    }
+
+    let (command, params) = match words.as_slice() {
+        [] | ["pipelines"] | ["runs"] => {
+            let page = match words.first() {
+                Some(&"pipelines") => PIPELINES,
+                Some(&"runs") => RUNS,
+                _ => HELP,
+            };
+            println!("{page}");
+            return Ok(None);
+        }
+        ["pipelines", "list", rest @ ..] => ("inspect", rest),
+        ["pipelines", "plan", rest @ ..] => ("plan", rest),
+        ["pipelines", "run", rest @ ..] => ("run", rest),
+        ["runs", "list", rest @ ..] => ("history", rest),
+        [group @ ("pipelines" | "runs"), sub, ..] => {
+            bail!("Unknown command '{group} {sub}'. Try pipelark {group} --help")
+        }
+        ["dev", rest @ ..] => ("serve", rest),
+        [cmd, rest @ ..] => (*cmd, rest),
+    };
+    let (argument, about, example) = details(command)?;
+    let grouped = matches!(words[0], "pipelines" | "runs");
+    let name = words[..words.len() - params.len()].join(" ");
+    let project = !matches!(command, "local" | "init");
+    let supports_json = matches!(
+        command,
+        "inspect" | "plan" | "history" | "status" | "agent-config"
+    );
+    let positional = if project && !grouped {
+        " [project]"
+    } else {
+        ""
+    };
+    let usage = format!("Usage: pipelark {name}{positional}{argument}");
+    if help {
+        println!("{usage}\n\n{about}");
+        if project {
+            println!("\n  --cwd <directory>  Select a project (default: current directory)");
+        }
+        if supports_json {
+            println!("  --json             Print JSON");
+        }
+        println!("\nExample: pipelark {name}{example}");
+        return Ok(None);
+    }
+
+    ensure!(
+        !json || supports_json,
+        "The '{name}' command does not support --json"
+    );
+    ensure!(
+        project || cwd.is_none(),
+        "The '{name}' command does not support --cwd"
+    );
+    let required = usize::from(!argument.is_empty());
+    let mut argv = vec![command.to_owned()];
+    if project && !grouped && params.len() == required + 1 {
+        ensure!(cwd.is_none(), "Use either a project argument or --cwd");
+    } else {
+        ensure!(
+            params.len() == required,
+            "{usage}\nTry pipelark {name} --help"
+        );
+        if project {
+            argv.push(cwd.unwrap_or(".").to_owned());
+        }
+    }
+    argv.extend(params.iter().map(|s| s.to_string()));
+    Ok(Some(argv))
+}
+
+fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> {
+    Ok(match command {
+        "init" => (
+            " <directory>",
+            "Create a new directory with the daily_sales demo.",
+            " ./sales-demo",
+        ),
+        "local" => (
+            "",
+            "Start Pipe Studio in its own workspace at http://127.0.0.1:7788.",
+            "",
+        ),
+        "serve" => (
+            "",
+            "Start Pipe Studio at http://127.0.0.1:7788.",
+            " --cwd ./sales-demo",
+        ),
+        "inspect" => (
+            "",
+            "List pipeline IDs and planning support without running blocks.",
+            " --json",
+        ),
+        "plan" => (
+            " <id>",
+            "Show ordered blocks and dependencies without executing them.",
+            " daily_sales",
+        ),
+        "run" => (
+            " <id>",
+            "Execute trusted blocks. They can write to external systems.",
+            " daily_sales",
+        ),
+        "history" => (
+            "",
+            "Show the last 50 run events, including starts and outcomes.",
+            " --json",
+        ),
+        "status" => (
+            "",
+            "Show runtime, Git revision and latest run event.",
+            " --json",
+        ),
+        "sync" => (
+            " <branch>",
+            "Fetch and fast-forward a clean, dedicated checkout.",
+            " main",
+        ),
+        "mcp" => (
+            "",
+            "Start the MCP server on stdio. Access is read-only by default.",
+            " --cwd ./sales-demo",
+        ),
+        "agent-config" => (
+            "",
+            "Print a read-only MCP configuration. Use agent-config --http or --code-mode for Pipe Studio.",
+            " --json",
+        ),
+        _ => bail!("Unknown command '{command}'. Try pipelark --help"),
+    })
+}

@@ -13,7 +13,7 @@ legacy editor script for syntax errors. Its other commands include the following
 node --check src/editor.js
 cargo fmt --all --check
 cargo build --locked
-uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py native.py secret_files.py
+uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py native.py sql_blocks.py workspace.py secret_files.py deploy/worker-entry.py
 uv pip compile --python 3.11 --universal --no-annotate --no-header pyproject.toml -o requirements.txt
 git diff --exit-code -- requirements.txt
 ```
