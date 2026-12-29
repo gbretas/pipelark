@@ -1,9 +1,16 @@
-<!-- Use a Conventional Commit title, e.g. "fix(planner): reject missing dependencies". -->
+<!-- Use a Conventional Commit title, e.g. fix(planner): reject missing dependencies. -->
+## Problem
 
-## What changed and why?
+<!-- Link an issue if available. Describe the current behavior and who is affected. -->
 
-<!-- Describe the user-visible effect and link any related issue. -->
+## Change
 
-## How did you check it?
+<!-- Explain the new behavior. Include before/after screenshots for visible changes. -->
 
-<!-- Include the results and anything left unverified. Remove secrets and project data. -->
+## Verification
+
+<!-- List commands and results, or explain what you could not check. Use synthetic data. -->
+
+## Rollout
+
+<!-- Mention compatibility, configuration, writes or rollback steps where relevant. -->
