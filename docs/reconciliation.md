@@ -1,0 +1,87 @@
+# Reconcile two pipeline exports
+
+Compare one pipeline, destination and partition per invocation. Use the same
+input snapshot, parameters, time window and validation policy for both runs.
+Keep the current scheduler in charge. Direct the candidate replay to an
+isolated destination. Export the committed rows from each destination
+independently, using the same columns and JSON encodings.
+
+From the Pipelark checkout, run the standalone script with Python 3.11
+and its standard library (SQLite 3.30 or later). It reads local files
+without starting a worker, connecting to a service or changing either export.
+
+```sh
+python3 scripts/reconcile.py /private/baseline.jsonl /private/candidate.jsonl \
+  --key store_id --key order_id
+```
+
+Repeat `--key` for each top-level field in the unique business key. Use
+one UTF-8 JSON object per line, up to 8 MiB including the line ending.
+Blank lines, repeated object fields, non-finite numbers and missing, null
+or structured key components invalidate the export. Use `--allow-empty`
+only for a verified empty partition. Two empty files can then match.
+One empty file against a populated file still fails.
+
+## Interpret the report
+
+Capture the exit code and the single JSON object on stdout. For example,
+a correction to one order could produce this report.
+
+```json
+{
+  "status": "different",
+  "baseline": {"rows": 120, "null_fields": 4},
+  "candidate": {"rows": 120, "null_fields": 4},
+  "missing_keys": 0,
+  "extra_keys": 0,
+  "baseline_duplicate_keys": 0,
+  "candidate_duplicate_keys": 0,
+  "changed_keys": 1
+}
+```
+
+| Exit | Status | Action |
+| --- | --- | --- |
+| 0 | `match` | Record the result for this partition and continue the other cutover checks. |
+| 1 | `different` | Hold the switch. Investigate the affected output privately. |
+| 2 | `error` | Fix the arguments, input or temporary storage. No comparison was completed. |
+
+- `rows` includes duplicates. `null_fields` counts explicit top-level nulls
+  across all rows. A missing field differs from an explicit null.
+- `missing_keys` occur only in the baseline. `extra_keys` occur only in the
+  candidate. Changing a key's type can produce one of each.
+- Duplicate counts measure distinct keys repeated on each side. Even identical
+  duplicates on both sides fail. A repeated key can also be missing or extra.
+- `changed_keys` counts keys found exactly once on each side with different
+  rows. Line order and object field order are ignored. Array order matters.
+  Strings, booleans, integers and decimals are distinct. Decimal comparisons
+  are exact, so `1.0` and `1.00` agree while `1` and `1.0` differ.
+
+Errors use a fixed code and, where applicable, a side and one-based line
+number, for example `{"status":"error","error":"invalid_key","side":"candidate","line":3}`.
+Treat a missing or unreadable report as a failed check. Keep the run IDs,
+revisions, partition and watermark in a private record alongside the report.
+The script cannot verify which runs produced the files.
+
+Keep exports outside Git. Use private local storage for temporary files
+and avoid sensitive names in shell arguments. The script reads one line
+at a time and indexes keyed fingerprints in a temporary SQLite database
+with a 4 MiB cache target. Disk use grows with distinct keys. SQLite
+discards the database on close. Reports omit paths, field names, values
+and fingerprints. Counts can still reveal business volume.
+
+## Cutover and rollback
+
+1. Compare representative partitions, including late corrections and
+   expected empty batches. Check destination schemas, business totals,
+   rejected deliveries and external effects separately. Matching exports
+   alone cannot authorize a switch or prove that both exports are complete.
+2. At the approved cutover, drain the previous writer, confirm the last
+   committed watermark at the destination and enable one scheduler for the
+   next partition. Compare its first committed output against an isolated
+   reference replay before moving another pipeline.
+3. For rollback, preserve queued minutes, revisions, history and commit IDs
+   before pausing new starts. Drain in-flight writes and reconcile partial
+   deliveries at the destination. Restore the known-good runner and
+   configuration. Resume only one scheduler from the first uncommitted
+   partition after checking replay safety. A failed run may have written data.
