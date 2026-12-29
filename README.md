@@ -8,6 +8,20 @@ the blocks in a Python environment with the project's own dependencies.
 project with static Python pipelines. The editor, terminal, native actions
 and variable storage come from the installed Mage package.
 
+## Open a local workspace
+
+With Git, stable Rust and uv installed, run these commands in the checkout.
+
+```sh
+./install.sh
+./.local/bin/pipelark local
+```
+
+Open [the editor](http://127.0.0.1:6789) and sign in as `admin` using the
+initial password in `~/.local/share/pipelark/initial-password`. This creates
+an empty project and local metadata store outside the checkout. See the
+[local workspace guide](docs/install.md#local-workspace) for details.
+
 ## Start with an existing project
 
 With Git, stable Rust and uv installed, run these commands from this checkout.

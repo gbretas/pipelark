@@ -11,7 +11,7 @@ One read-only Ubuntu job runs these commands in order.
 ```sh
 cargo fmt --all --check
 cargo build --locked
-uv run --no-project --python 3.11 python -m py_compile server.py worker.py secret_files.py
+uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py secret_files.py
 uv pip compile --python-version 3.11 requirements.txt
 ```
 

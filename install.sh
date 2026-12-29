@@ -40,6 +40,9 @@ cat > "$wrapper" <<'WRAPPER'
 #!/bin/sh
 set -eu
 root=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd -P)
+if [ "$#" -eq 1 ] && [ "$1" = local ]; then
+    exec "$root/.local/venv/bin/python" -I "$root/local.py" "$root/target/release/pipelark"
+fi
 export PIPELARK_PYTHON="${PIPELARK_PYTHON:-$root/.local/venv/bin/python}"
 exec "$root/target/release/pipelark" "$@"
 WRAPPER

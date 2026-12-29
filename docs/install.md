@@ -25,6 +25,24 @@ virtual environment it marked with `.pipelark-managed`. If another environment
 occupies `.local/venv`, use a clean clone. The installer leaves an existing
 `.venv`, your shell configuration and your Mage project alone.
 
+## Local workspace
+
+Run `./.local/bin/pipelark local` from the checkout to open the persistent
+workspace without selecting a data project. This mode is provided by the
+installer wrapper. It uses the managed Python interpreter, a dedicated home
+and an explicit environment. It starts without inherited database settings,
+Git sync, production credentials or active schedules.
+
+The project lives in `~/.local/share/pipelark/workspace` and its local
+metadata and variables in `~/.local/share/pipelark/data`. The first
+launch generates a private `~/.local/share/pipelark/initial-password` file.
+Sign in at [127.0.0.1:6789](http://127.0.0.1:6789) as `admin`. After a
+password change, use the new password. The bootstrap file does not reset
+the account. Stop with Ctrl+C and use the same command to resume.
+
+This separates settings, not operating system permissions. Blocks and the
+terminal still run as your OS user. Use only trusted code.
+
 ## Start the editor
 
 Use the wrapper directly. It finds the binary and Python without activation
