@@ -9,6 +9,7 @@ def main():
     token = os.environ.pop("PIPELARK_INTERNAL_TOKEN", "").encode()
     if not token:
         raise SystemExit("PIPELARK_INTERNAL_TOKEN is required")
+    ready_file = os.environ.pop("PIPELARK_READY_FILE")
     os.environ["INSTANCE_TYPE"] = "web_server"
     os.environ["DISABLE_AUTORELOAD"] = "True"
 
@@ -74,6 +75,17 @@ def main():
                 (r"/_pipelark/authorize/([a-zA-Z0-9_-]+)", AuthorizeHandler),
             ],
         )
+        listen = app.listen
+
+        def listen_on_gateway_port(port, *args, **kwargs):
+            if port != 6790:
+                raise RuntimeError("Mage port 6790 was taken during startup")
+            listener = listen(port, *args, **kwargs)
+            with open(ready_file, "x"):
+                pass
+            return listener
+
+        app.listen = listen_on_gateway_port
         return app
 
     server.make_app = make_internal_app

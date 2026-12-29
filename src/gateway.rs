@@ -75,10 +75,13 @@ pub async fn serve(project: Project) -> Result<()> {
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|e| anyhow::anyhow!("{e}"))?;
     let token: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    let startup = tempfile::tempdir()?;
+    let ready = startup.path().join("ready");
     let mut mage = project
         .python()
         .args(["-c", include_str!("../server.py"), "start"])
         .env("PIPELARK_INTERNAL_TOKEN", &token)
+        .env("PIPELARK_READY_FILE", &ready)
         .env("MAGE_PUBLIC_HOST", format!("http://{PUBLIC}"))
         .env_remove("MAGE_BASE_PATH")
         .env_remove("MAGE_REQUESTS_BASE_PATH")
@@ -115,7 +118,18 @@ pub async fn serve(project: Project) -> Result<()> {
         .fallback(proxy)
         .with_state(client)
         .layer(axum::middleware::from_fn(local_only));
-    eprintln!("Open http://{PUBLIC} when Mage is ready. Use Ctrl+C to stop.");
+    eprintln!("Starting Mage on loopback…");
+    tokio::select! {
+        _ = async {
+            while !ready.is_file() {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        } => {},
+        status = mage.wait() => anyhow::bail!("Mage stopped during startup: {}",status?),
+        _ = tokio::signal::ctrl_c() => return Ok(()),
+    }
+    drop(startup);
+    eprintln!("Pipelark is ready at http://{PUBLIC}. Use Ctrl+C to stop.");
     tokio::select! {
         result = axum::serve(listener,router) => result?,
         status = mage.wait() => anyhow::bail!("Mage stopped: {}",status?),
