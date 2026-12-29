@@ -275,3 +275,35 @@ This tag predates the Studio redesign. The measurements do not establish
 cloud recovery or production workload parity. Upgrade every worker before
 using new output policies. Review [rollback](languages.md#python-output-policies)
 before returning to an older version.
+
+## Scheduled failure review after Beta 6
+
+Commit [a0acd67](https://github.com/gbretas/pipelark/commit/a0acd67e81453ed09c5a7261d17c9011ef8c62f2)
+includes the redesigned Studio and the optional
+[review policy](teams.md#manage-a-local-schedule). The Beta 6 downloads
+predate both changes. See [CI](https://github.com/gbretas/pipelark/actions/runs/52573724532)
+and [commit checks](https://github.com/gbretas/pipelark/actions/runs/52573724526).
+
+The [interruption exercise](../tests/stress_partial_write.py) ran in a
+network-disabled Linux container. The first scheduled loader committed
+one SQLite row before each interruption. After restarting the controller,
+CLI, Studio HTTP and MCP agreed on the event history and partition.
+
+| Interruption | Policy | Observed after restart |
+| --- | --- | --- |
+| Controller killed | Default | Held for review with no terminal event |
+| Worker exited abruptly | Default | Recorded failure and released the hold |
+| Worker exited abruptly | Enabled | Recorded failure and held for review |
+| Operator cancelled | Enabled | Recorded cancellation and held for review |
+
+In all three held cases, manual starts and a mismatched acknowledgment
+were rejected. Confirming the exact minute released one later partition,
+which completed. The original row was never replayed. MCP enabled the
+policy and CLI read it back. At 375 px, Studio saved and reloaded the
+policy, then disabled it without resuming the paused schedule. The 20
+Chromium editor cases passed with four synthetic runs and 195 requests.
+
+This policy guards subsequent starts. It cannot reverse a committed write,
+verify remote shutdown or make a non-idempotent sink safe to retry.
+Review the destination before acknowledging a minute. Preserve compatible
+schedule state before rolling back to Beta 6.
