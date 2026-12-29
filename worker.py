@@ -79,14 +79,23 @@ def main(project, pipeline_uuid, partition):
             @retry(**policy.to_dict(), retry_metadata=metadata)
             def execute():
                 print(metadata["attempts"], file=replies, flush=True)
-                return block.execute_sync(
-                    global_vars={**run_vars, "retry": metadata},
+                block_vars = {**run_vars, "retry": metadata}
+                result = block.execute_sync(
+                    global_vars=block_vars,
                     execution_partition=partition,
                     block_run_outputs_cache=cache,
                     store_variables=cache is None,
                     run_all_blocks=True,
                     update_status=False,
                 )
+                if block.test_functions:
+                    block.run_tests(
+                        global_vars=block_vars,
+                        execution_partition=partition,
+                        outputs=result["output"] if cache is not None else None,
+                        update_tests=False,
+                    )
+                return result
 
             result = execute()
             if cache is None:

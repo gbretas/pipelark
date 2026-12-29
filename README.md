@@ -126,6 +126,11 @@ multiple outputs from the same parent arrive together as a list.
 In memory mode, consumers share Python objects, so mutating an input can
 affect a sibling block. A retry retains its inputs until the block succeeds.
 
+When an operator runs a pipeline, existing Python `@test` functions in a
+block validate its outputs before downstream blocks start. A failed check
+uses the same retry policy as a block error. This can repeat writes already
+made by that block. Neither `inspect` nor `plan` executes these functions.
+
 ### Retrying a block
 
 Single-process pipelines share their mutable `context` dictionary across

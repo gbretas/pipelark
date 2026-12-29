@@ -30,7 +30,9 @@ to change schedules, deploy, run blocks or write to external destinations.
 4. Group pipelines by what can move now, what still needs Mage, and what
    needs access or configuration. Include schedules, trigger arguments,
    timezone, retry policy, sensors, external dependencies, downstream writes
-   and data storage in the decision. A successful plan proves graph support
+   and data storage in the decision. Inventory existing Python `@test`
+   decorators. A failed output check can repeat a write if retries are enabled.
+   Review side effects before authorizing execution. A successful plan proves graph support
    only. Confirm project-wide retries and the runtime's `DEFAULT_EXECUTOR_TYPE`
    in the original environment. Reconstruct each trigger's `execution_date`,
    `ds`, event payload, trigger name and scheduling overrides explicitly.
