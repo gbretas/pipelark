@@ -307,3 +307,36 @@ This policy guards subsequent starts. It cannot reverse a committed write,
 verify remote shutdown or make a non-idempotent sink safe to retry.
 Review the destination before acknowledging a minute. Preserve compatible
 schedule state before rolling back to Beta 6.
+
+## Split service recovery after Beta 6
+
+Revision [d4404e5](https://github.com/gbretas/pipelark/commit/d4404e5e0feba9bc085613809e61315022c2c9b1)
+was exercised with separate web, scheduler and SSH executor containers.
+The [local recovery exercise](../tests/stress_split_recovery.py) used a
+private Docker network, shared local storage, synthetic data and
+`hold_on_failure`. The loader committed a SQLite row before each interruption.
+
+| Service killed | Evidence from the web service | Review visible | Next partition verified |
+| --- | --- | ---: | ---: |
+| Web | Replacement found the original partition and cancelled it on request | 1.00 s | 10.39 s |
+| Executor | Scheduler reported failure | 0.18 s | 10.05 s |
+| Scheduler | Web reported an unknown outcome | 0.15 s | 11.30 s |
+
+Both intervals start before the kill request. Review visibility was polled
+through the Studio CLI. The web figure includes the replacement and explicit
+cancellation. The last column includes a deliberate 5.5 s wait, an invalid
+acknowledgment and a valid one. After scheduler loss, the harness explicitly
+stopped the old executor before releasing the queue. Each case verified
+two distinct sink partitions and the corresponding scheduled minutes in
+history. Scheduler loss left the first partition without a terminal event.
+
+The [20 browser cases](../tests/stress_ui.mjs) passed. A separate mobile
+check confirmed that the start button remained disabled during review and
+became available after acknowledgment. The Storybook example showed two
+completed blocks, one unknown and two waiting after controller loss.
+
+These are individual observations on one Docker host. They establish no
+recovery target for ECS, multiple hosts, network partitions or EFS locks.
+The [CI run](https://github.com/gbretas/pipelark/actions/runs/52575191234)
+and [commit check](https://github.com/gbretas/pipelark/actions/runs/52575191304)
+are separate from the local recovery and browser exercises.
