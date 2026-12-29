@@ -107,6 +107,12 @@ checks what is visible at a different project path before restoring at
 the original path. It uses the CLI, HTTP MCP and stdio bridge. See the
 [restore steps](../docs/deployment.md#restore-a-stopped-studio).
 
+Run `python3 -B -S tests/stress_recovery_role.py` to restore an older
+queue after a scheduled write has already committed to a separate SQLite
+file and the disposable Git origin has advanced. The sink intentionally
+allows duplicates. The test checks the restored SHA, MCP action schema,
+blocked starts, cancelled queue and next manual delivery.
+
 ### PostgreSQL history recovery
 
 With a locally built Studio image and a cached `postgres:17-alpine`, run

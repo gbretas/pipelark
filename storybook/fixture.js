@@ -41,7 +41,7 @@ window.fetch = async (path, options = {}) => {
     return new Response('Preview only. No changes were sent.', {status:403});
   }
   if (path === '/api/inspect') return json({
-    git_branch:incoming ? 'main' : null, runtime:'native', version:'demo', summary:{plannable:scenario === 'empty' ? 0 : pipelines.length}, role:'combined', scheduling:true, can_create:true, can_check:true,
+    git_branch:incoming ? 'main' : null, runtime:'native', version:'demo', summary:{plannable:scenario === 'empty' ? 0 : pipelines.length}, role:scenario === 'recovery' ? 'recovery' : 'combined', scheduling:true, can_create:scenario !== 'recovery', can_check:scenario !== 'recovery',
     pipelines:scenario === 'empty' ? [] : pipelines.map(uuid=>({uuid, executable_blocks:5, verdict:'plannable'}))
   });
   if (path.startsWith('/api/plan/')) {
@@ -61,7 +61,7 @@ window.fetch = async (path, options = {}) => {
   if (path === '/api/runs/active') return json({runs:[run],now_ms:now,stall_seconds:60});
   if (path.startsWith('/api/schedule/')) return json({
     zone:'UTC', settings:{enabled:true, hold_on_failure:scenario === 'review', times:['06:00'], days:[1,2,3,4,5], parameters:{}, revision:1},
-    queue:{depth:scenario === 'review' ? 2 : 0,review_minute:scenario === 'review' ? 29976000 : null}
+    queue:{depth:scenario === 'review' ? 2 : scenario === 'recovery' ? 1 : 0,review_minute:scenario === 'review' ? 29976000 : null}
   });
   return new Response('No sample for this request.', {status:404});
 };

@@ -430,7 +430,11 @@ pub async fn status(
     );
     let available = runs.permits.available_permits();
     let active = matches!(data["state"].as_str(), Some("running" | "stopping"));
-    data["editing_locked"] = serde_json::json!(active || available < runs.limit as usize);
+    if crate::studio::recovery() {
+        data["role"] = serde_json::json!("recovery");
+    }
+    data["editing_locked"] =
+        serde_json::json!(crate::studio::recovery() || active || available < runs.limit as usize);
     data["busy"] = serde_json::json!(available == 0 && !active);
     data["sync"] = serde_json::json!(&*project.sync.lock().unwrap());
     data["git_branch"] = serde_json::json!(std::env::var("PIPELARK_GIT_BRANCH").ok());

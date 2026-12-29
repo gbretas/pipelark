@@ -19,6 +19,10 @@ pub mod operations;
 
 type App = (Project, runs::Runs);
 
+pub fn recovery() -> bool {
+    env::var("PIPELARK_ROLE").as_deref() == Ok("recovery")
+}
+
 pub fn local_workspace() -> Result<PathBuf> {
     let root = PathBuf::from(env::var_os("HOME").context("Set HOME")?)
         .join(".local/share/pipelark/studio");
@@ -75,6 +79,17 @@ async fn protect(
         }
         req.extensions_mut().insert(access);
     }
+    if recovery()
+        && req.method() != axum::http::Method::GET
+        && !matches!(req.uri().path(), "/api/operate" | "/mcp")
+        && !req.uri().path().starts_with("/api/schedule/")
+    {
+        return (
+            StatusCode::CONFLICT,
+            "Recovery mode blocks changes and starts",
+        )
+            .into_response();
+    }
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -90,6 +105,7 @@ fn respond<T: IntoResponse>(result: Result<T>) -> Response {
 }
 
 fn writable() -> Result<()> {
+    ensure!(!recovery(), "Recovery mode blocks edits");
     ensure!(
         env::var_os("PIPELARK_GIT_BRANCH").is_none(),
         "Git mode is read-only. Edit the source repository."
@@ -188,7 +204,8 @@ pub struct Edit {
 }
 
 pub fn git_write() -> bool {
-    env::var("PIPELARK_GIT_WRITE").as_deref() == Ok("1")
+    !recovery()
+        && env::var("PIPELARK_GIT_WRITE").as_deref() == Ok("1")
         && env::var_os("PIPELARK_GIT_BRANCH").is_some()
 }
 
@@ -205,6 +222,7 @@ pub async fn save(
     edit: Edit,
     access: Option<&Access>,
 ) -> Result<serde_json::Value> {
+    ensure!(!recovery(), "Recovery mode blocks edits");
     let branch = env::var("PIPELARK_GIT_BRANCH").ok();
     ensure!(
         branch.is_none() || git_write(),
@@ -320,18 +338,20 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
             data["runtime"] = json!(project.runtime);
             data["block_limit_seconds"] = json!(project.block_limit);
             data["mcp_operate"] = json!(operations::operate());
-            data["mcp_admin"] = json!(operations::operate() && operations::admin());
+            data["mcp_admin"] = json!(!recovery() && operations::operate() && operations::admin());
             data["mcp_write"] = json!(crate::code_mode::writable());
             data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(
-                access.is_none()
+                !recovery()
+                    && access.is_none()
                     && project.runtime == "native"
                     && env::var_os("PIPELARK_GIT_BRANCH").is_none()
             );
             if let Some(Extension(a)) = &access {
                 scope(&mut data, a);
             }
-            data["can_create"] = json!(access.as_ref().is_none_or(|a| a.can_create()));
+            data["can_create"] =
+                json!(!recovery() && access.as_ref().is_none_or(|a| a.can_create()));
             data["git_write"] = json!(git_write());
             data["git_branch"] = json!(env::var("PIPELARK_GIT_BRANCH").ok());
             Json(data)
@@ -483,10 +503,10 @@ pub async fn serve(project: Project) -> Result<()> {
     }
     let role = env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into());
     ensure!(
-        matches!(role.as_str(), "combined" | "scheduler" | "web"),
-        "Expected PIPELARK_ROLE=combined, web or scheduler"
+        matches!(role.as_str(), "combined" | "scheduler" | "web" | "recovery"),
+        "Expected PIPELARK_ROLE=combined, web, scheduler or recovery"
     );
-    if role != "combined" {
+    if matches!(role.as_str(), "web" | "scheduler") {
         ensure!(
             env::var_os("PIPELARK_SCHEDULE_FILE").is_some(),
             "Split roles require PIPELARK_SCHEDULE_FILE"
@@ -497,7 +517,8 @@ pub async fn serve(project: Project) -> Result<()> {
         );
     }
     let mut runs = runs::Runs::new(limit);
-    runs.schedule = crate::schedule::Store::open(&project, &role)?;
+    runs.schedule =
+        crate::schedule::Store::open(&project, if recovery() { "combined" } else { &role })?;
     #[cfg(unix)]
     if role == "scheduler" {
         let store = runs.schedule.clone().context("Missing schedule")?;
@@ -507,7 +528,14 @@ pub async fn serve(project: Project) -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let port = listener.local_addr()?.port();
-    crate::source::start_watch(&project)?;
+    if recovery() {
+        if let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") {
+            let sha = crate::source::accepted(&project.root, &branch).await?;
+            project.sync.lock().unwrap().revision = Some(sha);
+        }
+    } else {
+        crate::source::start_watch(&project)?;
+    }
     #[cfg(unix)]
     if role == "combined"
         && let Some(store) = runs.schedule.clone()

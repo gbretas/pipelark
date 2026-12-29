@@ -293,3 +293,44 @@ the original `PIPELARK_PROJECT_ID` or the original project path if unset.
 4. Check `pipelark studio runs.history`, `pipelark studio schedules.get PIPELINE`
    and the active source against the snapshot. Reconcile the destination
    watermark and any interrupted writes before resuming one scheduler.
+
+### Inspect a stale backup before starting the scheduler
+
+Available on main after Beta 7. Start the restored **native** controller
+in recovery mode first, especially if a backup contains an enabled schedule.
+Keep the original controller stopped and isolate the replacement from live
+destinations. Restore the original environment and paths. In Git mode include
+the checkout's Git directory and accepted revision ref. A missing or mismatched
+ref prevents startup. Do not fetch a newer branch to bypass that check.
+
+```sh
+PIPELARK_ROLE=recovery pipelark dev --cwd /srv/pipelines
+```
+
+From a second terminal, confirm the controller role before making changes.
+
+```sh
+pipelark studio pipelines.list
+pipelark studio runs.status daily_sales
+pipelark studio runs.history
+pipelark studio schedules.get daily_sales
+```
+
+The recovery controller takes the combined controller lock when a schedule
+file is configured. It does not start the scheduler or Git watcher. It rejects
+manual starts, source edits, Git sync and schedule activation. An enabled
+schedule is suspended only while this role is active. **Restarting normally
+can immediately dispatch pending work.**
+
+Compare the restored queue, accepted commit and last recorded partition with
+the actual destination. An empty history cannot prove that no writes landed.
+Record pending minutes before pausing. Pause cancels **all** queued starts
+for that schedule. Record any missing batches for separate reconciliation.
+Use Pause in Studio or send the existing settings with only `enabled` changed
+to false through [CLI or MCP](agents.md). A pause does not acknowledge an
+uncertain write. Verify the cancellation count and pause state.
+
+Stop the recovery process before returning to the normal role. Check the
+newly synchronized revision and use the next verified input watermark.
+The role applies to this process only. It cannot fence another controller
+on independent storage or prevent a separate writer from changing the sink.

@@ -437,3 +437,22 @@ was empty. See [restore steps](deployment.md#restore-a-stopped-studio).
 The measured interval excludes taking the backup, provisioning a host,
 restoring external systems and checking downstream writes. No writes occurred
 between shutdown and snapshot. This does not establish a recovery objective.
+
+### Stale queue after a committed delivery
+
+In five local [recovery drills](../tests/stress_recovery_role.py), a backup
+predated one scheduled delivery and a Git update. The original controller
+completed the write. The restored history lacked both events for that run,
+but the destination still held its batch and partition. The recovery role
+kept the earlier SHA and suspended the queued minute. The test compared the
+destination independently and paused the schedule through the MCP bridge.
+After normal restart the newer SHA synced, the old SHA was rejected and one
+new manual batch completed. Each SQLite sink contained exactly two rows,
+with no duplicate delivery. Restoration through the next completed batch
+took 0.422–0.476 s including scripted reconciliation on one warm host.
+
+Chromium on a separate local project showed the suspended schedule and
+disabled editing and execution. A direct start returned HTTP 409. Confirming
+Pause changed one queued start to one cancellation. This is operator-assisted
+recovery. It does not reconstruct missing events, infer committed outputs
+or establish a production recovery time.

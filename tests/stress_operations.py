@@ -14,9 +14,10 @@ BIN = Path(os.environ.get('PIPELARK_BIN', 'target/debug/pipelark')).resolve()
 
 
 @contextmanager
-def server(home, mode, *, restore=False):
+def server(home, mode, *, restore=False, config=None):
     env = dict(PATH=os.environ['PATH'], HOME=str(home), PIPELARK_BIND='127.0.0.1:0',
                PIPELARK_SCHEDULE_FILE=str(home / 'settings/schedules.json'))
+    env.update(config or {})
     if mode != 'default':
         env.update(PIPELARK_MCP_OPERATE='1', PIPELARK_MCP_WRITE='1', PIPELARK_MCP_ADMIN='1')
     if not restore:
@@ -89,6 +90,11 @@ def server(home, mode, *, restore=False):
                 assert replies[0]['error']['code'] == -32002
                 assert replies[1]['result']['serverInfo']['name'] == 'pipelark'
                 assert {t['name'] for t in replies[2]['result']['tools']} == {'search', 'execute'}
+                if env.get('PIPELARK_ROLE') == 'recovery':
+                    execute = next(t for t in replies[2]['result']['tools'] if t['name'] == 'execute')
+                    assert set(execute['inputSchema']['properties']['action']['enum']) == {
+                        'runs.active', 'runs.history', 'runs.status', 'pipelines.list',
+                        'pipelines.plan', 'schedules.get', 'schedules.set'}
                 result = replies[3]['result']
                 assert result.get('isError', False) == fail, (action, result)
                 return None if fail else json.loads(result['content'][0]['text'])

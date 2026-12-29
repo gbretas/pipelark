@@ -12,3 +12,4 @@ export const HeldSchedule = { args:{ scenario:'review' } };
 export const SchedulePolicy = { args:{ scenario:'review', open:'scheduleEdit' } };
 export const History = { args:{ open:'historyTab' } };
 export const Stalled = { args:{ scenario:'stalled', open:'openOverview' } };
+export const Recovery = { args:{ scenario:'recovery' } };

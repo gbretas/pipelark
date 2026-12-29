@@ -104,6 +104,22 @@ pub async fn call(
     use Action::*;
     let action: Action =
         serde_json::from_value(args).context("Invalid Studio action or arguments")?;
+    if recovery() {
+        ensure!(
+            matches!(
+                &action,
+                Active {}
+                    | History {}
+                    | Status { .. }
+                    | Schedule { .. }
+                    | SetSchedule { .. }
+                    | List {}
+                    | Plan { .. }
+                    | Show { .. }
+            ),
+            "Recovery mode allows inspection and schedule pauses only"
+        );
+    }
     let scope = match &action {
         Status { pipeline } | Plan { pipeline } => Some((pipeline, "view")),
         Start { pipeline, .. } | Stop { pipeline, .. } => Some((pipeline, "run")),

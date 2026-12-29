@@ -9,7 +9,8 @@ use std::{
 use tokio::{io::AsyncWriteExt, process::Command};
 
 pub fn writable() -> bool {
-    std::env::var("PIPELARK_MCP_WRITE").as_deref() == Ok("1")
+    !studio::recovery()
+        && std::env::var("PIPELARK_MCP_WRITE").as_deref() == Ok("1")
         && (std::env::var_os("PIPELARK_GIT_BRANCH").is_none() || studio::git_write())
 }
 
@@ -33,9 +34,11 @@ pub fn tools(studio: bool) -> Value {
     }
     if studio && operations::operate() {
         let tool = &mut schema["tools"][1];
-        tool["description"] = json!(
+        tool["description"] = json!(if studio::recovery() {
+            "Recovery mode. Inspect restored state or pause an enabled schedule. Pausing cancels queued starts. Use search for parameters."
+        } else {
             "Evaluate a read-only JS expression, or submit one structured Studio action. Use search for parameters and permissions. Actions can start real workloads. Do not combine action with code or block."
-        );
+        });
         tool["annotations"] =
             json!({"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true});
         let input = &mut tool["inputSchema"];
@@ -57,6 +60,17 @@ pub fn tools(studio: bool) -> Value {
 }
 
 fn actions() -> Vec<&'static str> {
+    if studio::recovery() {
+        return vec![
+            "runs.active lists live jobs on this controller",
+            "runs.history lists the latest 50 events in the restored history",
+            "runs.status requires pipeline",
+            "pipelines.list returns visible pipelines and permissions",
+            "pipelines.plan requires pipeline",
+            "schedules.get requires pipeline, returns settings and queue",
+            "schedules.set requires pipeline and input. Recovery mode only allows pausing an enabled schedule with unchanged settings except enabled=false. Pausing cancels queued starts.",
+        ];
+    }
     let mut fields = vec![
         "runs.active lists live jobs, progress, stage_ms, stalled and can_stop",
         "runs.history lists the latest 50 events",

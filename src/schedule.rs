@@ -490,6 +490,13 @@ pub async fn settings(
     if access.is_some_and(|a| !a.allows(&id, "run") || !a.allows(&id, "schedule")) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if crate::studio::recovery() && update.as_ref().is_some_and(|s| s.enabled) {
+        return (
+            StatusCode::CONFLICT,
+            "Recovery mode blocks schedule activation",
+        )
+            .into_response();
+    }
     if update.as_ref().is_some_and(|s| s.enabled) {
         let Ok(revision) = project.revision().await else {
             return (
@@ -523,6 +530,20 @@ pub async fn settings(
     if let Some(Json(mut s)) = update {
         if s.revision != current.revision {
             return (StatusCode::CONFLICT, "Schedule changed. Reopen settings.").into_response();
+        }
+        if crate::studio::recovery()
+            && (!current.enabled
+                || s.acknowledge_minute.is_some()
+                || s.times != current.times
+                || s.days != current.days
+                || s.parameters != current.parameters
+                || s.hold_on_failure != current.hold_on_failure)
+        {
+            return (
+                StatusCode::CONFLICT,
+                "Recovery mode only permits pausing an existing schedule",
+            )
+                .into_response();
         }
         if let Some(minute) = s.acknowledge_minute.take() {
             if review != Some(minute) {

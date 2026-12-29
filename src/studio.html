@@ -995,13 +995,14 @@ const running = () => active(run) && run.pipeline === current?.uuid;
 const changed = () => !!run?.sync?.revision && run.sync.revision !== plan?.revision;
 const canLeave = () => !file?.saving && !submitting && !creating &&
   (!dirty() || confirm('Discard unsaved changes to ' + file.uuid + '?'));
-const canWrite = () => !!inventory && !gitMode() && !run?.editing_locked && !busy() && (!current || online);
+const recovering = () => inventory?.role === 'recovery';
+const canWrite = () => !recovering() && !!inventory && !gitMode() && !run?.editing_locked && !busy() && (!current || online);
 const canPublish = () => gitMode() && inventory?.git_write && current?.publish !== false && current?.edit !== false;
 const canEdit = () => canWrite() || (canPublish() && online && !busy() && !run?.editing_locked && plan?.revision && !changed());
 function controls() {
   const locked = submitting || creating || file?.saving;
   const held = !$('scheduleBox').hidden && !$('scheduleReview').hidden;
-  const canRun = !file?.pendingRevision && !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
+  const canRun = !recovering() && !file?.pendingRevision && !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
     (!gitMode() || (run.sync.revision && !changed()));
   $('new').disabled = $('createFirst').disabled = !canWrite() || inventory?.can_create === false || locked || inspecting;
   $('new').title = gitMode() ? 'Create new pipelines in the source repository' : inventory?.can_create === false ? 'Creation is restricted by your team policy' : 'Create a pipeline';
@@ -1011,7 +1012,7 @@ function controls() {
   $('source').disabled = !inventory;
   $('start').hidden = !current || running();
   $('start').disabled = !canRun;
-  $('start').title = current?.run === false ? 'Your team policy restricts execution'
+  $('start').title = recovering() ? 'Recovery mode blocks runs' : current?.run === false ? 'Your team policy restricts execution'
     : file?.pendingRevision ? 'Review the active revision before running'
     : held ? 'Review the interrupted schedule before running'
     : dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
@@ -1031,7 +1032,7 @@ function controls() {
   $('dirty').hidden = !dirty();
   $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
     : file?.pendingRevision ? 'Published · review revision'
-    : !file?.loaded ? '' : current?.edit === false ? 'Read-only · team policy'
+    : !file?.loaded ? '' : recovering() ? 'Read-only · recovery' : current?.edit === false ? 'Read-only · team policy'
     : !online ? 'Read-only · offline' : busy() || run?.editing_locked ? 'Read-only during run'
     : changed() ? 'Read-only · review commit' : canPublish() ? 'Git · ' + gitBranch()
     : gitMode() ? 'Read-only · Git' : file.saved ? 'Saved' : 'Saved on disk';
@@ -1667,7 +1668,7 @@ function showSource() {
   $('sourceLabel').textContent = git ? [branch, short(plan?.revision)].filter(Boolean).join(' · ') : 'Local files';
   $('source').title = git ? 'Git · ' + branch + ' · ' + (plan?.revision || 'No revision selected') : 'Local files';
   $('source').classList.toggle('attention', !!(newer || sync?.error));
-  const warning = [sync?.error, newer ? (plan?.revision ? 'Current plan ' + short(plan.revision) + '. ' : '') + 'Review the new commit before running.'
+  const warning = [recovering() ? 'Recovery mode · Runs and Git sync are stopped. Check the destination before restarting.' : '', sync?.error, newer ? (plan?.revision ? 'Current plan ' + short(plan.revision) + '. ' : '') + 'Review the new commit before running.'
     : git && sync && !available ? 'Waiting for a synchronized commit.' : ''].filter(Boolean).join(' ');
   $('revisionBar').hidden = !warning;
   $('revisionNote').textContent = warning;
@@ -1839,10 +1840,11 @@ function renderSettings() {
   $('settingsReload').hidden = loaded && (create || !!issues || (inventory.can_check && total));
   $('settingsReload').disabled = $('refresh').disabled || dirty();
   $('languagePreference').hidden = !create;
-  $('scheduleAction').hidden = !loaded || $('scheduleBox').hidden;
+  $('scheduleAction').hidden = recovering() || !loaded || $('scheduleBox').hidden;
   $('settingsSchedule').textContent = $('scheduleEdit').textContent;
   $('policySetup').hidden = !loaded || inventory.team_access;
   $('agentAccess').textContent = !loaded ? 'Check your workspace access before connecting.'
+    : recovering() ? 'Recovery mode blocks runs and Git sync. Authorized agents can pause schedules.'
     : (inventory.mcp_operate ? 'Agents can start and stop runs and manage schedules. ' : '')
       + (inventory.mcp_admin ? 'Operator actions include connection checks, SSH, Git sync and alert settings. ' : '')
       + (inventory.mcp_write ? 'Block editing is enabled. ' : '')
@@ -1858,7 +1860,7 @@ function renderSettings() {
   const canSchedule = current && inventory.scheduling && current.schedule !== false;
   details($('runtimeInfo'), {
     Runtime:label(inventory.runtime),
-    Deployment:inventory.role === 'web' ? 'Split · external scheduler and executor' : 'Combined controller',
+    Deployment:recovering() ? 'Recovery · starts disabled' : inventory.role === 'web' ? 'Split · external scheduler and executor' : 'Combined controller',
     'Global block limit':inventory.block_limit_seconds ? inventory.block_limit_seconds + ' s' : 'Off',
     Pipeline:current?.uuid, Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust,
     Scheduling:!inventory.scheduling ? 'Off' : !current ? 'Enabled' : !canSchedule ? 'Restricted'
@@ -2109,7 +2111,12 @@ async function loadSchedule(p, refresh = false) {
       if (queue.last_rejected != null) parts.push('Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString());
       line.textContent = parts.join(' · ');
     }
-    $('scheduleToggle').hidden = !schedule.times.length;
+    $('scheduleEdit').hidden = $('ackSchedule').hidden = recovering();
+    if (recovering() && schedule.enabled && review == null) {
+      $('scheduleState').textContent = 'Suspended for recovery';
+      $('scheduleState').dataset.state = 'waiting';
+    }
+    $('scheduleToggle').hidden = !schedule.times.length || (recovering() && !schedule.enabled);
     $('scheduleToggle').textContent = schedule.enabled ? 'Pause' : 'Resume';
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
     controls();

@@ -128,6 +128,12 @@ run before resubmitting. Read `schedules.get`, change `settings.enabled`,
 `times`, `days` or `parameters`, then send the whole settings object as
 `input` to `schedules.set`. Preserve its revision.
 
+In [recovery mode](deployment.md#inspect-a-stale-backup-before-starting-the-scheduler),
+inspect the queue and compare the destination independently before acting.
+With operations enabled, MCP exposes inspection and schedule pause only.
+For a pause send the complete `settings` object with only `enabled=false`.
+Pausing cancels queued starts. Preserve their minutes for reconciliation.
+
 The [Studio CLI reference](cli.md#operate-a-running-pipe-studio) lists the
 same actions and input fields. The following switches are independent.
 

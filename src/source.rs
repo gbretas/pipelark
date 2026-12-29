@@ -13,7 +13,7 @@ use tokio::process::Command;
 
 #[derive(Default, serde::Serialize)]
 pub struct SyncStatus {
-    revision: Option<String>,
+    pub(crate) revision: Option<String>,
     error: Option<String>,
     checked_at: Option<u64>,
     checking: bool,
@@ -250,6 +250,7 @@ pub(crate) async fn validate_candidate(project: &Project, sha: &str) -> Result<(
 }
 
 pub async fn sync(project: &Project, branch: &str) -> Result<String> {
+    ensure!(!crate::studio::recovery(), "Recovery mode blocks Git sync");
     let root = &project.root;
     let fetch_timeout = env::var("PIPELARK_GIT_FETCH_TIMEOUT_SECONDS")
         .unwrap_or_else(|_| "60".into())

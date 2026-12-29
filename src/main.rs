@@ -658,6 +658,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                 }
                 return Ok(());
             }
+            ensure!(!studio::recovery(), "Recovery mode blocks starts");
             project
                 .execute(
                     id,
