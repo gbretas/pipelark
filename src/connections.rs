@@ -88,6 +88,7 @@ print((time.perf_counter_ns()-begin)//1000)
         "PIPELARK_INTERNAL_TOKEN",
         "PIPELARK_TOKEN_FILE",
         "PIPELARK_SMTP_PASSWORD_FILE",
+        "PIPELARK_SMTP_CA_FILE",
         "PIPELARK_TWILIO_TOKEN_FILE",
         "PIPELARK_SSH_HOME",
     ] {

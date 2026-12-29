@@ -53,7 +53,10 @@ def send_email(config, subject, body):
     message.set_content(body)
 
     password = secret("PIPELARK_SMTP_PASSWORD_FILE")
-    context = ssl.create_default_context()
+    ca = os.environ.get("PIPELARK_SMTP_CA_FILE")
+    if ca is not None and (not Path(ca).is_absolute() or not Path(ca).is_file()):
+        raise ValueError
+    context = ssl.create_default_context(cafile=ca)
     if tls == "tls":
         client = smtplib.SMTP_SSL(host, port, timeout=TIMEOUT, context=context)
     else:

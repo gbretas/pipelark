@@ -56,6 +56,13 @@ export PIPELARK_TWILIO_TOKEN_FILE=/run/secrets/twilio-token
 pipelark serve /absolute/path/to/project
 ```
 
+For an internal SMTP relay, set `PIPELARK_SMTP_CA_FILE` to the absolute
+path of a trusted, read-only PEM CA bundle on the controller. This replaces
+the default trust roots for SMTP only. The relay hostname must match its
+certificate. Missing or invalid bundles fail email delivery before login.
+Leave it unset to use system roots. Twilio always uses its own default TLS
+context.
+
 Use an integer from 1 to 604800 for `stall_seconds`. With
 `PIPELARK_ALERTS_FILE` unset, the progress warning uses 900 seconds and
 direct delivery is off. To change only the threshold, set `stall_seconds`

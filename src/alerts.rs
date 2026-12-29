@@ -206,6 +206,7 @@ pub async fn deliver(p: &Project, item: &crate::outbox::Alert) -> u8 {
     for key in [
         "PATH",
         "PIPELARK_SMTP_PASSWORD_FILE",
+        "PIPELARK_SMTP_CA_FILE",
         "PIPELARK_TWILIO_TOKEN_FILE",
     ] {
         if let Some(value) = env::var_os(key) {
