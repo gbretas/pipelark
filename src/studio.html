@@ -1001,7 +1001,7 @@ const canEdit = () => canWrite() || (canPublish() && online && !busy() && !run?.
 function controls() {
   const locked = submitting || creating || file?.saving;
   const held = !$('scheduleBox').hidden && !$('scheduleReview').hidden;
-  const canRun = !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
+  const canRun = !file?.pendingRevision && !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
     (!gitMode() || (run.sync.revision && !changed()));
   $('new').disabled = $('createFirst').disabled = !canWrite() || inventory?.can_create === false || locked || inspecting;
   $('new').title = gitMode() ? 'Create new pipelines in the source repository' : inventory?.can_create === false ? 'Creation is restricted by your team policy' : 'Create a pipeline';
@@ -1012,6 +1012,7 @@ function controls() {
   $('start').hidden = !current || running();
   $('start').disabled = !canRun;
   $('start').title = current?.run === false ? 'Your team policy restricts execution'
+    : file?.pendingRevision ? 'Review the active revision before running'
     : held ? 'Review the interrupted schedule before running'
     : dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
     : !online ? 'Waiting for run status' : !plan ? 'Review the plan before running'
@@ -1025,10 +1026,11 @@ function controls() {
   $('save').hidden = gitMode() && !canPublish();
   $('save').firstChild.textContent = gitMode() ? 'Commit & push ' : 'Save ';
   $('save').title = gitMode() ? 'Publish this block to origin/' + gitBranch() : 'Save changes';
-  code.readOnly = current?.edit === false || !file?.loaded || !canEdit() || !!locked;
+  code.readOnly = !!file?.pendingRevision || current?.edit === false || !file?.loaded || !canEdit() || !!locked;
   $('save').disabled = code.readOnly || !dirty();
   $('dirty').hidden = !dirty();
   $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
+    : file?.pendingRevision ? 'Published · review revision'
     : !file?.loaded ? '' : current?.edit === false ? 'Read-only · team policy'
     : !online ? 'Read-only · offline' : busy() || run?.editing_locked ? 'Read-only during run'
     : changed() ? 'Read-only · review commit' : canPublish() ? 'Git · ' + gitBranch()
@@ -1566,7 +1568,12 @@ $('save').onclick = async () => {
     target.saved = true;
     if (target === file && result?.published) {
       if (result.synced) await loadPlan(result.published, target.uuid);
-      else $('editError').textContent = 'Published ' + short(result.published) + '. Check the active revision before running.';
+      else {
+        target.pendingRevision = result.published;
+        $('editError').textContent = 'Published ' + short(result.published) +
+          '. This editor shows the pushed code. Review the active revision or reload the block before running.';
+        await status();
+      }
     }
   } catch (error) {
     if (target === file) $('editError').textContent = error.message;

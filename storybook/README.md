@@ -18,7 +18,7 @@ its own frontend and needs no Node.js process at runtime.
 
 | Story group | What to look for |
 | --- | --- |
-| Pipe Studio | Trace the selected block into the editor. Switch to Mobile, inspect the empty workspace and check the suggested transfer policy. |
+| Pipe Studio | Trace the selected block into the editor. In Review Commit, compare the loader filename before and after accepting the incoming revision. Switch to Mobile, inspect the empty workspace and check the suggested transfer policy. |
 | Run monitor | Locate a failed block, compare elapsed times, distinguish a stalled run from a held schedule and inspect recent history. |
 | Controls | Review action priority, disabled controls, graph tools and state labels against the real Studio stylesheet. |
 

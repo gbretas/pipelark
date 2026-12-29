@@ -230,7 +230,14 @@ Branch protection may reject direct updates.
 
 The result includes `published` (the pushed commit), `revision` (the commit
 accepted by the follow-up sync, or null), and `synced` (whether they match).
-If sync fails after a push, check origin and retry sync. If the push times
+When `published` is set and `synced` is false, keep the SHA. Do not repeat
+the edit. The editor locks the displayed draft and disables manual runs
+until you switch revisions or reload the active source. Schedules still
+use the accepted checkout. Restore read access, run `pipelark studio git.sync`
+with operator access, then compare the returned revision to the pushed SHA.
+If the branch advanced again, review the newer commit before running.
+
+If the push times
 out, verify the remote before sending another edit. For a conflict, reopen
 the latest revision and reapply the change. To undo a published edit,
 revert the commit through your normal review process.

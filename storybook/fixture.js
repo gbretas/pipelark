@@ -32,17 +32,30 @@ const events = pipelines.map((name, i) => ({
   completed:i === 1 ? 2 : 5, block:i === 1 ? ids[2] : ids[4], attempts:5,
   timestamp_ms:now-3600000*(i+1), stage_ms:[610,180,405,800,310], duration_ms:2305+i*250
 }));
+const incoming = scenario === 'revision' ? 'd83e7a91'.repeat(5) : null;
+let revision = incoming ? 'ab92cf12'.repeat(5) : null;
+let editorOpened = false;
 window.fetch = async (path, options = {}) => {
   const json = value => new Response(JSON.stringify(value), {headers:{'Content-Type':'application/json'}});
   if (options.method && options.method !== 'GET') {
     return new Response('Preview only. No changes were sent.', {status:403});
   }
   if (path === '/api/inspect') return json({
-    runtime:'native', version:'demo', summary:{plannable:scenario === 'empty' ? 0 : pipelines.length}, role:'combined', scheduling:true, can_create:true, can_check:true,
+    git_branch:incoming ? 'main' : null, runtime:'native', version:'demo', summary:{plannable:scenario === 'empty' ? 0 : pipelines.length}, role:'combined', scheduling:true, can_create:true, can_check:true,
     pipelines:scenario === 'empty' ? [] : pipelines.map(uuid=>({uuid, executable_blocks:5, verdict:'plannable'}))
   });
-  if (path.startsWith('/api/plan/')) return json({pipeline:path.split('/').pop(), blocks, revision:null, executor:'local'});
-  if (path.startsWith('/api/block/')) return json({code:sources[ids.indexOf(path.split('/').pop())], revision:null});
+  if (path.startsWith('/api/plan/')) {
+    if (editorOpened) revision = incoming;
+    return json({pipeline:path.split('/').pop(), blocks, revision, executor:'local'});
+  }
+  if (path.startsWith('/api/block/')) {
+    editorOpened = true;
+    const source = sources[ids.indexOf(path.split('/').pop())];
+    return json({code:incoming && revision === incoming ? source.replace('orders.csv', 'orders_v2.csv') : source, revision});
+  }
+  if (incoming && path.startsWith('/_pipelark/status/')) {
+    return json({git_branch:'main', sync:{revision:incoming}});
+  }
   if (path.startsWith('/_pipelark/status/')) return json(['running','failed','unknown'].includes(state) ? run : {});
   if (path === '/api/history') return json({events});
   if (path === '/api/runs/active') return json({runs:[run],now_ms:now,stall_seconds:60});

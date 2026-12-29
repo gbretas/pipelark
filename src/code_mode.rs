@@ -73,7 +73,7 @@ fn actions() -> Vec<&'static str> {
         fields.extend([
             "pipelines.create requires pipeline and optional input {language,connection}",
             "blocks.show requires pipeline and input {block}",
-            "blocks.edit requires pipeline and input {block,edit:{original,code,revision}}",
+            "blocks.edit requires pipeline and input {block,edit:{original,code,revision}}. If published is set and synced is false, the push succeeded. Check runs.status and sync before starting. Do not publish the edit again.",
         ]);
     }
     if operations::admin() {

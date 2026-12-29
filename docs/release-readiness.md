@@ -406,3 +406,18 @@ the new plan. Schedules do not wait for an editor to review the change.
 These checks used file-only remotes. The [optional setting](deployment.md#require-pipelines-to-pass-before-syncing)
 protects future updates on configured clients. It does not replace branch
 protection, authorize a release or test business output.
+
+### SSH publication and interrupted sync
+
+In the [isolated SSH exercise](../tests/stress_git_ssh.py), a read-only
+origin allowed fetch and denied push. Revoking the client key blocked both.
+With a replacement key, the push succeeded while the next fetch failed.
+The controller returned the published SHA with `synced: false` and served
+the old source. MCP Code Mode synced the pushed revision after read access
+returned. A separate revert restored the original loader.
+
+In Chromium with a disposable file origin, a failed fetch after publication
+locked the displayed source, Save and Run. After CLI sync and explicit
+review, the editor showed the new source and enabled Run. The branch had
+exactly one new commit. These checks do not cover hosted GitHub protection
+rules or independent hosts.

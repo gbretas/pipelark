@@ -91,6 +91,14 @@ ephemeral loopback port. The final step schedules the synthetic pipeline and
 checks that history records the published revision even with local edits.
 No user Git configuration or cloud account is needed.
 
+With local Studio and executor images, run
+`python3 tests/stress_git_ssh.py pipelark:local pipelark:executor`.
+Two disposable containers share an internal network. The executor image
+hosts a bare SSH origin. The client uses temporary keys and a pinned host
+key. The exercise covers read-only access, revocation, rotation, a failed
+fetch after a successful push, MCP recovery and a revert. No host directories
+are mounted and no ports are published.
+
 ### PostgreSQL history recovery
 
 With a locally built Studio image and a cached `postgres:17-alpine`, run
