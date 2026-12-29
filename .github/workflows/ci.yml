@@ -40,7 +40,10 @@ jobs:
         run: |
           node --check src/editor.js
           node - <<'JS'
-          const html = require('node:fs').readFileSync('src/studio.html', 'utf8');
+          const read = file => require('node:fs').readFileSync('src/' + file + '.html', 'utf8');
+          const [, script] = read('overview').split('<script>');
+          if (!script) throw new Error('Missing overview script');
+          const html = read('studio').replace('</script>', () => script);
           const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
           if (!scripts.length) throw new Error('Missing Studio script');
           for (const [, source] of scripts) new (require('node:vm').Script)(source);
@@ -88,7 +91,7 @@ jobs:
           PIPELARK_BIN: ${{ github.workspace }}/target/debug/pipelark
         run: |
           python=$(uv run --no-project --python 3.11 python -c "import sys; print(sys.executable)")
-          for suite in sql native workspaces data git migration; do
+          for suite in sql native workspaces data git publish migration; do
             echo "::group::stress_$suite"
             "$python" -B -S "tests/stress_$suite.py"
             echo "::endgroup::"

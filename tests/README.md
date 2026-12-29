@@ -81,3 +81,10 @@ drivers=$(mktemp -d)
 uv pip install --target "$drivers" --python-version 3.11 'psycopg>=3,<4' PyMySQL typing_extensions
 python3 -B tests/stress_databases.py "$drivers"
 ```
+
+## Two-way Git publishing
+
+Run `python3 -B -S tests/stress_publish.py` after a release build. It creates
+two disposable clones and a file-only origin. It checks CLI, stdio Code Mode
+and Studio HTTP edits, remote divergence and stale saves. Studio uses an
+ephemeral loopback port. No user Git configuration or cloud account is needed.
