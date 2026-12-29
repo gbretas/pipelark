@@ -338,4 +338,11 @@ def main(project, pipeline, partition):
 
 
 if __name__ == '__main__':
+    if 'sql_sessions' not in globals():
+        # Direct script execution under python -I excludes the script directory.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            from sql_blocks import prepare_sql, sql_sessions
+        finally:
+            sys.path.pop(0)
     main(*sys.argv[1:])
