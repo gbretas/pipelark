@@ -105,7 +105,7 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 [data-state=completed], [data-state=ready] { color:var(--teal) }
 [data-state=running] { color:var(--blue) }
 [data-state=failed], [data-state=offline] { color:var(--red) }
-[data-state=cancelled], [data-state=stopping], [data-state=busy] { color:var(--amber) }
+[data-state=unknown], [data-state=cancelled], [data-state=stopping], [data-state=busy] { color:var(--amber) }
 [data-state=waiting], [data-state=skipped] { color:var(--muted) }
 .status[data-state=running]::before { border-radius:0; clip-path:polygon(0 0,100% 50%,0 100%) }
 .status[data-state=waiting]::before, .status[data-state=skipped]::before { border:1px solid currentColor; box-sizing:border-box; background:none }
@@ -1000,7 +1000,8 @@ const canPublish = () => gitMode() && inventory?.git_write && current?.publish !
 const canEdit = () => canWrite() || (canPublish() && online && !busy() && !run?.editing_locked && plan?.revision && !changed());
 function controls() {
   const locked = submitting || creating || file?.saving;
-  const canRun = current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
+  const held = !$('scheduleBox').hidden && !$('scheduleReview').hidden;
+  const canRun = !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
     (!gitMode() || (run.sync.revision && !changed()));
   $('new').disabled = $('createFirst').disabled = !canWrite() || inventory?.can_create === false || locked || inspecting;
   $('new').title = gitMode() ? 'Create new pipelines in the source repository' : inventory?.can_create === false ? 'Creation is restricted by your team policy' : 'Create a pipeline';
@@ -1011,6 +1012,7 @@ function controls() {
   $('start').hidden = !current || running();
   $('start').disabled = !canRun;
   $('start').title = current?.run === false ? 'Your team policy restricts execution'
+    : held ? 'Review the interrupted schedule before running'
     : dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
     : !online ? 'Waiting for run status' : !plan ? 'Review the plan before running'
     : changed() ? 'Review the new commit before running'
@@ -1899,7 +1901,7 @@ function blockState(index) {
   if (index < 0) return 'waiting';
   if (index < run.completed) return 'completed';
   if (run.attempts[index]) return run.state;
-  return active(run) ? 'waiting' : 'skipped';
+  return active(run) || run.state === 'unknown' ? 'waiting' : 'skipped';
 }
 function inspectBlock(name) {
   if (file?.uuid !== name && !canLeave()) return;
@@ -1981,6 +1983,10 @@ async function status() {
     const result = await api('/_pipelark/status/' + segment(current.uuid));
     if (request !== statusRequest) return;
     const finished = running() && !active(result);
+    if (run && (finished || run.partition !== result.partition || run.state !== result.state ||
+        Date.now() - scheduleReadAt >= 15000) && !$('scheduleDialog').open && !$('saveSchedule').disabled) {
+      loadSchedule(current, true);
+    }
     run = result;
     online = true;
     $('statusError').textContent = '';
@@ -2050,7 +2056,7 @@ $('start').onclick = () => submit('run');
 $('stop').onclick = () => submit('stop');
 variables.oninput = () => { $('variableError').textContent = ''; };
 
-let schedule, zone, scheduleRequest = 0, queueDepth = 0;
+let schedule, zone, scheduleRequest = 0, queueDepth = 0, scheduleReadAt = 0;
 const weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const settingsPath = p => '/api/schedule/' + segment(p.uuid);
 async function loadSchedule(p, refresh = false) {
@@ -2060,6 +2066,7 @@ async function loadSchedule(p, refresh = false) {
   try {
     const result = await api(settingsPath(p));
     if (p !== current || request !== scheduleRequest || (refresh && $('scheduleDialog').open)) return;
+    scheduleReadAt = Date.now();
     schedule = result.settings;
     zone = result.zone;
     $('scheduleBox').hidden = false;
@@ -2098,6 +2105,7 @@ async function loadSchedule(p, refresh = false) {
     $('scheduleToggle').hidden = !schedule.times.length;
     $('scheduleToggle').textContent = schedule.enabled ? 'Pause' : 'Resume';
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
+    controls();
     if (settings.open) renderSettings();
   } catch (e) { if (current === p) $('actionError').textContent = e.message; }
 }

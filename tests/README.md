@@ -116,6 +116,25 @@ After controller loss, or worker loss and cancellation with
 blocked. A stale acknowledgment fails. Acknowledging the exact
 minute releases only the next queued start.
 
+### Split service recovery
+
+Build both images from the same checkout. This Linux Docker exercise
+uses an internal network, disposable anonymous volumes, generated SSH
+identities and no published ports or host data mounts.
+
+```sh
+docker build --target studio -t pipelark:local .
+docker build --target executor -t pipelark:executor .
+python3 tests/stress_split_recovery.py pipelark:local pipelark:executor
+```
+
+The SSH loader commits a SQLite row before the exercise kills one service.
+The replacement web process must find and cancel the same active partition.
+Losing the executor must report failure. Losing the scheduler must report an
+unknown outcome. In that case the exercise explicitly stops the old executor
+before allowing review. Each case verifies the hold, stale acknowledgment
+rejection, two distinct deliveries, schedule minutes and event history.
+
 ### ECS roles
 
 Build an executor image locally and run the template commands in a single

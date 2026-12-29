@@ -19,12 +19,13 @@ const sources = [
   '@data_exporter\ndef warehouse(orders, **kwargs):\n    return len(orders)\n',
   '@data_exporter\ndef daily_report(sales, **kwargs):\n    print(sales.sum())\n'
 ];
-const state = scenario === 'stalled' ? 'running' : scenario;
+const state = scenario === 'stalled' ? 'running' : scenario === 'review' ? 'unknown' : scenario;
 const run = {
   pipeline, partition:'demo-031', revision:null, state, blocks:ids,
   completed:state === 'completed' ? 5 : 2, attempts:[1,1,1,0,0], started_ms:now-98000,
-  stage_ms:[610,180,97210], progress_ms:now-97210, stalled:scenario === 'stalled',
-  message:state === 'failed' ? 'regional_sales · Missing column “region”' : 'Running regional_sales'
+  stage_ms:state === 'unknown' ? [610,180] : [610,180,97210], progress_ms:now-97210, stalled:scenario === 'stalled',
+  message:state === 'unknown' ? 'Controller disconnected. Check the worker and destination before retrying.'
+    : state === 'failed' ? 'regional_sales · Missing column “region”' : 'Running regional_sales'
 };
 const events = pipelines.map((name, i) => ({
   ...run, pipeline:name, state:i === 1 ? 'failed' : 'completed', partition:'demo-' + (30-i),
@@ -42,7 +43,7 @@ window.fetch = async (path, options = {}) => {
   });
   if (path.startsWith('/api/plan/')) return json({pipeline:path.split('/').pop(), blocks, revision:null, executor:'local'});
   if (path.startsWith('/api/block/')) return json({code:sources[ids.indexOf(path.split('/').pop())], revision:null});
-  if (path.startsWith('/_pipelark/status/')) return json(['running','failed'].includes(state) ? run : {});
+  if (path.startsWith('/_pipelark/status/')) return json(['running','failed','unknown'].includes(state) ? run : {});
   if (path === '/api/history') return json({events});
   if (path === '/api/runs/active') return json({runs:[run],now_ms:now,stall_seconds:60});
   if (path.startsWith('/api/schedule/')) return json({
