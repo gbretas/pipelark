@@ -58,6 +58,10 @@ The server fetches every 60 seconds by default. Set `PIPELARK_SYNC_SECONDS`
 to change the interval (minimum 10). Review tracked files for embedded
 secrets before enabling sync. Common sensitive paths such as `.env` and
 `secrets/` are rejected when preparing a snapshot. Only clean fast-forwards are applied.
+The editor panel shows the last check time, branch, accepted commit and
+any sync error. Select **Refresh** to reload that status without fetching from Git. The run button names the
+commit it will execute. If a sync changes that revision after you opened the
+panel, Pipelark asks you to review the new commit before starting.
 On a conflict, check the service log and resolve it in the clone. A failed
 fetch keeps the last synchronized commit available only while it matches
 the checked-out revision. A divergent local commit cannot run in Git mode. Refresh the editor after

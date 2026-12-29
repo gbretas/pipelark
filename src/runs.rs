@@ -40,6 +40,17 @@ pub async fn start(
         Ok(r) => r,
         Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
     };
+    if revision.sha.as_deref()
+        != headers
+            .get("x-pipelark-revision")
+            .and_then(|v| v.to_str().ok())
+    {
+        return (
+            StatusCode::PRECONDITION_FAILED,
+            "The selected revision changed. Review the new commit before starting.",
+        )
+            .into_response();
+    }
     let blocks = match plan::load(&revision.project.root, &id) {
         Ok(blocks) => blocks,
         Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
@@ -102,13 +113,17 @@ pub async fn cancel(
     StatusCode::CONFLICT
 }
 
-pub async fn status(State((_, runs)): State<(Project, Runs)>, Path(id): Path<String>) -> Response {
+pub async fn status(
+    State((project, runs)): State<(Project, Runs)>,
+    Path(id): Path<String>,
+) -> Response {
     let run = runs.0.lock().unwrap();
     let mut data = if run.pipeline == id {
         serde_json::json!(&*run)
     } else {
         serde_json::json!(Run::default())
     };
+    data["sync"] = serde_json::json!(&*project.sync.lock().unwrap());
     data["git_branch"] = serde_json::json!(std::env::var("PIPELARK_GIT_BRANCH").ok());
     data["busy"] =
         serde_json::json!(run.pipeline != id && matches!(run.state, "running" | "stopping"));

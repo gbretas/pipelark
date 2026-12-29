@@ -17,6 +17,12 @@
       header { display:flex; align-items:center; justify-content:space-between; gap:8px }
       strong { font-size:15px }
       p { margin:10px 0; color:#c4cbda }
+      #source { padding:10px; background:#10141c; border-radius:6px; margin-top:12px }
+      #refresh { float:right; padding:3px 7px; font-size:11px; box-shadow:none }
+      #branch { font:12px/1.5 ui-monospace,monospace; color:#79e8be }
+      #checked { display:block; color:#b1bbca; margin-top:3px }
+      #warning { color:#ffce84; margin-top:5px }
+      #warning:empty { display:none }
       output { display:block; margin:12px 0 }
       progress { width:100%; accent-color:#79e8be }
       #start { color:#101820; background:#79e8be; width:100% }
@@ -25,6 +31,11 @@
     </style>
     <section hidden id="details" aria-label="Pipelark local run">
       <header><strong></strong><button id="close" aria-label="Collapse">×</button></header>
+      <div id="source" hidden>
+        <button id="refresh" title="Reload the latest sync status">Refresh</button>
+        <div id="branch"></div><small id="checked"></small>
+        <div id="warning" role="status"></div>
+      </div>
       <p>Runs saved Python blocks locally. Save edits first. Exporters can write to external systems.</p>
       <progress hidden aria-label="Blocks completed"></progress>
       <output aria-live="polite"></output>
@@ -36,7 +47,7 @@
   const toggle = el('#toggle'), details = el('#details'), start = el('#start'), stop = el('#stop');
   const output = el('output'), progress = el('progress');
   const pipeline = () => location.pathname.match(/^\/pipelines\/([^/]+)\/edit\/?$/)?.[1];
-  let current, timer, partition, sequence = 0;
+  let current, timer, partition, revision, sequence = 0;
 
   function expand(open) {
     details.hidden = !open;
@@ -49,6 +60,8 @@
     panel.hidden = !id;
     if (id !== current) {
       current = id;
+      revision = undefined;
+      el('#source').hidden = true;
       ++sequence;
       clearTimeout(timer);
       expand(false);
@@ -73,13 +86,18 @@
   async function follow(action, path) {
     const request = ++sequence;
     clearTimeout(timer);
-    start.disabled = stop.disabled = true;
+    el('#refresh').disabled = start.disabled = stop.disabled = true;
     try {
+      let notice = '';
       if (action) {
+        const headers = { ...authHeaders(), 'X-Pipelark': action };
+        if (action === 'run' && revision) headers['X-Pipelark-Revision'] = revision;
         const result = await fetch('/_pipelark/' + path, {
-          method: 'POST', headers: { ...authHeaders(), 'X-Pipelark': action },
+          method: 'POST', headers,
         });
-        if (!result.ok && result.status !== 409) throw Error(await result.text());
+        if (result.status === 412) notice = await result.text();
+        else if (!result.ok && result.status !== 409) throw Error(await result.text());
+        if (request !== sequence) return;
       }
       const response = await fetch('/_pipelark/status/' + current, { headers: authHeaders() });
       if (!response.ok) throw Error(await response.text());
@@ -91,27 +109,44 @@
       stop.hidden = !active || !own;
       stop.disabled = run.state !== 'running';
       start.hidden = !stop.hidden;
-      start.disabled = active || run.busy;
-      start.textContent = run.git_branch ? 'Run committed revision' : 'Run saved pipeline';
+      revision = run.sync.revision;
+      el('#source').hidden = !run.git_branch;
+      if (run.git_branch) {
+        el('#branch').textContent = run.git_branch + (revision ? ' · ' + revision.slice(0, 9) : '');
+        el('#branch').title = revision || '';
+        el('#checked').textContent = run.sync.checked_at
+          ? 'Checked ' + new Date(run.sync.checked_at * 1000).toLocaleTimeString()
+          : 'Waiting for first sync…';
+        el('#warning').textContent = run.sync.error || '';
+      }
+      start.disabled = active || run.busy || (run.git_branch && !revision);
+      start.textContent = run.git_branch
+        ? (revision ? 'Run ' + revision.slice(0, 9) : 'No synchronized commit')
+        : 'Run saved pipeline';
       el('p').textContent = run.git_branch
-        ? 'Runs the local commit on ' + run.git_branch + '. Uncommitted edits are excluded. Exporters can write to external systems.'
+        ? 'Runs the last synchronized commit. Uncommitted edits are excluded. Exporters can write to external systems.'
         : 'Runs saved Python blocks locally. Save edits first. Exporters can write to external systems.';
       progress.hidden = !own;
       progress.max = run.blocks.length || 1;
       progress.value = run.state === 'completed' ? run.blocks.length : Math.max(0, run.position - 1);
       output.textContent = run.busy ? 'Another pipeline is running.' : run.message;
       if (run.revision) output.textContent += ' · ' + run.revision.slice(0, 9);
+      if (notice) output.textContent = notice;
       toggle.textContent = active && own ? 'Pipelark · ' + run.position + '/' + run.blocks.length : 'Run with Pipelark';
       if (active || run.busy) timer = setTimeout(follow, 1000);
+      else if (!details.hidden && run.git_branch && !revision) timer = setTimeout(follow, 5000);
     } catch (error) {
       if (request !== sequence) return;
       output.textContent = error.message || 'Connection lost. Check the terminal before retrying.';
       stop.hidden = true;
       start.hidden = false;
       start.disabled = true;
+    } finally {
+      if (request === sequence) el('#refresh').disabled = false;
     }
   }
 
+  el('#refresh').onclick = () => follow();
   toggle.onclick = () => expand(details.hidden);
   el('#close').onclick = () => { expand(false); toggle.focus(); };
   start.onclick = () => { if (current && current === pipeline()) follow('run', 'run/' + current); };

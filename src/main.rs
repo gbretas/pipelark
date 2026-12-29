@@ -20,6 +20,7 @@ use tokio::{
 struct Project {
     root: PathBuf,
     python: String,
+    sync: source::SyncState,
 }
 
 fn partition() -> String {
@@ -100,6 +101,7 @@ async fn main() -> Result<()> {
     );
     let project = Project {
         root,
+        sync: Default::default(),
         python: env::var("PIPELARK_PYTHON").unwrap_or_else(|_| "python3".into()),
     };
     match args.as_slice() {
@@ -109,7 +111,7 @@ async fn main() -> Result<()> {
                     .unwrap_or_else(|_| "60".into())
                     .parse()?;
                 ensure!(seconds >= 10, "Use a sync interval of at least 10 seconds");
-                tokio::spawn(source::watch(project.root.clone(), branch, seconds));
+                tokio::spawn(source::watch(project.clone(), branch, seconds));
             }
             gateway::serve(project).await
         }

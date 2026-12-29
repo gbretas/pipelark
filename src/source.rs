@@ -3,10 +3,20 @@ use anyhow::{Context, Result, ensure};
 use std::{
     env,
     path::{Path, PathBuf},
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tempfile::TempDir;
 use tokio::process::Command;
+
+#[derive(Default, serde::Serialize)]
+pub struct SyncStatus {
+    revision: Option<String>,
+    error: Option<String>,
+    checked_at: Option<u64>,
+}
+
+pub type SyncState = Arc<Mutex<SyncStatus>>;
 
 pub struct Revision {
     pub project: Project,
@@ -164,20 +174,7 @@ impl Project {
                 _snapshot: None,
             });
         };
-        let head = branch_head(&self.root, &branch).await?;
-        let sha = output(
-            git(&self.root).args([
-                "rev-parse",
-                "--verify",
-                &format!("refs/pipelark-ready/{branch}"),
-            ]),
-            "sync required before running",
-        )
-        .await?;
-        ensure!(
-            head == sha,
-            "Local HEAD differs from the last synchronized revision"
-        );
+        let sha = accepted(&self.root, &branch).await?;
         let (dir, root) = checkout(&self.root, &sha).await?;
         if let Ok(files) = env::var("PIPELARK_LOCAL_FILES") {
             for name in files.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -197,7 +194,7 @@ impl Project {
         Ok(Revision {
             project: Project {
                 root,
-                python: self.python.clone(),
+                ..self.clone()
             },
             sha: Some(sha),
             _snapshot: Some(dir),
@@ -205,11 +202,44 @@ impl Project {
     }
 }
 
-pub async fn watch(root: PathBuf, branch: String, seconds: u64) {
+async fn accepted(root: &Path, branch: &str) -> Result<String> {
+    let head = branch_head(root, branch).await?;
+    let sha = output(
+        git(root).args([
+            "rev-parse",
+            "--verify",
+            &format!("refs/pipelark-ready/{branch}"),
+        ]),
+        "sync required before running",
+    )
+    .await?;
+    ensure!(
+        head == sha,
+        "Local HEAD differs from the last synchronized revision"
+    );
+    Ok(sha)
+}
+
+pub async fn watch(project: Project, branch: String, seconds: u64) {
     loop {
-        if let Err(e) = sync(&root, &branch).await {
-            eprintln!("Git sync: {e:#}");
-        }
+        let (revision, error) = match sync(&project.root, &branch).await {
+            Ok(sha) => (Some(sha), None),
+            Err(e) => {
+                eprintln!("Git sync: {e:#}");
+                (
+                    accepted(&project.root, &branch).await.ok(),
+                    Some(e.to_string()),
+                )
+            }
+        };
+        *project.sync.lock().unwrap() = SyncStatus {
+            revision,
+            error,
+            checked_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs()),
+        };
         tokio::time::sleep(Duration::from_secs(seconds)).await;
     }
 }
