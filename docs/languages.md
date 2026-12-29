@@ -111,7 +111,29 @@ them from `mage_ai.data_preparation.decorators`, including with aliases or
 inside a `globals()` guard. A direct import of `get_repo_path` from
 `mage_ai.settings.repo` returns the absolute project directory as a string
 when called without arguments. This also works with an import alias.
-Other Mage SDK imports require compatibility mode or a port.
+
+For a block that calls `get_secret_value`, map the exact name to a
+[Pipelark secret reference](secrets.md) on the worker. For example, mount a
+read-only file and set this variable before starting Pipelark.
+
+```sh
+export PIPELARK_SECRET_FILES='{"WAREHOUSE_PASSWORD":"/run/secrets/warehouse_password"}'
+```
+
+The block can keep its direct import, including an optional alias.
+
+```python
+from mage_ai.data_preparation.shared.secrets import get_secret_value as secret
+
+password = secret("WAREHOUSE_PASSWORD")
+```
+
+The native helper accepts a single name, either positional or as `name=`.
+It reads only references resolved at worker startup. An unmapped name fails
+even if a matching environment variable exists. Keep the value out of logs
+and block outputs. Source checks validate the import without loading secrets.
+Mage's secret database, scoped lookups and other Mage SDK imports require
+compatibility mode or a port.
 
 The native worker accepts a `configuration.file_source` mapping containing
 only `path` when it exactly matches the standard local path, such as

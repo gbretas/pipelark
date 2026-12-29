@@ -174,11 +174,12 @@ def load_secret_files():
         for key in resolved:
             os.environ.pop(key, None)
         raise SystemExit("Cannot set secret environment variables") from None
+    return resolved
 
 
 if __name__ == "__main__":
     # The binary prepends this file to each Python entry point via python -c.
     if sys.argv[0] == "-c":
-        load_secret_files()
+        _pipelark_secrets = load_secret_files() or {}
     else:
         _put_secret()

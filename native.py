@@ -24,6 +24,19 @@ LANGUAGES = {
     'sql': ('sql', None),
 }
 
+MAGE_HELPERS = {
+    'mage_ai.settings.repo': ('get_repo_path', '__pipelark_repo_path'),
+    'mage_ai.data_preparation.shared.secrets': ('get_secret_value', '__pipelark_secret_value'),
+}
+
+
+def get_secret_value(name):
+    # Only the embedded worker receives the loader's resolved references.
+    secrets = globals().get('_pipelark_secrets', {})
+    if not isinstance(name, str) or name not in secrets:
+        raise ValueError('Map the requested secret in PIPELARK_SECRET_FILES')
+    return secrets[name]
+
 
 def invoke(fn, args, variables):
     parameters = inspect.signature(fn).parameters.values()
@@ -49,19 +62,20 @@ def prepare_python(path, block, parents, root):
     kind, uuid = block['type'], block['uuid']
     tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 
-    class BindDecorators(ast.NodeTransformer):
+    class BindMageImports(ast.NodeTransformer):
         def visit_Import(self, node):
             if any(n.name.split('.')[0] == 'mage_ai' for n in node.names):
                 raise ValueError(f'{uuid} requires the Mage runtime')
             return node
 
         def visit_ImportFrom(self, node):
-            if node.module == 'mage_ai.settings.repo' and not node.level:
-                if any(a.name != 'get_repo_path' for a in node.names):
+            if not node.level and node.module in MAGE_HELPERS:
+                name, binding = MAGE_HELPERS[node.module]
+                if any(a.name != name for a in node.names):
                     raise ValueError(f'{uuid} requires the Mage runtime')
                 return [ast.copy_location(ast.Assign(
                     targets=[ast.Name(id=a.asname or a.name, ctx=ast.Store())],
-                    value=ast.Name(id='__pipelark_repo_path', ctx=ast.Load())), node)
+                    value=ast.Name(id=binding, ctx=ast.Load())), node)
                     for a in node.names]
             if node.module != 'mage_ai.data_preparation.decorators':
                 if (node.module or '').split('.')[0] == 'mage_ai':
@@ -79,13 +93,14 @@ def prepare_python(path, block, parents, root):
                     aliases.append(ast.fix_missing_locations(ast.copy_location(binding, node)))
             return aliases or ast.copy_location(ast.Pass(), node)
 
-    code = compile(ast.fix_missing_locations(BindDecorators().visit(tree)), str(path), 'exec')
+    code = compile(ast.fix_missing_locations(BindMageImports().visit(tree)), str(path), 'exec')
     return partial(execute_python, block, path, code, parents, root)
 
 
 def execute_python(block, path, code, parents, root, args, variables):
     functions, checks = [], []
-    scope = {'__pipelark_repo_path': lambda: str(root), '__file__': str(path), '__name__': block['uuid'],
+    scope = {'__pipelark_repo_path': lambda: str(root), '__pipelark_secret_value': get_secret_value,
+             '__file__': str(path), '__name__': block['uuid'],
              block['type']: register(functions), 'test': register(checks)}
     inputs = {f'df_{i}': value for i, value in enumerate(args, 1)}
     for key, value in zip(parents, args):
