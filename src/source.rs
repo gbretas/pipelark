@@ -40,31 +40,39 @@ async fn output(cmd: &mut Command, operation: &str) -> Result<String> {
         result.status.success(),
         "Git {operation} failed. Check the branch, credentials and local changes."
     );
-    Ok(String::from_utf8(result.stdout)?.trim().to_string())
+    Ok(String::from_utf8(result.stdout)?
+        .trim_end_matches('\n')
+        .to_string())
+}
+
+async fn check_tree(root: &Path, sha: &str) -> Result<()> {
+    let tracked = output(
+        git(root).args(["ls-tree", "-r", "-z", "--name-only", sha]),
+        "tracked path inventory",
+    )
+    .await?;
+    let mut metadata = false;
+    let mut pipelines = false;
+    for path in tracked.split_terminator('\0') {
+        metadata |= path == "metadata.yaml";
+        pipelines |= path.starts_with("pipelines/");
+        ensure!(
+            !path.split('/').any(|part| matches!(
+                part,
+                ".env" | "secrets" | "id_rsa" | "id_ed25519" | "mage-ai.db"
+            )),
+            "Remove tracked secret or local state files from the deployment revision before synchronizing"
+        );
+    }
+    ensure!(
+        metadata && pipelines,
+        "Revision lacks a Mage project at the repository root"
+    );
+    Ok(())
 }
 
 async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf)> {
-    let tracked = output(
-        git(root).args([
-            "ls-tree",
-            "-r",
-            "-z",
-            "--name-only",
-            sha,
-            "--",
-            ".env",
-            "secrets",
-            "id_rsa",
-            "id_ed25519",
-            "mage-ai.db",
-        ]),
-        "sensitive path inventory",
-    )
-    .await?;
-    ensure!(
-        tracked.is_empty(),
-        "Remove tracked secret or local state files from the deployment revision before synchronizing"
-    );
+    check_tree(root, sha).await?;
     let dir = tempfile::tempdir()?;
     let path = dir
         .path()
@@ -156,6 +164,8 @@ pub async fn sync(root: &Path, branch: &str) -> Result<String> {
         )
         .await?;
         eprintln!("Updated {branch} to {sha}");
+    } else {
+        check_tree(root, &sha).await?;
     }
     output(
         git(root).args(["update-ref", &format!("refs/pipelark-ready/{branch}"), &sha]),
@@ -227,7 +237,10 @@ pub async fn watch(project: Project, branch: String, seconds: u64) {
             Err(e) => {
                 eprintln!("Git sync: {e:#}");
                 (
-                    accepted(&project.root, &branch).await.ok(),
+                    match accepted(&project.root, &branch).await {
+                        Ok(sha) if check_tree(&project.root, &sha).await.is_ok() => Some(sha),
+                        _ => None,
+                    },
                     Some(e.to_string()),
                 )
             }

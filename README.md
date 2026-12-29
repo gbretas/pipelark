@@ -78,8 +78,10 @@ pipelark serve "$PROJECT"
 
 The server fetches every 60 seconds by default. Set `PIPELARK_SYNC_SECONDS`
 to change the interval (minimum 10). Review tracked files for embedded
-secrets before enabling sync. Common sensitive paths such as `.env` and
-`secrets/` are rejected when preparing a snapshot. Only clean fast-forwards are applied.
+secrets before enabling sync. Pipelark checks tracked paths before accepting a
+revision, even when the clone already matches the remote. It rejects
+`.env`, `secrets/`, `id_rsa`, `id_ed25519` and `mage-ai.db` at any depth.
+This check reads filenames only. Only clean fast-forwards are applied.
 The editor panel shows the last check time, branch, accepted commit and
 any sync error. Select **Refresh** to reload that status without fetching from Git. The run button names the
 commit it will execute. If a sync changes that revision after you opened the
