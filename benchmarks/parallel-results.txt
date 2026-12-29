@@ -1,0 +1,36 @@
+parallel runs 4
+driver trial sessions total_ms
+postgresql PostgreSQL 16.16 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+postgresql 0 160 379.47
+postgresql 0 4 264.24
+postgresql 1 4 254.85
+postgresql 1 160 378.31
+postgresql 2 160 373.49
+postgresql 2 4 260.44
+postgresql 3 4 256.64
+postgresql 3 160 377.04
+postgresql 4 160 385.65
+postgresql 4 4 259.69
+postgresql 5 4 257.48
+postgresql 5 160 376.79
+postgresql 6 160 389.49
+postgresql 6 4 264.67
+postgresql median 160 377.68
+postgresql median 4 258.59
+mysql 8.0.46
+mysql 0 160 172.83
+mysql 0 4 153.4
+mysql 1 4 153.26
+mysql 1 160 164.23
+mysql 2 160 169.47
+mysql 2 4 152.46
+mysql 3 4 150.44
+mysql 3 160 166.68
+mysql 4 160 166.01
+mysql 4 4 155.91
+mysql 5 4 147.81
+mysql 5 160 172.8
+mysql 6 160 163.02
+mysql 6 4 153.19
+mysql median 160 166.34
+mysql median 4 152.82

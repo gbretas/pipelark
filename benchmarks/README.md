@@ -132,3 +132,15 @@ Trial 0 warms each setting. The next six pairs alternate order.
 [Raw times](sessions-results.txt) are total milliseconds including worker
 startup. The databases use memory-backed volumes. These are local network
 measurements, with no WAN, managed database or durability benchmark implied.
+
+### Four concurrent runs
+
+Run `python3 -B benchmarks/sessions.py pipelark:dbbench 4` with the
+images above. [Beta 4 measurements](parallel-results.txt) use four CLI
+processes on the same project and a distinct batch key for each process.
+The timer starts before launching the group and ends when the last process
+exits. The verifier checks all 160 committed rows and rejects a server
+session ID appearing in two runs. The count is cumulative over the burst,
+not peak open connections. The verification connection is excluded.
+These measurements compare Pipelark with and without session reuse.
+They do not compare database drivers against Mage.

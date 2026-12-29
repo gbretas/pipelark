@@ -72,7 +72,7 @@ inside the loader. Mage loaded it before entering the block.
 
 ### What does reusing a database session save?
 
-On main, [session reuse](docs/connections.md) keeps one connection open
+In Beta 4, optional [session reuse](docs/connections.md) keeps one connection open
 for 40 SQL blocks in a run. Each block commits separately. We verified
 the server session IDs and all 40 writes on a private Docker network.
 
@@ -80,6 +80,12 @@ the server session IDs and all 40 writes on a private Docker network.
 | --- | ---: | ---: | ---: |
 | PostgreSQL 16.16 | 321 ms | 227 ms | 29% |
 | MySQL 8.0.46 | 140 ms | 133 ms | 5% |
+
+With **four concurrent runs**, the same 160 commits used four sessions
+instead of 160. Median time until the last process exited fell from
+378 to 259 ms on PostgreSQL (32%) and 166 to 153 ms on MySQL (8%).
+[Six paired trials](benchmarks/README.md#four-concurrent-runs) used local
+databases on memory-backed storage. Each run kept its own session.
 
 [Reproduce the comparison](benchmarks/README.md#database-session-reuse) · [Raw timings](benchmarks/sessions-results.txt) · [VPC and private DNS](docs/networking.md)
 
@@ -120,7 +126,7 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
 ## Quickstart
 
-**[Download the Beta 3 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.3)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 4 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.4)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 

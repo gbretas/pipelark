@@ -176,3 +176,33 @@ passed on all three platforms. Downloaded archives matched their SHA-256
 files. The published installer ran in a temporary directory on Apple
 Silicon. CLI, Studio and MCP reported 0.1.0-beta.3. The installed package
 also passed missing-secret handling, live warning and cancellation checks.
+
+## Beta 4 evidence
+
+[Beta 4](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.4)
+uses commit `2c812fadcbc9a5d92989f8efe18af74fde1f5e7d`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52563361177) and
+[commit checks](https://github.com/gbretas/pipelark/actions/runs/52563361551)
+passed. A clean checkout used disposable inputs and private networks.
+
+| Area | Result |
+| --- | --- |
+| Clients | 628 Linux checks, 20 Chromium cases and 13 synthetic Mage comparisons passed. CLI and HTTP MCP shared run state, cancellation and history. Stale edits and unauthorized actions were rejected. |
+| Connections | CLI and MCP probed PostgreSQL and MySQL via private DNS. An invalid synthetic password failed without disclosing the host or password. Replacing the mounted secret restored access without restarting Studio. |
+| Sessions | [Four concurrent runs](../benchmarks/README.md#four-concurrent-runs) committed 160 distinct rows. Session reuse preserved separation between runs on both databases. |
+| Recovery | Controller loss after a write produced no replay. PostgreSQL unavailability surfaced in 3.24 s. A stalled query ended after 7.02 s. Restoring the backed-up events and permissions took 0.25 s. A new partition succeeded on the restored database. |
+| Git | Scheduled and manual work ran in isolated containers. Reverting a change restored the original output. A missing revision was rejected. |
+
+The recovery times apply to a small fixture. Controller checks cannot
+establish private routing from a remote worker. Real VPC routing, EFS
+lock recovery, live delivery and representative business data still need
+deployment-specific evidence. For rollback, pause schedules, reconcile
+in-flight writes, remove new session options and restore the prior binary
+with its matching project and configuration. Check the last committed
+partition before resuming one scheduler.
+
+The [binary workflow](https://github.com/gbretas/pipelark/actions/runs/52563880906)
+passed on all three platforms. The downloaded archives matched their
+SHA-256 files. The published installer ran in a temporary directory on
+Apple Silicon. CLI, Studio and MCP reported 0.1.0-beta.4. Missing alias
+handling kept the mapped value out of the response.
