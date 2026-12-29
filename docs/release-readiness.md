@@ -250,3 +250,28 @@ installer passed the Apple Silicon smoke check in a temporary directory.
 Before reverting to Beta 4, drain scheduled work and reconcile outstanding
 minutes. Older schedulers do not enforce the hold. These checks exclude
 independent cloud hosts, EFS lock failover and production sinks.
+
+## Beta 6 evidence
+
+[Beta 6](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.6)
+uses commit `45e3bd9c8abf1fb1233c0fe9761b0d75da72ccb9`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52569492794),
+[commit checks](https://github.com/gbretas/pipelark/actions/runs/52569492888)
+and [binary builds](https://github.com/gbretas/pipelark/actions/runs/52570665711)
+passed. All three downloaded archives matched SHA-256. The installer
+passed the CLI, Studio and MCP smoke check on Apple Silicon. The installed
+binary displayed the same strategy data in all three clients.
+
+A clean checkout passed 628 Linux checks, 20 Chromium cases, 13 synthetic
+Mage comparisons and the seven DataFrame replays in each optional mode.
+The ten-exporter workload verified shared and isolated mutation behavior.
+Six additional worker runs covered decimal values, nullable integers,
+timezone transitions, duplicate index values, categories and nested cells.
+Parquet rejected nested data before the exporters ran. SSH role separation,
+Git revert, scheduled interruption and database recovery passed on local
+fixtures. PostgreSQL restoration took 0.24 seconds for the small history.
+
+This tag predates the Studio redesign. The measurements do not establish
+cloud recovery or production workload parity. Upgrade every worker before
+using new output policies. Review [rollback](languages.md#python-output-policies)
+before returning to an older version.

@@ -8,57 +8,60 @@
 <style>
 :root {
   color-scheme: dark;
-  --bg:#101214; --panel:#171a1d; --surface:#1d2125; --edge:#2c3136; --line:#383e44;
-  --ink:#eff3f5; --soft:#b6c0c8; --muted:#919da7; --teal:#56dfc7; --green:#1f3937;
-  --amber:#f4c179; --red:#ff908d; --blue:#86bcff; --purple:#b8a5ff;
+  --bg:#0d141a; --panel:#131c23; --surface:#1c2832; --edge:#2a3943; --line:#41535e;
+  --ink:#f2f7f8; --soft:#c4d2da; --muted:#98adb9; --teal:#63e8c5; --green:#193b39;
+  --amber:#ffcd8a; --red:#ff9991; --blue:#90c7ff; --purple:#c5b6ff;
+  --rail:clamp(222px,17vw,282px); --inspector:clamp(300px,23vw,384px); --bar:62px;
+  --radius:5px; --pad:18px;
   --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
   font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
   background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased;
 }
-* { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:#43494e transparent }
+* { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--line) transparent }
 [hidden], .notice:empty { display:none !important }
 body, h1, h2, p, pre { margin:0 }
-body { display:grid; grid-template-columns:clamp(228px,18vw,286px) minmax(0,1fr); height:100vh; height:100dvh; overflow:hidden }
+body { display:grid; grid-template-columns:var(--rail) minmax(0,1fr); height:100vh; height:100dvh; overflow:hidden }
 button, input, textarea { color:inherit; font:inherit }
-button, input { border-radius:7px }
+button, input { border-radius:var(--radius) }
 button {
   display:inline-flex; align-items:center; justify-content:center; gap:8px; min-height:34px;
-  padding:0 12px; border:1px solid var(--line); background:var(--surface); color:var(--soft);
-  font-size:13px; font-weight:550; cursor:pointer; white-space:nowrap; transition:background .14s,color .14s,border-color .14s;
+  padding:0 12px; border:1px solid var(--line); background:var(--surface); color:var(--ink);
+  font-size:13px; font-weight:540; cursor:pointer; white-space:nowrap;
 }
-button:hover:not(:disabled) { background:#292f34; color:white; border-color:#49525a }
-button:disabled { cursor:default; opacity:.47 }
+button:hover:not(:disabled) { background:#273843; color:white; border-color:#627986 }
+button:disabled { cursor:default; opacity:.6 }
 :focus-visible { outline:2px solid var(--teal); outline-offset:2px }
 svg { display:block; flex:none; width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round }
-.primary { background:var(--teal); color:#0a2823; border-color:#7cebd5; font-weight:650; box-shadow:0 1px 3px #0003 }
+.primary { background:var(--teal); color:#062922; border-color:#7cebd5; font-weight:650 }
 .primary:hover:not(:disabled) { background:#7aeed9; color:#08241e; border-color:#98fbe9 }
-.danger { color:var(--red); background:#391f22; border-color:#75383b }
-.ghost, .icon { background:transparent; border-color:transparent }
-.icon { padding:0; width:30px; min-height:30px; color:var(--muted); flex:none }
+.danger, .danger:hover:not(:disabled) { color:var(--red); background:#391f22; border-color:#914c4c }
+.ghost, .icon { background:transparent; border-color:transparent; color:var(--soft) }
+.icon { padding:0; width:32px; min-height:32px; color:var(--muted); flex:none }
 .icon:hover:not(:disabled), .ghost:hover:not(:disabled) { border-color:transparent }
 .row { display:flex; align-items:center; gap:10px; min-width:0 }
 .spread { justify-content:space-between }
 .clip { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0 }
 .muted, small { color:var(--muted) }
 small { font-size:12px }
-.mono, kbd { font-family:var(--mono) }
+.mono, kbd, code { font-family:var(--mono) }
 kbd { font-size:11px; color:var(--muted); font-weight:400 }
 h1, h2 { line-height:1.25; font-weight:620; letter-spacing:-.035em; font-size:21px }
 h2 { font-size:18px }
-.eyebrow { font-size:11px; color:var(--muted); font-weight:650; text-transform:uppercase; letter-spacing:.095em }
+.eyebrow { font:600 11px/1.5 var(--mono); color:var(--muted); text-transform:uppercase; letter-spacing:.075em }
 .notice { background:#2c2022; color:#ffa5a0; font-size:13px; padding:10px 16px; overflow-wrap:anywhere; max-height:120px; overflow:auto; flex:none }
 .notice.warn { background:#30271d; color:var(--amber) }
 .center { display:grid; place-items:center; text-align:center; padding:24px; color:var(--muted); font-size:13px; overflow-wrap:anywhere }
-#sidebar { background:var(--panel); border-right:1px solid var(--edge); display:flex; flex-direction:column; padding:0 12px 16px; min-height:0 }
-.brand { height:74px; padding:0 7px; font-size:21px; font-weight:690; letter-spacing:-.045em; gap:7px }
-.brand svg { width:36px; height:36px; stroke:none }
-.brand .eyebrow { margin:6px 0 0 2px; font-size:10px; font-weight:600; color:var(--teal); letter-spacing:.12em }
-.search { background:#101315; border:1px solid var(--edge); padding:0 10px; height:36px; border-radius:8px; margin:4px; color:var(--muted); flex:none }
+#sidebar { background:var(--panel); border-right:1px solid var(--edge); display:flex; flex-direction:column; padding:0 10px 12px; min-height:0 }
+.brand { height:var(--bar); flex:none; padding:0 16px; margin:0 -10px 10px; border-bottom:1px solid var(--edge); font-size:19px; font-weight:660; letter-spacing:-.04em }
+.brand > svg { width:36px; height:36px; stroke:none }
+#sidebar #openOverview { margin:0 0 8px; padding:0 10px; background:none; border-color:transparent }
+#sidebar #openOverview:hover { background:var(--surface) }
+.search { background:var(--bg); border:1px solid var(--line); padding:0 10px; height:36px; border-radius:var(--radius); margin:4px; color:var(--muted); flex:none }
 .search:focus-within, input:focus, #variables:focus { outline:none; border-color:var(--teal); box-shadow:0 0 0 3px #56dfc710 }
 .search input { font-size:13px; background:none; border:0; padding:0; flex:1; min-width:0; outline:none; box-shadow:none; color:var(--ink) }
-::placeholder { color:#818b98; opacity:1 }
+::placeholder { color:#8ea2ae; opacity:1 }
 .search kbd { padding:0 5px; border:1px solid var(--line); border-radius:4px }
-#filters { margin:9px 4px 0; padding:3px; background:var(--bg); border:1px solid var(--edge); border-radius:9px; gap:3px }
+#filters { margin:8px 4px 0; padding:3px; background:var(--bg); border:1px solid var(--edge); border-radius:var(--radius); gap:3px }
 #filters button { flex:1; min-height:28px; font-size:12px; border:0; background:none; padding:0 5px; gap:5px; color:var(--muted) }
 #filters button:hover { color:var(--ink) }
 #filters button[aria-pressed=true] { background:var(--edge); color:var(--ink); box-shadow:0 1px 3px #0004 }
@@ -66,8 +69,8 @@ h2 { font-size:18px }
 #filters svg { width:14px; height:14px; color:var(--amber) }
 #emptySearch { gap:12px; padding:26px 8px }
 #planMessage strong { color:var(--amber); font-size:15px }
-.nav-title { margin:12px 3px 7px 10px; gap:7px }
-#count { font:11px var(--mono); background:#272c30; padding:2px 5px; border-radius:5px; color:var(--soft) }
+.nav-title { margin:14px 0 4px 10px; gap:2px }
+#count { font:12px var(--mono); margin-left:5px; color:var(--soft) }
 #check { margin-left:auto }
 #check[hidden] + #refresh { margin-left:auto }
 #check svg { width:16px }
@@ -75,152 +78,156 @@ h2 { font-size:18px }
 #reviewSource { background:#30271d; color:var(--amber); padding:8px 16px; font-size:12px; overflow-wrap:anywhere }
 #reviewSource button { font:12px var(--mono); min-height:24px; max-width:100%; overflow:hidden; vertical-align:middle; margin-right:8px }
 #refresh svg { width:15px }
-nav { overflow:auto; flex:1; margin-bottom:14px }
-.pipeline { background:none; border:1px solid transparent; width:100%; height:39px; padding:0 10px; gap:10px; justify-content:flex-start; margin-bottom:3px }
-.pipeline:hover:not(:disabled) { background:#202428; border-color:transparent }
-.pipeline[aria-current=true], .pipeline[aria-current=true]:hover { color:#82efda; background:#203633; border-color:#27423e }
+nav { overflow:auto; flex:1; margin-bottom:12px }
+.pipeline { background:none; border:0; width:100%; height:36px; padding:0 10px; gap:9px; justify-content:flex-start; margin-bottom:2px; color:var(--soft); font:12px/1.4 var(--mono); outline-offset:-2px }
+.pipeline:hover:not(:disabled) { background:var(--surface) }
+.pipeline[aria-current=true], .pipeline[aria-current=true]:hover { color:var(--ink); background:var(--green); box-shadow:inset 3px 0 var(--teal) }
 .pipeline > svg { color:var(--muted) }
 .pipeline[aria-current=true] > svg { color:var(--teal) }
-.pipeline small { font:11px var(--mono); margin-left:auto; color:inherit; opacity:.75 }
+.pipeline small { font:11px var(--mono); margin-left:auto; color:var(--muted) }
 .pipeline .issue { margin-left:auto; color:var(--amber) }
-#new { min-height:38px; margin:0 4px }
-#connectAgent, #openSettings { margin:4px 4px 0; justify-content:flex-start; padding:0 10px; gap:10px }
-#connectAgent { margin-top:10px }
+#new { min-height:36px; margin:0 4px 12px }
+#connectAgent, #openSettings { margin:2px 0 0; justify-content:flex-start; padding:0 10px; gap:10px }
 #connectAgent svg, #openSettings svg { color:var(--muted) }
 #openSettings small { margin-left:auto; font:10px var(--mono) }
 #shade, #menu, #closeNav { display:none }
 main { display:flex; flex-direction:column; min-height:0; min-width:0 }
-.top { min-height:74px; background:#15181a; border-bottom:1px solid var(--edge); padding:0 24px; gap:16px; flex:none }
-.top h1 { margin-right:auto }
+.top { min-height:var(--bar); background:var(--panel); border-bottom:1px solid var(--edge); padding:0 var(--pad); gap:12px; flex:none }
+.top h1 { margin-right:auto; font:600 18px/1.4 var(--mono); letter-spacing:-.035em }
+.top > svg { color:var(--muted); width:20px; height:20px }
+#jumpRun { display:none; padding:0 6px }
 #source { max-width:32%; font-size:12px; gap:7px }
 #source.attention { color:var(--amber); background:#362a1c }
-#start, #stop { min-height:37px; padding:0 16px }
+#start, #stop { min-height:36px; padding:0 16px; gap:4px }
+#start svg, #stop svg { margin-right:4px; width:15px; height:15px }
 .status { display:inline-flex; align-items:center; gap:7px; font-size:12px; color:var(--soft); font-weight:550; white-space:nowrap }
 .status::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none }
 [data-state=completed], [data-state=ready] { color:var(--teal) }
 [data-state=running] { color:var(--blue) }
-[data-state=failed] { color:var(--red) }
+[data-state=failed], [data-state=offline] { color:var(--red) }
 [data-state=cancelled], [data-state=stopping], [data-state=busy] { color:var(--amber) }
 [data-state=waiting], [data-state=skipped] { color:var(--muted) }
-.status[data-state=running]::before { box-shadow:0 0 0 4px #86bcff25 }
+.status[data-state=running]::before { border-radius:0; clip-path:polygon(0 0,100% 50%,0 100%) }
+.status[data-state=waiting]::before, .status[data-state=skipped]::before { border:1px solid currentColor; box-sizing:border-box; background:none }
+.status[data-state=failed]::before { border-radius:1px; transform:rotate(45deg) }
 #revisionBar { padding:8px 22px; background:#2e271d; color:var(--amber); font-size:13px; flex:none }
 #revisionBar button { color:inherit; border-color:#65533a; background:transparent }
 #revisionNote { overflow-wrap:anywhere; max-height:76px; overflow:auto }
-.dots { background-color:#101315; background-image:radial-gradient(#293034 .85px,transparent 1px); background-size:18px 18px }
-#empty { flex:1; overflow:auto; padding:32px 20px; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:safe center }
-#empty h2 { margin-top:14px; font-size:clamp(24px,2vw,32px); letter-spacing:-.045em }
-#empty p { color:var(--soft); margin:10px 0 22px; max-width:430px; text-wrap:balance; overflow-wrap:anywhere }
-#setupActions { justify-content:center; flex-wrap:wrap }
+.dots { background-color:var(--bg); background-image:radial-gradient(#283a45 .85px,transparent 1px); background-size:20px 20px; background-position:center }
+#empty { flex:1; overflow:auto; padding:36px 24px; display:flex; flex-direction:column; align-items:center; justify-content:safe center }
+#empty > * { width:min(490px,100%) }
+#empty h2 { margin-top:24px; font-size:clamp(25px,2.25vw,34px); letter-spacing:-.04em }
+#empty p { color:var(--soft); margin:10px 0 22px; line-height:1.65; overflow-wrap:anywhere }
+#setupActions { flex-wrap:wrap }
 #setupActions button { min-height:40px; padding:0 16px }
-#setupStatus { flex-wrap:wrap; justify-content:center; margin-top:14px; gap:8px 18px }
+#setupStatus { flex-wrap:wrap; margin-top:24px; padding-top:16px; border-top:1px solid var(--line); gap:8px 18px }
 #setupStatus .status { font-weight:450 }
-#projectSetup { width:min(460px,100%); margin-top:24px; color:var(--soft); font-size:13px }
+#projectSetup { margin-top:20px; color:var(--soft); font-size:13px }
 #projectSetup summary:hover { color:var(--ink) }
-#projectSetup[open] { padding:16px; background:var(--panel); border-radius:12px; border:1px solid var(--line); text-align:left }
 #projectSetup[open] summary { color:var(--ink); font-weight:600 }
-#projectSetup p { margin:16px 0 6px; text-wrap:initial }
-#empty .illustration { max-width:340px; flex:none }
-.illustration { width:min(410px,95%); height:auto; overflow:visible; stroke:none }
-#workspace { flex:1; display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:var(--graph-size,clamp(248px,36vh,420px)) minmax(0,1fr); min-height:0 }
+#projectSetup p { margin:16px 0 6px }
+.illustration { height:auto; overflow:visible; stroke:none }
+#workspace { flex:1; display:grid; grid-template-columns:minmax(0,1fr) var(--inspector); grid-template-rows:var(--graph-size,clamp(290px,40vh,460px)) minmax(0,1fr); min-height:0 }
+#monitor { grid-column:2; grid-row:1 / -1 }
 #split { position:absolute; left:0; right:0; bottom:-6px; height:12px; z-index:1; cursor:row-resize; touch-action:none; display:grid; place-items:center }
 #split::after { content:""; width:42px; height:4px; border-radius:6px; background:#475158; transition:width .15s }
 #split:hover::after, #split:focus-visible::after, #split.drag::after { background:var(--teal); width:72px }
 @media (max-width:760px), (max-height:670px) { #split { display:none } }
-#map { display:flex; flex-direction:column; min-height:0; position:relative; border-bottom:1px solid var(--edge) }
-.toolbar { padding:14px 20px 0; gap:12px; flex:none }
-.segment { display:flex; padding:3px; background:#15181a; border:1px solid var(--edge); border-radius:9px; box-shadow:0 2px 4px #0002 }
-.segment button { background:none; border:0; font-size:12px; border-radius:5px; padding:0 10px; min-height:27px; color:var(--muted); gap:6px }
-.segment button[aria-pressed=true] { background:#2a3034; color:#f4f5f6; box-shadow:0 1px 3px #0004 }
+#map { display:flex; flex-direction:column; min-height:0; min-width:0; position:relative; border-bottom:1px solid var(--line) }
+.toolbar { height:48px; padding:0 var(--pad); background:var(--panel); border-bottom:1px solid var(--edge); flex:none; gap:18px }
+.segment { height:100%; display:flex; gap:18px }
+.segment button { font-size:13px }
 .segment svg { width:15px; height:15px }
-#zoom { margin-left:auto }
-#zoom button { padding:0; width:29px }
-#zoom #scale { width:49px; color:var(--soft); font:11px var(--mono) }
-#zoom #fit { border-radius:0 5px 5px 0; border-left:1px solid var(--line); margin-left:3px }
+#blocksLabel { font:12px var(--mono) }
+#zoom { margin-left:auto; align-items:center; gap:1px }
+#zoom button { padding:0; width:32px; min-height:32px; background:none; border-color:transparent; color:var(--soft) }
+#zoom button:hover:not(:disabled) { background:var(--surface); color:white }
+#zoom #scale { width:48px; font:12px var(--mono) }
+#zoom #fit { margin-left:4px }
 #viewport { overflow:auto; flex:1; position:relative; cursor:grab; scrollbar-gutter:stable both-edges }
 #viewport.panning { cursor:grabbing; user-select:none }
 #space { position:relative; margin:auto }
 #graph { position:absolute; inset:0 auto auto 0; transform-origin:0 0 }
-#edges { position:absolute; width:100%; height:100%; stroke:#57636a; stroke-width:1.6; overflow:visible }
-#edges .linked { stroke:#58b8a7; stroke-width:2 }
-.node:has(.status[data-state=failed]) { border-color:var(--red) }
-.node:has(.status[data-state=running]) { border-color:var(--blue) }
-.node .status::after { content:attr(data-lang); margin-left:auto; font:10px var(--mono); color:var(--soft); letter-spacing:.06em }
-.node.long { gap:5px; padding:9px 14px }
-.node.long .block-name { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; overflow-wrap:anywhere; font-size:13px; line-height:17px }
+#edges { position:absolute; width:100%; height:100%; stroke:#617781; stroke-width:1.5; overflow:visible }
+#edges .linked { stroke:var(--teal); stroke-width:2 }
+.node .status { overflow:hidden; min-width:0; font-size:12px; gap:5px; font-weight:450; font-variant-numeric:tabular-nums }
+.node .status .mono { margin-left:auto }
+.node .index::before { content:attr(data-lang); margin-right:8px; font-size:11px; color:var(--soft) }
+.node.long .block-name { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; white-space:normal; overflow-wrap:anywhere; font-size:13px; line-height:16px }
 @media (prefers-reduced-motion:no-preference) {
   @keyframes flowPulse { to { stroke-dashoffset:-20 } }
-  #graph:has([data-state=running]) .linked { stroke-dasharray:6 4; animation:flowPulse 1s linear infinite }
+  #edges .flowing { stroke:var(--blue); stroke-dasharray:6 4; animation:flowPulse 1s linear infinite }
 }
 .node {
-  position:absolute; display:flex; flex-direction:column; align-items:stretch; gap:9px; padding:12px 14px;
-  border-radius:11px; border-color:#3b4349; background:#1c2024; box-shadow:0 4px 12px #0003; text-align:left;
+  position:absolute; display:flex; flex-direction:column; align-items:stretch; justify-content:space-between;
+  gap:0; padding:10px 12px; border-radius:7px; border-color:#445966; background:#192630; text-align:left;
 }
-.node[aria-pressed=true], .node[aria-pressed=true]:hover {
-  background:#1a2b2a; border-color:var(--teal); box-shadow:0 0 0 3px #56dfc718,0 6px 18px #0004;
-}
+.node[aria-pressed=true], .node[aria-pressed=true]:hover { background:#14302f; border-color:var(--teal); box-shadow:inset 0 0 0 1px var(--teal) }
+.node:has([data-state=failed]) { background:#33242a; border-color:var(--red) }
+.node:has([data-state=running]) { background:#192c42; border-color:var(--blue) }
+.node:focus-visible { outline-offset:4px }
 .node.input::before, .node.output::after {
-  content:""; position:absolute; width:7px; height:7px; background:#15191c; border:1.5px solid #64737b;
+  content:""; position:absolute; width:7px; height:7px; background:var(--bg); border:1.5px solid #8297a3;
   border-radius:50%; top:50%; transform:translateY(-50%);
 }
-.node.input::before { left:-13px; border-radius:1px; transform:translateY(-50%) rotate(45deg); border-width:2px 2px 0 0 }
+.node.input::before { left:-12px; border-radius:1px; transform:translateY(-50%) rotate(45deg); border-width:2px 2px 0 0 }
 .node.output::after { right:-5px }
-.node[aria-pressed=true]::before, .node[aria-pressed=true]::after { border-color:var(--teal); background:var(--green) }
+.node[aria-pressed=true]::before, .node[aria-pressed=true]::after, .node.connected::before { border-color:var(--teal) }
 .node.input::before { background:transparent }
-.block-symbol { display:grid; place-items:center; width:26px; height:26px; border-radius:7px; color:var(--teal); background:#24423f; flex:none }
-[data-kind=data_loader] { color:var(--blue); background:#25394f }
-[data-kind=transformer] { color:var(--purple); background:#37314e }
-[data-kind=data_exporter] { color:var(--amber); background:#473929 }
-.node .row { gap:8px }
-.kind { font-size:12px; font-weight:520; color:var(--soft) }
-.index { font:11px var(--mono); color:var(--muted); margin-left:auto }
-.block-name { font-size:14px; font-weight:600; letter-spacing:-.015em; color:var(--ink) }
-.node .status { font-size:11px; font-weight:450 }
-.node .status::before { width:5px; height:5px }
-#order { flex:1; overflow:auto; margin:14px 20px; border:1px solid var(--edge); background:var(--panel); border-radius:9px }
-.step { display:grid; width:100%; grid-template-columns:24px 26px minmax(120px,1fr) minmax(90px,1fr) auto; text-align:left; padding:6px 12px; border:0; border-radius:0; border-bottom:1px solid var(--edge); align-items:center; gap:10px; background:none }
+.block-symbol { display:grid; place-items:center; width:18px; height:18px; color:var(--teal); flex:none }
+[data-kind=data_loader] { color:var(--blue) }
+[data-kind=transformer] { color:var(--purple) }
+[data-kind=data_exporter] { color:var(--amber) }
+.node .row { gap:7px }
+.kind { font-size:12px; font-weight:500; color:var(--soft) }
+.index { font:12px var(--mono); color:var(--muted); margin-left:auto }
+.block-name { font:600 15px/1.3 var(--mono); letter-spacing:-.025em; color:var(--ink) }
+#order { flex:1; overflow:auto; background:var(--bg) }
+.step { display:grid; width:100%; grid-template-columns:22px 20px minmax(96px,1fr) minmax(60px,1fr) auto; text-align:left; padding:10px var(--pad); border:0; border-radius:0; border-bottom:1px solid var(--edge); align-items:center; gap:10px; background:none; outline-offset:-2px }
+.step .block-name { font-size:13px }
 .step:last-child { border-bottom:0 }
 .step[aria-pressed=true] { background:var(--green) }
 .step .index { margin:0 }
 #planMessage { flex:1; place-content:center; gap:12px; overflow:auto }
 #planMessage p { max-width:540px; color:var(--soft) }
-.lower { display:grid; grid-template-columns:minmax(0,1fr) clamp(292px,25vw,390px); min-height:0; background:#141719 }
-#editor { display:flex; flex-direction:column; min-height:0; min-width:0 }
-.pane-head { height:54px; padding:0 18px; border-bottom:1px solid var(--edge); background:var(--panel); flex:none; gap:9px }
+#editor { display:flex; flex-direction:column; min-height:0; min-width:0; background:#101820 }
+.pane-head { height:48px; padding:0 var(--pad); border-bottom:1px solid var(--edge); background:var(--panel); flex:none; gap:9px }
 .pane-head .file { color:var(--teal); width:18px; height:18px }
-#filename { font:13px var(--mono); margin-right:auto }
+#filename { font:550 13px var(--mono); margin-right:auto }
 #dirty { width:7px; height:7px; background:var(--amber); border-radius:50%; flex:none }
 #save { min-height:30px; font-size:12px; padding:0 10px }
 #save:not(:disabled) { background:var(--green); color:var(--teal); border-color:#35675f }
 #save kbd { color:inherit; opacity:.75 }
 #editorMessage { flex:1; place-content:center; gap:12px; overflow:auto }
 #buffer { flex:1; position:relative; min-height:0; overflow:hidden; display:flex; --lh:23px }
+#buffer:focus-within::before { content:""; position:absolute; top:calc(17px + var(--line-index,0) * var(--lh) - var(--scroll,0px)); width:100%; height:var(--lh); background:#1a2b35; pointer-events:none }
 #gutter, #paint, #code {
   margin:0; padding:17px 14px; border:0; font:13px/var(--lh) var(--mono); tab-size:4;
   white-space:pre; text-align:left; font-variant-ligatures:none; letter-spacing:0; word-spacing:0;
 }
-#gutter { flex:none; padding-right:12px; text-align:right; color:#74818a; min-width:47px; overflow:hidden; user-select:none }
+#gutter { position:relative; flex:none; padding-right:12px; text-align:right; color:#8197a4; min-width:47px; overflow:hidden; user-select:none; border-right:1px solid var(--edge) }
 #writing { position:relative; flex:1; overflow:hidden }
 #paint, #code { position:absolute; inset:0; overflow:auto; width:100%; height:100%; color:#dfe6eb }
 #paint { pointer-events:none; overflow:hidden }
 #code { background:transparent; color:transparent; caret-color:var(--teal); resize:none; outline:0; border-radius:0 }
 #code::selection { background:#5abde74d; color:transparent }
-#buffer:focus-within { box-shadow:inset 0 2px #56dfc71c }
+#buffer:focus-within { box-shadow:inset 2px 0 var(--teal) }
 .keyword { color:#c3a5ff }
 .string { color:#99d9aa }
 .comment { color:#8999a3 }
 .number { color:var(--amber) }
 .decorator { color:var(--teal) }
 .function { color:var(--blue) }
-.foot { border-top:1px solid var(--edge); padding:7px 18px; gap:16px; font-size:11px; color:var(--muted) }
-#fileState { margin-right:auto }
+.foot { border-top:1px solid var(--edge); padding:6px var(--pad); min-height:36px; gap:14px; font:11px/1.45 var(--mono); color:var(--muted); white-space:nowrap }
+#fileState { margin-right:auto; font:12px/1.4 system-ui,sans-serif; color:var(--soft) }
+#editor:has(#dirty:not([hidden])) #fileState { color:var(--amber) }
 #outputAdvice { color:var(--teal); padding:3px 7px; font-size:11px; min-height:24px }
 #outputDialog select { width:100%; margin:8px 0 16px; padding:8px; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:6px }
 #outputSummary { overflow-wrap:anywhere }
 #outputDialog .copy-line input { min-width:0; flex:1 }
 @media(max-width:550px) { .foot { gap:6px } .foot #position, .foot #position + span { display:none } }
-#workspace.expanded { grid-template-rows:minmax(0,1fr) }
+#workspace.expanded { grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr) }
 #workspace.expanded #map, #workspace.expanded #monitor { display:none }
-#workspace.expanded .lower { grid-template-columns:minmax(0,1fr) }
 #monitor { min-height:0; display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--edge) }
 #monitor .pane-head { gap:20px }
 .tab { position:relative; height:100%; padding:0; border:0; border-radius:0; background:none; color:var(--muted); gap:7px }
@@ -228,21 +235,38 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 .tab[aria-pressed=true]::after { content:""; position:absolute; inset:auto 0 -1px; height:2px; background:var(--teal) }
 .tab[aria-pressed=true] svg { color:var(--teal) }
 #update { margin-left:auto }
-#execution, #history { min-height:0; overflow:auto; padding:18px; font-size:13px }
-#message { color:var(--soft); margin-top:10px; overflow-wrap:anywhere; white-space:pre-wrap }
+#execution, #history { min-height:0; overflow:auto; padding:var(--pad); font-size:13px }
+#state { font-size:19px; font-weight:620; letter-spacing:-.025em; gap:9px }
+#state::before { width:9px; height:9px }
+#progress { font:12px var(--mono); color:var(--soft) }
+#message { color:var(--soft); margin-top:12px; overflow-wrap:anywhere; white-space:pre-wrap }
+#message:empty { display:none }
 #message[data-state=failed] { color:var(--red) }
-#parts { display:flex; gap:3px; margin-top:12px; height:5px }
-#parts i { flex:1; min-width:0; border-radius:2px; background:#333b40 }
+#inspectBlock { margin-top:10px; max-width:100%; min-height:32px; font-size:12px }
+#inspectBlock svg { color:var(--red); width:15px }
+#parts { display:flex; gap:3px; margin-top:10px; height:6px; overflow:hidden }
+#parts i { flex:1; min-width:0; border-radius:1px; background:#384952 }
+#parts:has(i:nth-child(40)) { gap:1px }
+#parts:has(i:nth-child(110)) { gap:0 }
+#parts:has(i:nth-child(110)) i { border-radius:0 }
 #parts [data-state=completed], #parts [data-state=running], #parts [data-state=failed], #parts [data-state=cancelled] { background:currentColor }
 #pinned { margin-top:8px; display:block; color:var(--blue) }
-#runSteps { margin-top:10px; color:var(--soft) }
+#runSteps { margin-top:14px; color:var(--soft) }
 summary { cursor:pointer; overflow-wrap:anywhere }
-#runSteps .row { padding-top:5px }
-.options { border-top:1px solid var(--edge); padding-top:17px; margin-top:18px }
-.options label { font-size:13px; font-weight:600 }
-#variables, #pipelineName { width:100%; border:1px solid var(--line); background:#101315; border-radius:7px; padding:10px 12px; margin:9px 0 5px }
-#variables { font:12px/1.65 var(--mono); min-height:84px; height:100px; resize:vertical; display:block }
-.options small { display:block; line-height:1.55; margin-top:8px }
+#runSteps summary { font-size:12px; font-weight:560; padding:5px 0 }
+#actualOrder { overflow:auto; max-height:240px }
+#actualOrder .row { padding:4px 0; border-bottom:1px solid var(--edge); font:12px var(--mono) }
+#actualOrder .row:last-child { border:0 }
+#actualOrder button { display:block; color:var(--soft); text-align:left; padding:0; min-height:26px; border:none; font:inherit; background:none; outline-offset:-2px }
+#actualOrder button[aria-current=true] { color:var(--teal) }
+#actualOrder button:hover { color:var(--teal); text-decoration:underline }
+#actualOrder .status { font:12px/1.4 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+#actualOrder .status .mono { text-align:right; min-width:55px; color:var(--ink) }
+.options, #scheduleBox { border-top:1px solid var(--edge); padding:16px var(--pad) 0; margin:18px calc(-1 * var(--pad)) 0 }
+.options label, #scheduleBox strong { font-size:14px; font-weight:600 }
+#variables, #pipelineName { width:100%; border:1px solid var(--line); background:var(--bg); border-radius:var(--radius); padding:10px 12px; margin:9px 0 5px }
+#variables { font:13px/1.5 var(--mono); min-height:72px; height:84px; resize:vertical; display:block }
+.options small { display:block; line-height:1.5; margin-top:8px }
 #history { padding-top:5px }
 .run-health { padding:12px 0 14px; border-bottom:1px solid var(--line) }
 .run-health strong { display:block; font-size:17px; font-variant-numeric:tabular-nums }
@@ -262,12 +286,13 @@ summary { cursor:pointer; overflow-wrap:anywhere }
 .event[open] svg { transform:rotate(90deg) }
 .event svg { width:14px; height:14px }
 dl { margin:12px 0 0; font-size:12px; display:grid; grid-template-columns:auto minmax(0,1fr); gap:7px 16px }
-dt { color:var(--muted) }
+dt { color:var(--muted); overflow-wrap:anywhere }
 dd { margin:0; text-align:right; overflow-wrap:anywhere; font-family:var(--mono) }
-dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:24px; width:min(425px,92vw); box-shadow:0 20px 90px #000a }
-#scheduleBox { margin:16px 0; border:1px solid var(--line); border-radius:10px; padding:12px; background:var(--surface) }
+dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:9px; padding:24px; width:min(425px,92vw); box-shadow:0 14px 50px #0007 }
 #scheduleBox small { display:block; margin:6px 0 10px; overflow-wrap:anywhere }
-#scheduleBox button { min-height:30px; padding:0 9px }
+#scheduleBox button, #runFields { min-height:30px; padding:0 9px; font-size:12px }
+#scheduleReview { margin:10px 0; padding-left:10px; border-left:2px solid var(--red) }
+#scheduleReview p { margin-bottom:8px }
 #scheduleDialog { width:min(476px,94vw) }
 #scheduleDialog input[type=time], #defaults { padding:9px; background:var(--bg); border:1px solid var(--line); color:var(--ink); border-radius:7px }
 #defaults { width:100%; margin:8px 0; font:13px/1.6 var(--mono); resize:vertical }
@@ -286,31 +311,32 @@ dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line)
   .param-line { grid-template-columns:1fr 104px 34px; padding-bottom:12px; border-bottom:1px solid var(--line) }
   .param-line input:last-of-type { grid-row:2; grid-column:1 / -1 }
 }
-dialog::backdrop { background:#060809b8; backdrop-filter:blur(4px) }
+dialog::backdrop { background:#050b10bf }
 dialog p { font-size:13px; color:var(--soft); margin:12px 0 20px }
 dialog label { display:block; font-size:13px; font-weight:580 }
-dialog .actions { margin-top:24px; justify-content:flex-end }
+dialog .actions { margin-top:24px; justify-content:flex-end; flex-wrap:wrap }
 dialog .notice { margin-top:14px; border-radius:6px }
-#settingsDialog { width:min(760px,96vw); max-width:96vw; max-height:92dvh; padding:0; overflow:hidden }
+#settingsDialog { width:min(800px,96vw); max-width:96vw; max-height:92dvh; padding:0; overflow:hidden }
 #settingsDialog[open] { display:flex; flex-direction:column }
 #settingsDialog header { flex:none; border-bottom:1px solid var(--edge); padding:15px 20px }
 #settingsDialog header > svg { color:var(--teal); width:20px; height:20px }
 #settingsDialog header small { font:11px var(--mono); margin-left:auto }
-.settings-layout { display:grid; grid-template-columns:174px minmax(0,1fr); min-height:0; height:min(480px,75dvh) }
-#settingsNav { padding:16px 10px; background:#131618; border-right:1px solid var(--edge); overflow:auto }
+.settings-layout { display:grid; grid-template-columns:180px minmax(0,1fr); min-height:0; height:min(540px,75dvh) }
+#settingsNav { padding:16px 10px; background:var(--bg); border-right:1px solid var(--edge); overflow:auto }
 #settingsNav button { color:var(--soft); width:100%; justify-content:flex-start; margin-bottom:4px; padding:0 11px; min-height:38px }
-#settingsNav button[aria-pressed=true] { color:var(--teal); background:var(--green) }
+#settingsNav button[aria-pressed=true] { color:var(--teal); background:var(--green); box-shadow:inset 3px 0 var(--teal) }
 #settingsBody { overflow:auto; overscroll-behavior:contain; padding:24px; overflow-wrap:anywhere }
 #settingsBody h3 { font-size:19px; letter-spacing:-.035em; margin:0; line-height:1.3 }
 #settingsBody p { margin:7px 0 16px; line-height:1.6 }
 #settingsBody .eyebrow { display:block; margin:22px 0 9px }
-#settingsBody dl, .preferences { margin:0; padding:12px 15px; background:var(--surface); border:1px solid var(--edge); border-radius:10px; gap:11px 12px }
+#settingsBody dl, .preferences { margin:0; padding:12px 0; border-block:1px solid var(--edge); gap:11px 12px }
 #settingsBody dt { color:var(--soft) }
 #settingsBody dl + p { margin-top:16px }
 #settingsBody .actions { flex-wrap:wrap; margin-top:16px; justify-content:flex-start }
 .preferences label { min-height:38px; font-weight:500; color:var(--soft) }
+.preferences label + label { margin-top:8px }
 .preferences select, #createDialog select, #connection, #accessToken {
-  padding:8px 10px; border:1px solid var(--line); border-radius:7px; color:var(--ink); background:#101315; font:inherit;
+  padding:8px 10px; border:1px solid var(--line); border-radius:var(--radius); color:var(--ink); background:var(--bg); font:inherit;
 }
 .preferences select { width:min(45%,145px) }
 #preferenceNote { display:block; margin-top:7px }
@@ -331,19 +357,24 @@ dialog .notice { margin-top:14px; border-radius:6px }
   #settingsNav { display:flex; flex-wrap:wrap; gap:4px; padding:8px; border:0; border-bottom:1px solid var(--edge) }
   #settingsNav button { flex:auto; width:auto; margin:0; font-size:12px; min-height:34px; padding:0 7px; justify-content:center; gap:5px }
   #settingsBody { padding:18px 14px }
-  #settingsBody dl { grid-template-columns:minmax(0,1fr) minmax(0,1.5fr); padding:11px }
+  #settingsBody dl { grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) }
   .preferences select, #createDialog select { font-size:16px }
   #empty { padding:20px 14px }
-  #setupActions { max-width:300px }
   #setupActions button { width:100% }
   #setupStatus { gap:6px 12px }
 }
 @media (max-height:490px) {
   #sidebar { overflow:auto }
   #pipelines { min-height:82px }
-  #empty .illustration { max-width:200px }
+  #empty .illustration { display:none }
+}
+@media (min-width:761px) and (max-width:1179px) {
+  #workspace:not(.expanded) #map { grid-column:1 / -1 }
+  #monitor { grid-row:2 }
+  .foot #position + span { display:none }
 }
 @media (max-width:960px) {
+  :root { --pad:14px; --bar:58px }
   body { grid-template-columns:minmax(0,1fr) }
   #menu, #closeNav { display:inline-flex }
   #menu { width:auto; padding:0 2px; gap:6px }
@@ -352,37 +383,65 @@ dialog .notice { margin-top:14px; border-radius:6px }
   #sidebar { display:none; position:fixed; inset:0 auto 0 0; width:min(290px,90vw); z-index:4 }
   body.nav-open #sidebar { display:flex }
   body.nav-open #shade { display:block; position:fixed; inset:0; background:#0009; z-index:3; border:0; border-radius:0 }
-  .top { padding:0 16px; min-height:62px; gap:12px }
+  .top > svg { display:none }
 }
 @media (max-width:760px) {
+  :root { --pad:12px; --bar:56px }
   body { height:auto; min-height:100vh; min-height:100dvh; overflow:auto }
-  .top { padding:0 12px; gap:8px; position:sticky; top:0; z-index:2 }
-  h1 { font-size:17px }
-  #source { width:32px; padding:0 }
+  .top { gap:5px; position:sticky; top:0; z-index:2 }
+  .top h1 { font-size:16px }
+  #source { width:34px; padding:0; flex:none }
   #source span, #source svg:last-child, #start span, #stop span, #save kbd, .step small, #blocksLabel { display:none }
-  #start, #stop { padding:0 12px }
-  #workspace { grid-template-rows:240px auto }
-  .toolbar { padding:12px 12px 0; gap:4px }
-  .segment button { padding:0 7px }
-  #order { margin:10px }
-  .step { grid-template-columns:20px 26px minmax(0,1fr) auto; gap:6px; padding:8px }
+  #start, #stop { padding:0 10px }
+  #jumpRun { display:inline-flex; flex:none; border-color:var(--edge) }
+  #jumpRun::after { content:""; width:5px; height:5px; border:solid currentColor; border-width:0 1px 1px 0; transform:translateY(-1px) rotate(45deg) }
+  #workspace { grid-template-columns:minmax(0,1fr); grid-template-rows:clamp(260px,43dvh,370px) auto auto }
+  .toolbar, .segment { gap:12px }
+  #zoom button { min-height:38px; width:36px }
+  #zoom #scale { width:44px }
+  .step { grid-template-columns:20px 18px minmax(0,1fr) auto; gap:6px; padding:12px }
   .step .block-name { font-size:12px }
-  .lower { display:flex; flex-direction:column }
-  #editor { height:max(330px,50dvh) }
-  #workspace.expanded #editor { height:calc(100dvh - 62px) }
-  #monitor { border:0; border-top:1px solid var(--edge) }
-  #monitor, #actionError, #statusError { scroll-margin-top:62px }
+  #editor { height:max(330px,48dvh) }
+  #workspace.expanded #editor { height:calc(100dvh - var(--bar)) }
+  #monitor { grid-column:1; grid-row:auto; border:0; border-top:1px solid var(--edge) }
+  #editor, #monitor, #actionError, #statusError, #variables { scroll-margin-top:var(--bar) }
   #execution, #history { overflow:visible }
   .pane-head { padding:0 12px; gap:7px }
   #gutter { min-width:33px; padding:17px 6px }
   #paint, #code { padding:17px 6px }
-  #revisionBar { padding:8px 12px }
+  #revisionBar { padding:8px 12px; flex-wrap:wrap; gap:8px }
   input, #pipelineName, #variables { font-size:16px }
+  #variables { height:100px }
+  #actualOrder button { min-height:36px }
+  .pipeline, .search, #settingsNav button, #scheduleBox button, #runFields { min-height:40px }
+  dialog { padding:18px }
+}
+@media (max-width:600px) {
+  #workspace:not(.expanded) { grid-template-rows:clamp(330px,52dvh,430px) auto auto }
+  .node { padding:8px 10px }
+  .node .row { gap:4px }
+  .node .kind, .node .status, .node .index { font-size:11px }
+  .node .index::before { margin-right:5px; font-size:10px }
+  .node .block-name { font-size:14px }
+  .node.input::before { top:-12px; left:50%; transform:translateX(-50%) rotate(135deg) }
+  .node.output::after { top:auto; bottom:-5px; right:50%; transform:translateX(50%) }
+  #menu .mark { display:none }
+  #menu { width:30px }
+  .foot { font-size:10px }
+}
+@media (max-width:370px) {
+  .top { gap:2px }
+  #start svg, #stop svg, .segment .tab svg, .pane-head .file, #jumpRun::after { display:none }
+  .top h1 { font-size:14px }
+  #jumpRun { gap:4px; font-size:11px }
+  #zoom button { width:32px }
+  #outputAdvice { padding-inline:5px }
+  #weekdays button { font-size:11px }
 }
 @media (max-height:670px) and (min-width:761px) {
-  #workspace:not(.expanded) { grid-template-rows:210px minmax(280px,1fr); overflow:auto }
+  #workspace:not(.expanded) { grid-template-rows:242px minmax(256px,1fr); overflow:auto }
   .top { min-height:56px }
-  .toolbar { padding-top:8px }
+  .brand { height:56px }
 }
 @media (forced-colors:active) { #paint { display:none } #code { color:CanvasText } }
 .ops {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:12px;align-items:end;margin:18px 0}
@@ -397,13 +456,15 @@ dialog .notice { margin-top:14px; border-radius:6px }
 <body>
 <svg width="0" height="0" aria-hidden="true" style="position:absolute;width:0;height:0">
   <defs>
-    <symbol id="bird" viewBox="0 0 48 48">
-      <path fill="#2ba68e" d="M3 17 22 21 33 11 27 29 14 34Z"/>
-      <path fill="#78f2d8" d="M3 3 26 15 34 23 22 29Z"/>
-      <path fill="#39c4ab" d="M3 3 22 29 17 20Z"/>
-      <path fill="#57dfc4" d="M3 43 21 26 31 15Q36 10 41 15L47 18 40 19 34 28Q31 32 24 33L17 34Z"/>
-      <path fill="#1a927e" d="m3 43 18-17 13 2-17 6Z"/>
-      <circle cx="37" cy="16.5" r="1.45" fill="#14332f"/>
+    <symbol id="bird" viewBox="0 0 54 40">
+      <path fill="#129989" d="M31 21Q35 10 27 2Q38 8 39 17Z"/>
+      <path fill="#18b199" d="M0 34 27 21 42 18Q38 32 9 37L17 32Z"/>
+      <path fill="#5debc6" d="M15 32Q29 23 37 13Q40 8 43 9L42 7L45 9Q49 8 49 13Q46 27 25 29Z"/>
+      <path fill="#c2ffe6" d="M29 27Q41 23 45 16L49 13Q45 26 29 27"/>
+      <path fill="#ffc87b" d="m48 12 6-2-6 4z"/>
+      <circle cx="46" cy="12.3" r="1.15" fill="#082c32"/>
+      <path fill="#0ba38e" d="M38 20Q30 27 16 26L20 24Q14 24 10 20L15 20Q10 18 6 14L12 15L3 8Z"/>
+      <path fill="#70f6cb" d="M38 20Q28 6 0 3Q18 23 38 20Z"/>
     </symbol>
     <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></symbol>
     <symbol id="flow" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1.5"/><path d="M6 9v6a3 3 0 0 0 3 3h6M9 6h6"/><rect x="15" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/></symbol>
@@ -432,7 +493,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
 </svg>
 <button id="shade" tabindex="-1" aria-label="Close pipelines"></button>
 <aside id="sidebar">
-  <div class="brand row"><svg aria-hidden="true"><use href="#bird"/></svg>Pipe<span class="eyebrow">Studio</span>
+  <div class="brand row"><svg aria-hidden="true"><use href="#bird"/></svg>Pipe Studio
     <button id="closeNav" class="icon" aria-label="Close pipelines"><svg><use href="#close"/></svg></button>
   </div>
   <label class="row search"><svg><use href="#searchIcon"/></svg>
@@ -458,10 +519,11 @@ dialog .notice { margin-top:14px; border-radius:6px }
     <button id="menu" class="icon" aria-label="Open pipelines" aria-controls="sidebar" aria-expanded="false">
       <svg><use href="#panel"/></svg><svg class="mark"><use href="#bird"/></svg>
     </button>
-    <h1 id="title" class="clip">Workspace</h1>
+    <svg aria-hidden="true"><use href="#flow"/></svg><h1 id="title" class="clip">Workspace</h1>
     <button id="source" class="ghost" title="Pipeline source" aria-label="Pipeline source" disabled>
       <svg><use id="sourceIcon" href="#folder"/></svg><span id="sourceLabel" class="clip">Local files</span><svg><use href="#down"/></svg>
     </button>
+    <button id="jumpRun" class="status ghost" aria-controls="monitor" title="Show run status" hidden>Checking</button>
     <button id="start" class="primary" aria-label="Run pipeline" title="Run saved pipeline" disabled hidden>
       <svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l14-8Z"/></svg>Run <span>pipeline</span>
     </button>
@@ -472,32 +534,19 @@ dialog .notice { margin-top:14px; border-radius:6px }
   <div id="revisionBar" class="row spread" hidden>
     <span id="revisionNote"></span><button id="useRevision">Use revision</button>
   </div>
-  <section id="empty" class="dots">
-    <svg class="illustration" viewBox="0 0 410 174" aria-hidden="true">
-      <defs>
-        <radialGradient id="halo"><stop stop-color="#56dfc7" stop-opacity=".18"/><stop offset="1" stop-color="#56dfc7" stop-opacity="0"/></radialGradient>
-        <linearGradient id="tile" x2="0" y2="1"><stop stop-color="#23473f"/><stop offset="1" stop-color="#142826"/></linearGradient>
-      </defs>
-      <ellipse fill="url(#halo)" cx="205" cy="87" rx="186" ry="132"/>
-      <g stroke="#33554f" stroke-width="1">
-        <circle cx="205" cy="87" r="63"/><circle cx="205" cy="87" r="84" stroke-dasharray="2 6"/>
-        <path d="M0 58h98c34 0 24 29 58 29h97c36 0 22 29 58 29h99M55 125h49c31 0 19-38 52-38m97 0c37 0 23-42 60-42h36"/>
+  <section id="empty" aria-labelledby="welcome">
+    <svg class="illustration" viewBox="0 0 490 106" aria-hidden="true">
+      <g stroke="#42786f" stroke-width="1.5">
+        <path d="M4 80h64q16 0 28-12l36-36q12-12 28-12h26q16 0 28 12l36 36q12 12 28 12h112"/>
+        <path d="M75 80h71q16 0 28-12l36-36q12-12 28-12h94"/>
+        <path d="M206 80h64q16 0 28-12l36-36q12-12 28-12h13" stroke-dasharray="4 5"/>
       </g>
-      <g fill="#192323" stroke="#3d5d57" stroke-width="1.3">
-        <rect x="53" y="37" width="42" height="42" rx="12"/><rect x="314" y="95" width="42" height="42" rx="12"/>
-        <rect x="159" y="41" width="92" height="92" rx="26" fill="url(#tile)" stroke="#50b39e"/>
-        <circle cx="92" cy="125" r="4"/><circle cx="322" cy="45" r="4"/>
+      <g stroke="var(--teal)" stroke-width="1.5" fill="var(--bg)">
+        <circle cx="5" cy="80" r="5"/><circle cx="170" cy="20" r="5"/>
+        <circle cx="197" cy="80" r="5"/><circle cx="306" cy="20" r="5"/><circle cx="350" cy="80" r="5"/>
       </g>
-      <use href="#bird" x="174" y="54" width="62" height="62"/>
-      <use href="#data_loader" x="63" y="47" width="22" height="22" stroke="#86bcff"/>
-      <use href="#data_exporter" x="324" y="105" width="22" height="22" stroke="#f4c179"/>
-      <path stroke="#72cfbb" d="M122 23v10m-5-5h10m146 115v12m-6-6h12"/>
+      <use href="#bird" x="353" width="137" height="100"/>
     </svg>
-    <div class="row" id="setupStatus" hidden>
-      <span class="status" data-state="ready" id="setupRuntime"></span>
-      <span class="status" id="setupSource"></span>
-      <span class="status" id="setupAccess"></span>
-    </div>
     <h2 id="welcome">Opening your workspace…</h2>
     <p id="intro"></p>
     <div class="row" id="setupActions">
@@ -519,16 +568,21 @@ pipelark dev --cwd sales-demo</textarea>
         <button aria-label="Copy project command">Copy</button>
       </div>
     </details>
+    <div class="row" id="setupStatus" hidden>
+      <span class="status" data-state="ready" id="setupRuntime"></span>
+      <span class="status" id="setupSource"></span>
+      <span class="status" id="setupAccess"></span>
+    </div>
   </section>
   <div id="workspace" hidden>
     <section id="map" class="dots" aria-label="Pipeline plan">
       <div class="row toolbar">
-        <div class="segment" aria-label="Plan view">
-          <button id="showGraph" aria-pressed="true"><svg><use href="#flow"/></svg>Graph</button>
-          <button id="showOrder" aria-pressed="false"><svg><use href="#listIcon"/></svg>Order</button>
+        <div class="segment" role="group" aria-label="Plan view">
+          <button id="showGraph" class="tab" aria-controls="viewport" aria-pressed="true"><svg><use href="#flow"/></svg>Graph</button>
+          <button id="showOrder" class="tab" aria-controls="order" aria-pressed="false"><svg><use href="#listIcon"/></svg>Order</button>
         </div>
         <small id="blocksLabel"></small>
-        <div id="zoom" class="segment">
+        <div id="zoom" class="segment" role="group" aria-label="Graph zoom">
           <button id="out" aria-label="Zoom out" title="Zoom out"><svg><use href="#minus"/></svg></button>
           <button id="scale" title="Reset zoom">100%</button>
           <button id="in" aria-label="Zoom in" title="Zoom in"><svg><use href="#plus"/></svg></button>
@@ -541,60 +595,59 @@ pipelark dev --cwd sales-demo</textarea>
       <div id="planMessage" class="center"><strong id="reviewTitle" hidden>Review this pipeline</strong><p id="planText" role="status"></p><button id="retryPlan" hidden>Reload plan</button></div>
       <div id="split" tabindex="0" role="separator" aria-orientation="horizontal" aria-label="Graph height" aria-controls="map" aria-valuemin="25" aria-valuemax="65" aria-valuenow="40" title="Drag or use arrow keys to resize · Double-click to reset"></div>
     </section>
-    <div class="lower">
-      <section id="editor" aria-label="Block editor">
-        <div class="row pane-head">
-          <svg class="file"><use href="#fileIcon"/></svg><span id="filename" class="clip mono">Python</span>
-          <span id="dirty" title="Unsaved changes" hidden></span>
-          <button id="reloadCode" class="icon" title="Reload file" aria-label="Reload file" disabled><svg><use href="#refreshIcon"/></svg></button>
-          <button id="save" title="Save changes" disabled>Save <kbd id="shortcut">⌘ S</kbd></button>
-          <button id="expand" class="icon" aria-pressed="false" title="Expand editor" aria-label="Expand editor"><svg><use href="#fitIcon"/></svg></button>
+    <section id="editor" aria-label="Block editor">
+      <div class="row pane-head">
+        <svg class="file"><use href="#fileIcon"/></svg><span id="filename" class="clip mono" tabindex="-1">Python</span>
+        <span id="dirty" title="Unsaved changes" hidden></span>
+        <button id="reloadCode" class="icon" title="Reload file" aria-label="Reload file" disabled><svg><use href="#refreshIcon"/></svg></button>
+        <button id="save" title="Save changes" disabled>Save <kbd id="shortcut">⌘ S</kbd></button>
+        <button id="expand" class="icon" aria-pressed="false" title="Expand editor" aria-label="Expand editor"><svg><use href="#fitIcon"/></svg></button>
+      </div>
+      <div id="editError" class="notice" role="alert"></div>
+      <div id="editorMessage" class="center">Select a block to see its code.</div>
+      <div id="buffer" hidden>
+        <pre id="gutter" aria-hidden="true"></pre>
+        <div id="writing">
+          <pre id="paint" aria-hidden="true"></pre>
+          <textarea id="code" aria-label="Block source" wrap="off" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" readonly></textarea>
         </div>
-        <div id="editError" class="notice" role="alert"></div>
-        <div id="editorMessage" class="center">Select a block to see its code.</div>
-        <div id="buffer" hidden>
-          <pre id="gutter" aria-hidden="true"></pre>
-          <div id="writing">
-            <pre id="paint" aria-hidden="true"></pre>
-            <textarea id="code" aria-label="Block source" wrap="off" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" readonly></textarea>
+      </div>
+      <footer class="row foot">
+        <span id="fileState" class="clip" role="status"></span><span id="position"></span><span>Spaces 4</span><span id="languageLabel"></span><button id="outputAdvice" aria-haspopup="dialog" hidden>Strategy</button>
+      </footer>
+    </section>
+    <section id="monitor" aria-label="Run monitor">
+      <div class="row pane-head">
+        <button id="runTab" class="tab" aria-controls="execution" aria-pressed="true"><svg><use href="#activity"/></svg>Run</button>
+        <button id="historyTab" class="tab" aria-controls="history" aria-pressed="false"><svg><use href="#historyIcon"/></svg>History</button>
+        <button id="update" class="icon" aria-label="Refresh status" title="Refresh status"><svg><use href="#refreshIcon"/></svg></button>
+      </div>
+      <div id="execution">
+        <div class="row spread" role="status"><span id="state" class="status">Checking</span><small id="progress"></small></div>
+        <div id="parts" aria-hidden="true"></div>
+        <p id="message" role="status"></p>
+        <button id="inspectBlock" aria-controls="editor" hidden><svg><use href="#fileIcon"/></svg><span class="clip"></span></button>
+        <small id="pinned" class="mono" hidden></small>
+        <details id="runSteps" hidden><summary>Run order</summary><div id="actualOrder"></div></details>
+        <div class="options">
+          <div class="row spread"><label for="variables">Run variables</label><button id="runFields" type="button">Edit fields</button></div>
+          <textarea id="variables" rows="4" placeholder='{&#10;  "batch_size": 500&#10;}' spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="hint"></textarea>
+          <div class="notice" id="variableError" role="alert"></div>
+          <small id="hint">This run only. Keep credentials out.</small>
+        </div>
+        <div id="scheduleBox" hidden>
+          <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
+          <small id="scheduleSummary"></small>
+          <small id="queueSummary" hidden></small>
+          <div id="scheduleReview" hidden>
+            <p id="reviewDetails"></p>
+            <button id="ackSchedule">Confirm review</button>
           </div>
+          <div class="row spread"><button id="scheduleEdit">Edit schedule</button><button id="scheduleToggle"></button></div>
         </div>
-        <footer class="row foot">
-          <span id="fileState" class="clip" role="status"></span><span id="position"></span><span>Spaces 4</span><span id="languageLabel"></span><button id="outputAdvice" aria-haspopup="dialog" hidden>Strategy</button>
-        </footer>
-      </section>
-      <section id="monitor" aria-label="Run monitor">
-        <div class="row pane-head">
-          <button id="runTab" class="tab" aria-pressed="true"><svg><use href="#activity"/></svg>Run</button>
-          <button id="historyTab" class="tab" aria-pressed="false"><svg><use href="#historyIcon"/></svg>History</button>
-          <button id="update" class="icon" aria-label="Refresh status" title="Refresh status"><svg><use href="#refreshIcon"/></svg></button>
-        </div>
-        <div id="execution">
-          <div class="row spread"><span id="state" class="status">Checking</span><small id="progress"></small></div>
-          <div id="parts" aria-hidden="true"></div>
-          <p id="message" role="status"></p>
-          <small id="pinned" class="mono" hidden></small>
-          <details id="runSteps" hidden><summary>Run order</summary><div id="actualOrder"></div></details>
-          <div id="scheduleBox" hidden>
-            <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
-            <small id="scheduleSummary"></small>
-            <small id="queueSummary" hidden></small>
-            <div id="scheduleReview" hidden>
-              <p id="reviewDetails"></p>
-              <button id="ackSchedule">Confirm review</button>
-            </div>
-            <div class="row spread"><button id="scheduleEdit">Edit schedule</button><button id="scheduleToggle"></button></div>
-          </div>
-          <div class="options">
-            <div class="row spread"><label for="variables">Run variables</label><button id="runFields" type="button">Edit fields</button></div>
-            <textarea id="variables" rows="4" placeholder='{&#10;  "batch_size": 500&#10;}' spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="hint"></textarea>
-            <div class="notice" id="variableError" role="alert"></div>
-            <small id="hint">Optional overrides for one run. Keep credentials out.</small>
-          </div>
-        </div>
-        <div id="history" hidden></div>
-      </section>
-    </div>
+      </div>
+      <div id="history" hidden></div>
+    </section>
   </div>
 </main>
 <dialog id="outputDialog" aria-labelledby="outputTitle">
@@ -877,9 +930,13 @@ function details(list, fields) {
     if (value != null) list.append(element('dt', '', name), element('dd', '', value));
   }
 }
-function badge(item, state, attempts = 0) {
+function badge(item, state, attempts = 0, elapsed) {
   const text = label(state) + (attempts > 1 ? ' · attempt ' + attempts : '');
-  if (item.textContent !== text) item.textContent = text;
+  const time = Number.isFinite(elapsed) ? ' ' + duration(elapsed) : '';
+  if (item.textContent !== text + time) {
+    item.textContent = text;
+    if (time) item.append(element('span', 'mono', time));
+  }
   item.dataset.state = state;
 }
 let bearer = '';
@@ -951,7 +1008,10 @@ function controls() {
   $('source').disabled = !inventory;
   $('start').hidden = !current || running();
   $('start').disabled = !canRun;
-  $('start').title = dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
+  $('start').title = current?.run === false ? 'Your team policy restricts execution'
+    : dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
+    : !online ? 'Waiting for run status' : !plan ? 'Review the plan before running'
+    : changed() ? 'Review the new commit before running'
     : plan?.revision ? 'Run ' + short(plan.revision) : 'Run saved block files';
   $('stop').hidden = !running() || current?.run === false;
   $('stop').disabled = current?.run === false || locked || run?.state !== 'running' || !online;
@@ -965,15 +1025,19 @@ function controls() {
   $('save').disabled = code.readOnly || !dirty();
   $('dirty').hidden = !dirty();
   $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
-    : !file?.loaded ? '' : canPublish() ? 'Git · ' + gitBranch() : gitMode() ? 'Read-only · Git' : run?.editing_locked ? 'Read-only during run'
-    : !online ? 'Read-only · offline' : file.saved ? 'Saved' : 'Saved on disk';
+    : !file?.loaded ? '' : current?.edit === false ? 'Read-only · team policy'
+    : !online ? 'Read-only · offline' : busy() || run?.editing_locked ? 'Read-only during run'
+    : changed() ? 'Read-only · review commit' : canPublish() ? 'Git · ' + gitBranch()
+    : gitMode() ? 'Read-only · Git' : file.saved ? 'Saved' : 'Saved on disk';
   if ($('settingsDialog').open) renderSettings();
 }
 function navigation(open) {
+  const wasOpen = document.body.classList.contains('nav-open');
   document.body.classList.toggle('nav-open', open);
   $('menu').setAttribute('aria-expanded', open);
   document.querySelector('main').inert = open;
-  if (open) $('search').focus();
+  if (open) ($('search').disabled ? $('closeNav') : $('search')).focus();
+  else if (wasOpen) $('menu').focus();
 }
 $('menu').onclick = () => navigation(true);
 $('closeNav').onclick = $('shade').onclick = () => navigation(false);
@@ -1014,7 +1078,11 @@ function listPipelines() {
     button.onclick = () => {
       if (current !== p && !canLeave()) return;
       navigation(false);
-      if (current !== p) selectPipeline(p);
+      if (current !== p) {
+        const focused = button === document.activeElement;
+        selectPipeline(p);
+        if (focused) nav.querySelector('[aria-current=true]')?.focus();
+      }
     };
     nav.append(button);
   }
@@ -1045,11 +1113,12 @@ function selectPipeline(p, selected) {
   variables.value = '';
   $('variableError').textContent = $('actionError').textContent = $('statusError').textContent = '';
   $('history').replaceChildren();
-  $('runSteps').open = false;
+  $('runSteps').open = true;
   $('execution').scrollTop = 0;
   $('title').textContent = $('title').title = p?.uuid || 'Workspace';
   document.title = p ? p.uuid + ' · Pipe Studio' : 'Pipe Studio';
   $('workspace').hidden = !p;
+  $('jumpRun').hidden = !p;
   $('empty').hidden = !!p;
   expand(false);
   switchTab(false);
@@ -1064,7 +1133,7 @@ function selectPipeline(p, selected) {
     $('setupRuntime').textContent = label(inventory.runtime) + ' runtime';
     $('setupSource').textContent = gitMode() ? 'Git sync' : 'Local files';
     $('setupAccess').textContent = inventory.team_access ? 'Team access' : 'No sign-in';
-    $('welcome').textContent = create ? 'Set up your workspace' : inventory.team_access ? 'No visible pipelines' : 'No pipelines in this checkout';
+    $('welcome').textContent = create ? 'Create your first pipeline' : inventory.team_access ? 'No visible pipelines' : 'No pipelines in this checkout';
     $('intro').textContent = create ? (inventory.team_access ? 'Create a pipeline using an ID assigned to your team.' : 'Choose a language for your first data loader. Review the starter code before you run it.')
       : inventory.team_access ? 'Ask your operator to check your team’s pipeline IDs and view permissions.'
       : 'Add a pipeline to the source repository and reload your workspace.';
@@ -1156,7 +1225,8 @@ const kinds = new Map([
 ]);
 const cards = new Map();
 const links = [];
-let graphWidth, graphHeight, zoom;
+const vertical = matchMedia('(max-width:600px)');
+let graphWidth, graphHeight, zoom, zoomOverride;
 let planRequest = 0;
 function resetPlan() {
   ++planRequest;
@@ -1227,12 +1297,11 @@ function showOrder(order) {
   $('order').hidden = !order || !plan;
   viewport.hidden = $('zoom').hidden = order || !plan;
   if (!viewport.hidden) layout();
+  revealSelection();
 }
 $('showGraph').onclick = () => showOrder(false);
 $('showOrder').onclick = () => showOrder(true);
 function drawPlan() {
-  const width = 202, height = 108, dx = 290, dy = 128;
-  const columns = [];
   const edges = document.createElementNS(svgNS, 'svg');
   edges.id = 'edges';
   edges.setAttribute('aria-hidden', 'true');
@@ -1241,23 +1310,8 @@ function drawPlan() {
   plan.blocks.forEach((block, index) => {
     const parents = block.upstream.map(id => cards.get(id));
     const column = parents.reduce((level, p) => Math.max(level, p.column + 1), 0);
-    const card = { block, parents, column, index };
+    const card = { block, column, index };
     cards.set(block.uuid, card);
-    (columns[column] ??= []).push(card);
-  });
-  const rows = Math.max(...columns.map(c => c.length));
-  const bypass = [...cards.values()].some(c => c.parents.some(p => c.column > p.column + 1));
-  const margin = bypass ? 26 : 0;
-  graphWidth = (columns.length - 1) * dx + width;
-  graphHeight = (rows - 1) * dy + height + margin;
-  for (const column of columns) {
-    column.forEach((card, i) => {
-      card.x = card.column * dx;
-      card.y = margin + (i + (rows - column.length) / 2) * dy;
-    });
-  }
-  for (const card of cards.values()) {
-    const { block, parents, index, x, y } = card;
     const kind = kinds.has(block.kind) ? block.kind : 'custom';
     const type = element('span', 'block-symbol');
     type.dataset.kind = kind;
@@ -1270,10 +1324,8 @@ function drawPlan() {
     card.step = element('button', 'step');
     const inputs = parents.length ? 'From ' + block.upstream.join(', ') : 'No inputs';
     const transfer = block.output ? ' · ' + block.output.policy + ' → ' + block.output.consumers : '';
-    const status = element('span', 'status');
-    status.dataset.lang = block.extension?.toUpperCase() || '';
-    card.node.classList.toggle('long', block.uuid.length > 21);
-    card.node.append(header, name, status);
+    number.dataset.lang = block.extension?.toUpperCase() || '';
+    card.node.append(header, name, element('span', 'status'));
     card.step.append(number.cloneNode(true), type.cloneNode(true), name.cloneNode(true),
       element('small', 'clip', inputs + transfer), element('span', 'status'));
     for (const button of [card.node, card.step]) {
@@ -1281,31 +1333,87 @@ function drawPlan() {
       button.onclick = () => {
         if (file?.uuid !== block.uuid && canLeave()) openBlock(block.uuid);
       };
+      button.onkeydown = event => {
+        if (event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+        const delta = { ArrowLeft:-1, ArrowRight:1, ArrowUp:-1, ArrowDown:1 }[event.key];
+        if (!delta) return;
+        event.preventDefault();
+        const adjacent = cards.get(plan.blocks[index + delta]?.uuid);
+        if (adjacent) (button === card.node ? adjacent.node : adjacent.step).focus();
+      };
     }
-    Object.assign(card.node.style, { left:x+'px', top:y+'px', width:width+'px', height:height+'px' });
     $('graph').append(card.node);
     $('order').append(card.step);
     for (const parent of parents) {
       parent.node.classList.add('output');
       card.node.classList.add('input');
-      const x1 = parent.x + width, y1 = parent.y + height/2, y2 = y + height/2;
       const path = document.createElementNS(svgNS, 'path');
-      const wire = x - x1 > dx
-        ? 'c42 0 4 -' + y1 + ' 44 -' + y1 + ' H' + (x-44) + ' c40 0 2 ' + y2 + ' 44 ' + y2
-        : 'C' + (x1+46) + ' ' + y1 + ' ' + (x-46) + ' ' + y2 + ' ' + x + ' ' + y2;
-      path.setAttribute('d', 'M' + x1 + ' ' + y1 + ' ' + wire);
       edges.append(path);
       links.push({ path, from:parent.block.uuid, to:block.uuid });
     }
-  }
-  zoom = null;
+  });
+  arrangeGraph();
   viewport.scrollTo(0, 0);
 }
-function layout(scale = zoom) {
+function arrangeGraph() {
+  zoomOverride = null;
+  if (!plan) return;
+  const levels = [];
+  for (const card of cards.values()) (levels[card.column] ??= []).push(card);
+  const down = vertical.matches;
+  const dense = levels.length > 3;
+  const width = down ? 158 : dense ? 176 : 198;
+  const height = down ? (dense ? 82 : 90) : (dense ? 96 : 102);
+  const depth = down ? height : width, breadth = down ? width : height;
+  const gap = down ? (dense ? 30 : 36) : (dense ? 42 : 72);
+  const spacing = breadth + (down ? 12 : 20);
+  const bypass = links.some(({from,to}) => cards.get(to).column > cards.get(from).column + 1);
+  const margin = bypass ? 22 : 0;
+  const rows = Math.max(...levels.map(level => level.length));
+  const along = levels.length * (depth + gap) - gap;
+  const across = (rows - 1) * spacing + breadth + margin;
+  graphWidth = down ? across : along;
+  graphHeight = down ? along : across;
+  // Measure along the flow and across siblings, then transpose on narrow screens.
+  const point = (a,b) => down ? b + ' ' + a : a + ' ' + b;
+  for (const level of levels) {
+    level.forEach((card, i) => {
+      card.along = card.column * (depth + gap);
+      card.across = margin + (i + (rows - level.length) / 2) * spacing;
+      card.node.classList.toggle('long', card.block.uuid.length > (down || dense ? 16 : 19));
+      Object.assign(card.node.style, {
+        left:(down ? card.across : card.along) + 'px', top:(down ? card.along : card.across) + 'px',
+        width:width + 'px', height:height + 'px'
+      });
+    });
+  }
+  for (const {from, to, path} of links) {
+    const start = cards.get(from), end = cards.get(to);
+    const a = start.along + depth, b = start.across + breadth/2;
+    const x = end.along, y = end.across + breadth/2, bend = gap/2;
+    const middle = end.column === start.column + 1
+      ? ' C' + point(a+bend,b) + ' ' + point(x-bend,y)
+      : ' Q' + point(a+bend,b) + ' ' + point(a+bend,b/2) + ' T' + point(a+gap,0) +
+        ' L' + point(x-gap,0) + ' Q' + point(x-bend,0) + ' ' + point(x-bend,y/2) + ' T';
+    path.setAttribute('d','M' + point(a,b) + middle + ' ' + point(x,y));
+  }
+}
+vertical.addEventListener('change', () => { arrangeGraph(); layout(); revealSelection(); });
+function revealSelection() {
+  const card = cards.get(file?.uuid);
+  if (!card) return;
+  const order = $('order'), panel = order.hidden ? viewport : order;
+  if (!panel.clientWidth) return;
+  const box = panel.getBoundingClientRect(), node = (order.hidden ? card.node : card.step).getBoundingClientRect();
+  if (node.left < box.left || node.right > box.right) panel.scrollLeft += node.left - box.left + (node.width - box.width)/2;
+  if (node.top < box.top || node.bottom > box.bottom) panel.scrollTop += node.top - box.top + (node.height - box.height)/2;
+}
+function layout(scale = zoomOverride) {
   if (!plan || !viewport.clientWidth) return;
+  zoomOverride = scale;
   const w = viewport.clientWidth, h = viewport.clientHeight;
   const fit = Math.min(1, (w - 36) / graphWidth, (h - 24) / graphHeight);
-  zoom = scale == null ? Math.max(.78, fit) : Math.max(.2, Math.min(1.6, scale || fit));
+  zoom = scale == null ? Math.max(.68, fit) : Math.max(.2, Math.min(1.6, scale || fit));
   const sw = graphWidth * zoom, sh = graphHeight * zoom;
   const boxWidth = Math.max(w, sw + 32), boxHeight = Math.max(h, sh + 20);
   Object.assign($('space').style, { width:boxWidth+'px', height:boxHeight+'px', overflow:'hidden' });
@@ -1347,10 +1455,11 @@ new ResizeObserver(() => {
   if (height && $('map').clientHeight) split.setAttribute('aria-valuenow', Math.round(100 * $('map').clientHeight / height));
 }).observe($('map'));
 new ResizeObserver(() => layout()).observe(viewport);
-$('fit').onclick = () => layout(0);
-$('scale').onclick = () => layout(1);
-$('in').onclick = () => layout((Math.round(zoom * 100) + 10) / 100);
-$('out').onclick = () => layout((Math.round(zoom * 100) - 10) / 100);
+function setZoom(scale) { layout(scale); revealSelection(); }
+$('fit').onclick = () => setZoom(0);
+$('scale').onclick = () => setZoom(1);
+$('in').onclick = () => setZoom((Math.round(zoom * 100) + 10) / 100);
+$('out').onclick = () => setZoom((Math.round(zoom * 100) - 10) / 100);
 viewport.onpointerdown = event => {
   if (event.pointerType !== 'mouse' || event.button !== 0 || event.target.closest('button')) return;
   viewport.setPointerCapture(event.pointerId);
@@ -1404,8 +1513,13 @@ async function openBlock(uuid) {
   const target = file = { uuid, language:block.language, path:'/api/block/' + segment(current.uuid) + '/' + segment(uuid) };
   for (const [id, card] of cards) {
     card.node.setAttribute('aria-pressed', uuid === id);
+    card.node.classList.toggle('connected', card.block.upstream.includes(uuid));
     card.step.setAttribute('aria-pressed', uuid === id);
   }
+  for (const button of $('actualOrder').querySelectorAll('button')) {
+    button.setAttribute('aria-current', uuid === button.textContent);
+  }
+  revealSelection();
   for (const link of links) link.path.classList.toggle('linked', link.from === uuid || link.to === uuid);
   $('filename').textContent = $('filename').title = uuid + '.' + block.extension;
   $('editorMessage').textContent = 'Loading block…';
@@ -1482,15 +1596,18 @@ function highlight() {
   layer.append(value.slice(start) + '\n');
   $('paint').replaceChildren(layer);
   cursor();
-  syncScroll();
 }
 function syncScroll() {
   $('gutter').scrollTop = $('paint').scrollTop = code.scrollTop;
   $('paint').scrollLeft = code.scrollLeft;
+  $('buffer').style.setProperty('--scroll', code.scrollTop + 'px');
 }
 function cursor() {
   const left = code.value.slice(0, code.selectionStart);
-  $('position').textContent = 'Ln ' + left.split('\n').length + ', Col ' + (left.length - left.lastIndexOf('\n'));
+  const cursorLine = left.split('\n').length - 1;
+  $('buffer').style.setProperty('--line-index', cursorLine);
+  $('position').textContent = 'Ln ' + (cursorLine + 1) + ', Col ' + (left.length - left.lastIndexOf('\n'));
+  syncScroll();
 }
 code.onscroll = syncScroll;
 code.onkeyup = code.onclick = code.onselect = cursor;
@@ -1515,6 +1632,7 @@ document.addEventListener('keydown', event => {
   } else if (event.key === 'Escape') {
     navigation(false);
     expand(false);
+    if (event.target === code) $('expand').focus();
   } else if (event.key === '/' && !event.target.matches('input, textarea')) {
     event.preventDefault();
     if (compact.matches) navigation(true);
@@ -1538,7 +1656,7 @@ function showSource() {
   $('sourceLabel').textContent = git ? [branch, short(plan?.revision)].filter(Boolean).join(' · ') : 'Local files';
   $('source').title = git ? 'Git · ' + branch + ' · ' + (plan?.revision || 'No revision selected') : 'Local files';
   $('source').classList.toggle('attention', !!(newer || sync?.error));
-  const warning = [sync?.error, newer ? 'Review the new commit before running.'
+  const warning = [sync?.error, newer ? (plan?.revision ? 'Current plan ' + short(plan.revision) + '. ' : '') + 'Review the new commit before running.'
     : git && sync && !available ? 'Waiting for a synchronized commit.' : ''].filter(Boolean).join(' ');
   $('revisionBar').hidden = !warning;
   $('revisionNote').textContent = warning;
@@ -1781,6 +1899,13 @@ function blockState(index) {
   if (run.attempts[index]) return run.state;
   return active(run) ? 'waiting' : 'skipped';
 }
+function inspectBlock(name) {
+  if (file?.uuid !== name && !canLeave()) return;
+  if (file?.uuid !== name) openBlock(name);
+  else revealSelection();
+  $('editor').scrollIntoView({block:'nearest'});
+  $('filename').focus({preventScroll:true});
+}
 function showProgress() {
   const own = current && run?.pipeline === current.uuid;
   const names = own ? run.blocks : plan?.blocks.map(b => b.uuid) || [];
@@ -1789,19 +1914,28 @@ function showProgress() {
   const state = run?.busy ? 'busy' : own ? run.state : !online ? 'checking'
     : plan && gitMode() && (!run.sync.revision || changed()) ? 'waiting' : plan ? 'ready' : 'idle';
   badge($('state'), state);
-  $('progress').textContent = names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
+  badge($('jumpRun'), state);
+  const progress = names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
+  if ($('progress').textContent !== progress) $('progress').textContent = progress;
   const message = run?.busy ? 'All execution slots are busy.' : own ? run.message
     : plan ? 'Runs saved blocks. Exporters can write to external systems.' : '';
   if ($('message').textContent !== message) $('message').textContent = message;
   $('message').dataset.state = state;
+  const failed = match && state === 'failed' && names.find((name, i) => blockState(i) === 'failed');
+  $('inspectBlock').hidden = !failed;
+  if (failed) {
+    $('inspectBlock').lastElementChild.textContent = 'Inspect ' + failed;
+    $('inspectBlock').onclick = () => inspectBlock(failed);
+  }
   $('pinned').hidden = !own || !run.revision;
   $('pinned').textContent = run?.revision ? (running() ? 'Running ' : 'Last run ') + short(run.revision) : '';
   $('pinned').title = run?.revision || '';
   $('parts').hidden = names.length === 0;
   $('parts').replaceChildren();
-  $('runSteps').hidden = !own;
-  $('runSteps').querySelector('summary').textContent = own && plan && !match ? 'View previous plan’s run order' : 'Run order';
-  $('actualOrder').replaceChildren();
+  $('runSteps').hidden = !own || !names.length;
+  $('runSteps').querySelector('summary').textContent = own && plan && !match ? 'Previous plan’s run order' : 'Run order';
+  const order = $('actualOrder');
+  if (!own || order.childElementCount !== names.length || !!order.querySelector('button') !== !!match) order.replaceChildren();
   for (const [i, name] of names.entries()) {
     const state = own ? blockState(i) : 'waiting';
     const part = element('i');
@@ -1809,24 +1943,33 @@ function showProgress() {
     part.title = name + ' · ' + label(state);
     $('parts').append(part);
     if (own) {
-      const row = element('div', 'row spread');
-      const item = element('span', 'status');
-      badge(item, state, run.attempts[i]);
-      if (Number.isFinite(run.stage_ms?.[i])) item.append(' · ' + duration(run.stage_ms[i]));
-      row.append(element('span', 'clip', name), item);
-      $('actualOrder').append(row);
+      let row = order.children[i];
+      if (!row) {
+        row = element('div', 'row spread');
+        row.append(element(match ? 'button' : 'span', 'clip'), element('span', 'status'));
+        order.append(row);
+      }
+      const target = row.firstChild, item = row.lastChild;
+      if (target.textContent !== name) {
+        target.textContent = name;
+        target.title = match ? 'Open ' + name : name;
+        if (match) {
+          target.onclick = () => inspectBlock(name);
+          target.setAttribute('aria-current', file?.uuid === name);
+        }
+      }
+      badge(item, state, run.attempts[i], run.stage_ms?.[i]);
     }
   }
   for (const card of cards.values()) {
     const i = match ? card.index : -1;
     const state = blockState(i);
     const attempts = match ? run.attempts[i] : 0;
-    badge(card.node.lastChild, state, attempts);
-    badge(card.step.lastChild, state, attempts);
-    if (match && Number.isFinite(run.stage_ms?.[i])) {
-      for (const node of [card.node,card.step]) node.lastChild.append(' · ' + duration(run.stage_ms[i]));
-    }
+    const elapsed = match ? run.stage_ms?.[i] : undefined;
+    badge(card.node.lastChild, state, attempts, elapsed);
+    badge(card.step.lastChild, state, attempts, elapsed);
   }
+  for (const link of links) link.path.classList.toggle('flowing', !!match && blockState(cards.get(link.to).index) === 'running');
 }
 async function status() {
   if (!current || submitting) return;
@@ -1844,6 +1987,8 @@ async function status() {
   } catch (error) {
     if (request !== statusRequest) return;
     online = false;
+    badge($('jumpRun'), 'offline');
+    badge($('state'), 'offline');
     $('statusError').textContent = 'Status unavailable. ' + error.message + ' Retrying in 5 seconds.';
   }
   showSource();
@@ -1887,7 +2032,7 @@ async function submit(action) {
     await api('/_pipelark/' + path, 'POST', body, action, starting ? plan.revision : null);
     if (starting) {
       variables.value = '';
-      $('runSteps').open = false;
+      $('runSteps').open = true;
     }
   } catch (error) {
     $('actionError').textContent = error instanceof TypeError
@@ -1923,6 +2068,8 @@ async function loadSchedule(p, refresh = false) {
     const queue = result.queue || schedule.queue;
     const review = queue?.review_minute;
     $('scheduleReview').hidden = review == null;
+    const before = review == null ? null : $('runSteps');
+    if ($('scheduleBox').nextElementSibling !== before) $('execution').insertBefore($('scheduleBox'), before);
     if (review != null) {
       $('scheduleState').textContent = 'Review required';
       $('scheduleState').dataset.state = 'failed';
@@ -2097,6 +2244,12 @@ function switchTab(history) {
 }
 $('runTab').onclick = () => switchTab(false);
 $('historyTab').onclick = () => switchTab(true);
+$('jumpRun').onclick = () => {
+  expand(false);
+  switchTab(false);
+  $('monitor').scrollIntoView({block:'start'});
+  $('runTab').focus({preventScroll:true});
+};
 $('update').onclick = () => {
   if (!$('history').hidden) return loadHistory();
   status();

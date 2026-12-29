@@ -1,0 +1,14 @@
+{
+  "name": "pipelark-storybook",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "storybook dev --host 127.0.0.1 --port 6006 --disable-telemetry",
+    "build": "storybook build --disable-telemetry"
+  },
+  "devDependencies": {
+    "@storybook/html-vite": "11.1.2",
+    "storybook": "11.1.2",
+    "vite": "^8.0.0"
+  }
+}

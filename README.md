@@ -29,6 +29,18 @@ scheduled runs for review before later starts can proceed.
 > The published preview skips missed starts. Keep production schedules on
 > their existing runner while validating migrations.
 
+## From a failed run to the line of code
+
+Select **Inspect regional_sales** to open the failed transformer alongside
+the graph, stage timings and skipped exports. The shortcut appears when
+the run matches the current plan and revision.
+
+![Pipe Studio showing a failed transformer and its Python source](docs/studio-failure.png)
+
+This synthetic example uses the Studio on main after Beta 6.
+Explore the [Storybook catalog](storybook/README.md) or read the
+[design notes](docs/design.md).
+
 ## Load once. Transform once. Feed ten exporters.
 
 One million rows, one pandas transformation and ten exporters in **297 ms**
@@ -149,7 +161,7 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
 ## Quickstart
 
-**[Download the Beta 5 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.5)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 6 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.6)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
