@@ -75,6 +75,39 @@ switch pipelines. Pipelark assigns `execution_partition` and `retry`.
 Use [credential references](.agents/skills/migrate-mage/references/credentials.md)
 for secrets. Blocks can print any parameter they receive.
 
+### Use a saved trigger for one run
+
+For standalone projects, pass this JSON through **Run variables** or
+`PIPELARK_VARIABLES`. Choose a unique name from
+`pipelines/<uuid>/triggers.yaml` and the intended logical execution time.
+
+```json
+{
+  "__pipelark_trigger": {
+    "name": "daily_orders",
+    "execution_date": "2026-01-31T09:00:00-03:00",
+    "env": "dev",
+    "event": {"region": "south"}
+  },
+  "batch_size": 500
+}
+```
+
+The worker uses Mage's variable resolver. Project defaults are overlaid
+with trigger variables, then run overrides. Event fields fill absent keys
+and merge into `event`. Mage supplies `trigger_name`, a Python datetime for
+`execution_date`, `ds`, `hr` and time-trigger interval fields. Supply an
+explicit UTC offset for each run. A fixed offset cannot predict daylight
+saving changes. Pass explicit interval boundaries when needed.
+
+The required `env` sets the block argument and must match any trigger
+environment restrictions. It does not change credentials or isolate writes.
+The optional `event` must be an object. This manual invocation can use an
+inactive definition. It never activates schedules, evaluates event rules,
+or creates Mage run records. `pipeline_run_id` is `None`. Use the original
+runner if blocks need a database run ID or scheduler enforcement.
+Without `__pipelark_trigger`, ordinary JSON variables retain their types.
+
 ## Ship pipeline changes independently
 
 Use a dedicated clone of the pipeline repository with the branch checked out,

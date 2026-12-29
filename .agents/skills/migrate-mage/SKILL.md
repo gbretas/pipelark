@@ -37,8 +37,11 @@ to change schedules, deploy, run blocks or write to external destinations.
    in the original environment. Reconstruct each trigger's `execution_date`,
    `ds`, event payload, trigger name and scheduling overrides explicitly.
    Use **Run variables** for non-secret per-run JSON overrides or
-   `PIPELARK_VARIABLES` for a CLI process. JSON date strings do not become
-   Python datetime objects automatically. Keep the original runner if the
+   `PIPELARK_VARIABLES` for a CLI process. For standalone projects, map a
+   saved trigger with [the one-run format](../../../README.md#use-a-saved-trigger-for-one-run).
+   Confirm the environment, UTC offset, interval boundaries and event fields.
+   Ordinary JSON dates stay strings. The trigger resolver supplies a datetime
+   but no database run ID. Keep the original runner if the
    replacement cannot reproduce the expected types and values.
 
 ## Stage the move

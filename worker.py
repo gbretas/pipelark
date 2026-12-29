@@ -6,6 +6,57 @@ import os
 import sys
 
 
+def trigger_variables(pipeline_uuid, partition, variables, request):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from mage_ai.data_preparation.models.triggers import (
+        ScheduleType, Trigger, load_triggers_file_data,
+    )
+    from mage_ai.orchestration.db.models.schedules import PipelineRun
+    from mage_ai.settings.platform import project_platform_activated
+    from mage_ai.shared.constants import VALID_ENVS
+
+    if project_platform_activated():
+        raise SystemExit("Trigger variables require a standalone Mage project")
+    try:
+        if not isinstance(request, dict) or request.keys() - {"name", "execution_date", "env", "event"}:
+            raise ValueError
+        name, env = request["name"], request["env"]
+        event = request.get("event", {})
+        if not all(isinstance(v, str) and v.strip() for v in (name, env)):
+            raise ValueError
+        if env not in VALID_ENVS or not isinstance(event, dict):
+            raise ValueError
+        date = datetime.fromisoformat(request["execution_date"])
+        if date.utcoffset() is None:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise SystemExit("Provide trigger name, env, ISO execution_date with offset and optional event object") from None
+
+    try:
+        configs = load_triggers_file_data(pipeline_uuid)["triggers"]
+        config, = [item for item in configs if item.get("name") == name]
+        trigger = Trigger.load(config={**config, "pipeline_uuid": pipeline_uuid})
+        if not trigger.schedule_type or (trigger.variables and not isinstance(trigger.variables, dict)):
+            raise ValueError
+        if trigger.schedule_type == ScheduleType.TIME and (
+            not trigger.schedule_interval or not trigger.has_valid_schedule_interval
+        ):
+            raise ValueError
+        if trigger.envs and env not in trigger.envs:
+            raise ValueError
+    except Exception:
+        raise SystemExit("Expected one valid trigger for this environment in triggers.yaml") from None
+
+    # Use Mage's variable resolver without creating an ORM row or starting a scheduler.
+    run = SimpleNamespace(
+        pipeline_uuid=pipeline_uuid, pipeline_schedule=trigger, variables=variables,
+        event_variables=event, execution_date=date, execution_partition=partition, id=None,
+    )
+    return PipelineRun.get_variables(run, extra_variables={"env": env})
+
+
 def main(project, pipeline_uuid, partition):
     # Keep the control stream separate from user logs, including native writes.
     replies = os.fdopen(os.dup(1), "w", encoding="utf-8")
@@ -51,13 +102,17 @@ def main(project, pipeline_uuid, partition):
                 raise SystemExit(f"Input order or block changed for {uuid!r}. Reload the pipeline.")
             remaining.update(parents)
 
-        defaults = get_global_variables(
-            pipeline_uuid,
-            pipeline=pipeline,
-            repo_path=project,
-            variables_dir=pipeline.variables_dir,
-        )
-        run_vars = {**defaults, **variables, "execution_partition": partition}
+        if "__pipelark_trigger" in variables:
+            request = variables.pop("__pipelark_trigger")
+            run_vars = trigger_variables(pipeline_uuid, partition, variables, request)
+        else:
+            defaults = get_global_variables(
+                pipeline_uuid,
+                pipeline=pipeline,
+                repo_path=project,
+                variables_dir=pipeline.variables_dir,
+            )
+            run_vars = {**defaults, **variables, "execution_partition": partition}
         if pipeline.run_pipeline_in_one_process:
             run_vars.setdefault("context", {})
         cache = {} if pipeline.cache_block_output_in_memory else None
