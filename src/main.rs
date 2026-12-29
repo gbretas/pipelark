@@ -399,7 +399,7 @@ async fn main() -> Result<()> {
         [cmd, _] if cmd == "agent-config" => {
             let config = serde_json::json!({"mcpServers":{"pipelark":{
                 "command":env::current_exe()?, "args":["mcp",project.root],
-                "env":{"PIPELARK_RUNTIME":"native","PIPELARK_MCP_MODE":"code","PIPELARK_MCP_WRITE":"0",
+                "env":{"PIPELARK_RUNTIME":"native",
                     "PIPELARK_PYTHON":project.python}
             }}});
             println!("{config:#}");

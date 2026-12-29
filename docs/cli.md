@@ -79,8 +79,7 @@ reserves stdout for JSON-RPC messages.
 ## Connect a local agent
 
 Run `pipelark agent-config` for [Code Mode](agents.md#code-mode) over HTTP.
-The flags `--http` and `--code-mode` select the same URL. Use `--tools` for
-individual HTTP tools or pass a project path for stdio. Commands print
+Pass a project path for stdio. Commands print
 client JSON without tokens. Supply team authorization through
 the client's secure header settings. Use `pipelark workspace --help` for
 [storage operations](workspaces.md).

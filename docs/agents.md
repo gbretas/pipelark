@@ -14,10 +14,8 @@ Start native Pipe Studio with `pipelark local` or `pipelark serve PROJECT`. Choo
 ```
 
 Pipe Studio supports stateless JSON responses through MCP 2025-11-25.
-The default [Code Mode](#code-mode) offers `search` and `execute`. The
-old `/mcp/code` URL remains an alias. For clients that call `inspect`,
-`plan`, `status` or `history` directly, use `/mcp/tools`. Both endpoints
-are read-only regardless of stdio settings.
+[Code Mode](#code-mode) offers only `search` and `execute` on both transports.
+Use Pipe Studio or the CLI to run a pipeline or change project state.
 With [team access](teams.md), set the client's Authorization header to
 `Bearer <token>`. Never put the token in the URL. Keep the endpoint local. It shares Pipe Studio's trust boundary.
 
@@ -30,43 +28,9 @@ JSON configuration. Merge its `mcpServers.pipelark` entry into the client.
 For clients with other formats, use the printed executable, arguments and
 environment. Restart the client after changing the environment.
 
-The generated configuration selects native Code Mode and disables writes.
-The server uses newline-delimited JSON-RPC on stdio. Diagnostics and block
-output go to stderr. Avoid logging client traffic or block output containing
-sensitive data. Tools are processed sequentially. A run waits for completion.
-There is no remote cancellation or live subscription on this transport.
-
-### Individual tools
-
-For individual tools over stdio, change `PIPELARK_MCP_MODE` to `tools` in
-the client environment. Only this mode supports opt-in writes. Code Mode
-uses `execute` to evaluate expressions, never to start pipelines.
-
-| Tool | CLI | Purpose |
-| --- | --- | --- |
-| configure | `PIPELARK_RUNTIME` and `PIPELARK_BLOCK_LIMIT` | Set session options without editing project files |
-| inspect | `pipelark inspect PROJECT` | Inventory project files and graph compatibility |
-| plan | `pipelark plan PROJECT UUID` | Review ordered blocks and dependencies |
-| status | `pipelark status PROJECT` | Read runtime, Git state, backend and latest recorded event |
-| history | `pipelark history PROJECT` | Read the 50 most recent run events |
-| sync | `pipelark sync PROJECT BRANCH` | Fetch and fast-forward a dedicated clone |
-| run | `pipelark run PROJECT UUID` | Execute trusted Python code |
-
-For `plan` and `run`, send `{"pipeline":"orders"}`. Only `run` accepts an
-additional `variables` object. For `configure`, send
-`{"runtime":"native","block_limit_seconds":300}` or either field alone.
-The limit applies per block, including retries. The shorter of a positive
-metadata timeout and the session cap wins. Agents can tighten this cap
-but cannot raise it. Changes expire when the MCP server exits.
-Other tools take `{}`. Set
-`PIPELARK_GIT_BRANCH` in the MCP environment for Git mode. Inspect reads
-the working tree. Plan and run use the accepted commit. The server never
-takes a project path, interpreter or Git remote from a tool call.
-
-Enable `PIPELARK_MCP_WRITE=1` only for trusted clients. This permits
-configure, sync and run. Blocks and Git filters can execute code as the server user.
-Review the repository and use isolated credentials. CLI permissions are
-independent. Never retry a failed or disconnected run blindly.
+The generated configuration selects native Code Mode. Stdio uses
+newline-delimited JSON-RPC and runs under the local OS account. Use the
+HTTP endpoint for team permissions.
 
 ## Observe runs
 
@@ -94,7 +58,7 @@ configured database is unavailable.
 
 ## Code Mode
 
-Leave **Code Mode** selected under **Connect agent · MCP** or connect to
+Open **Connect agent · MCP** or connect to
 `http://127.0.0.1:7788/mcp`. Inspired by [Cloudflare Code Mode](https://blog.cloudflare.com/code-mode-mcp/),
 this endpoint presents two read-only tools.
 

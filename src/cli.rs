@@ -54,17 +54,11 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
         && args
             .iter()
             .skip(1)
-            .all(|a| matches!(a.as_str(), "--http" | "--code-mode" | "--tools" | "--json"))
+            .all(|a| matches!(a.as_str(), "--http" | "--json"))
     {
-        let tools = args.iter().any(|a| a == "--tools");
-        ensure!(
-            !tools || !args.iter().any(|a| a == "--code-mode"),
-            "Choose either --tools or --code-mode"
-        );
-        let path = if tools { "/mcp/tools" } else { "/mcp" };
         println!(
             "{:#}",
-            serde_json::json!({"mcpServers":{"pipelark":{"url":format!("http://127.0.0.1:7788{path}")}}})
+            serde_json::json!({"mcpServers":{"pipelark":{"url":"http://127.0.0.1:7788/mcp"}}})
         );
         return Ok(None);
     }
@@ -215,14 +209,10 @@ fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> 
             "Fetch and fast-forward a clean, dedicated checkout.",
             " main",
         ),
-        "mcp" => (
-            "",
-            "Start MCP Code Mode on stdio. Set PIPELARK_MCP_MODE=tools for individual tools.",
-            " --cwd ./sales-demo",
-        ),
+        "mcp" => ("", "Start MCP Code Mode on stdio.", " --cwd ./sales-demo"),
         "agent-config" => (
             "",
-            "Print the Pipe Studio Code Mode URL by default. Use --tools for individual tools or pass a project for stdio.",
+            "Print the Pipe Studio Code Mode URL by default. Pass a project for stdio.",
             " --json",
         ),
         _ => bail!("Unknown command '{command}'. Try pipelark --help"),

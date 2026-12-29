@@ -96,23 +96,15 @@ Open **Connect agent · MCP** in Pipe Studio. Copy `http://127.0.0.1:7788/mcp`
 into a local MCP client using **Streamable HTTP**. The endpoint starts and
 stops with Pipe Studio and reads the same project. No second process is needed.
 
-[Code Mode](docs/agents.md#code-mode) is the default. Agents can filter
-metadata with JavaScript and return just the answer. Run `pipelark agent-config`
-to print the client JSON. Existing clients using individual tool names
-can switch to `/mcp/tools`. Both HTTP modes use the same team policy.
+[Code Mode](docs/agents.md#code-mode) exposes only `search` and `execute`.
+Run `pipelark agent-config` to print the client JSON. Agents can filter
+authorized metadata with JavaScript. Use Pipe Studio or the CLI for writes.
 
 > Did the last `daily_sales` run finish? Which blocks feed `summary`?
-
-| MCP access | Tools |
-| --- | --- |
-| `/mcp`, `/mcp/code` or default stdio | `search`, `execute` (read-only JavaScript) |
-| `/mcp/tools` or stdio with `PIPELARK_MCP_MODE=tools` | `inspect`, `plan`, `status`, `history` |
-| Trusted [stdio clients](docs/agents.md) in tools mode with `PIPELARK_MCP_WRITE=1` | Also `configure`, `sync`, `run` |
 
 History shows the last 50 events with duration, attempts, last block and
 Git revision when available. Parameters, outputs and logs stay out of history.
 Storage is local by default, with optional [PostgreSQL](docs/agent-storage.md).
-[MCP runs](docs/agents.md) wait for completion and cannot be cancelled over stdio.
 
 ## Ship pipeline changes without redeploying
 
@@ -143,7 +135,7 @@ Pipelark reads saved files directly.
 | --- | --- |
 | Execution | Static loaders, transformers, exporters and custom blocks run sequentially in dependency order. Existing `@test` checks run before downstream blocks. |
 | Data | One Python worker per run. Python outputs pass in memory. External programs exchange JSON over stdin and stdout. Consumers share mutable objects. Outputs expire after their last consumer. |
-| Variables | Inline pipeline defaults, then `PIPELARK_VARIABLES` as JSON, then Pipe Studio's **Run variables** or MCP overrides for one run. Use non-secret values such as `{"batch_size":500}`. |
+| Variables | Inline pipeline defaults, then `PIPELARK_VARIABLES` as JSON, then Pipe Studio's **Run variables** for one run. Use non-secret values such as `{"batch_size":500}`. |
 | Limits | One attempt per block. Set `PIPELARK_BLOCK_LIMIT` in seconds. A shorter positive timeout in block metadata takes precedence. |
 
 ## Coming from Mage
