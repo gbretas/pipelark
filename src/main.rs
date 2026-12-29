@@ -472,14 +472,11 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             Ok(())
         }
         [cmd, _, id] if cmd == "run" || cmd == "plan" => {
+            let revision = project.revision().await?;
             if cmd == "plan" && json_plan {
-                println!(
-                    "{}",
-                    control::call(&project, "plan", serde_json::json!({"pipeline":id})).await?
-                );
+                println!("{}", control::graph(&revision.project, id)?);
                 return Ok(());
             }
-            let revision = project.revision().await?;
             if let Some(sha) = &revision.sha {
                 eprintln!("Revision {sha}");
             }

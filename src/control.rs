@@ -13,8 +13,11 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
     }
     let id = args["pipeline"].as_str().context("Expected pipeline")?;
     let revision = project.revision().await?;
-    let blocks = plan::load(&revision.project.root, id)
-        .map_err(|e| anyhow::anyhow!(inventory::reason(&e)))?;
+    graph(&revision.project, id).map_err(|e| anyhow::anyhow!(inventory::reason(&e)))
+}
+
+pub fn graph(project: &Project, id: &str) -> Result<Value> {
+    let blocks = plan::load(&project.root, id)?;
 
     let graph: Vec<_> = blocks
             .iter()
@@ -24,10 +27,9 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
                 })
             })
             .collect();
-    let mut result = json!({"pipeline":id,"revision":revision.sha,"blocks":graph});
+    let mut result = json!({"pipeline":id,"revision":project.revision,"blocks":graph});
     if project.runtime == "native" {
-        let config = plan::native_parameters(&revision.project.root, id, &blocks)
-            .map_err(|e| anyhow::anyhow!(inventory::reason(&e)))?;
+        let config = plan::native_parameters(&project.root, id, &blocks)?;
         result["toolchains"] = json!(config.toolchains);
         result["executor"] = json!(config.executor.as_deref().unwrap_or("local"));
     }
