@@ -10,6 +10,7 @@ use std::{
 #[derive(Deserialize)]
 pub struct Block {
     pub uuid: String,
+    pub timeout: Option<u32>,
     #[serde(default)]
     pub upstream_blocks: Vec<String>,
     #[serde(flatten)]
@@ -30,12 +31,11 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
             "Use Mage for the inherited executor"
         );
     }
-    let project: Value = serde_yaml_ng::from_str(&fs::read_to_string(root.join("metadata.yaml"))?)
-        .context("Project metadata requires manual review")?;
-    ensure!(
-        !enabled(&project["retry_config"]["retries"]),
-        "Use Mage for project-wide retries"
-    );
+    let mut project: Value =
+        serde_yaml_ng::from_str(&fs::read_to_string(root.join("metadata.yaml"))?)
+            .context("Project metadata requires manual review")?;
+    project.apply_merge()?;
+    validate_retry(&project["retry_config"])?;
     let path = root.join("pipelines").join(id).join("metadata.yaml");
     let mut doc: Value = serde_yaml_ng::from_str(
         &fs::read_to_string(path).context("Cannot read pipeline metadata")?,
@@ -50,6 +50,10 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
         "Only Python pipelines are supported"
     );
     validate_execution(&doc, id)?;
+    ensure!(
+        !enabled(&doc["retry_config"]["retries"]),
+        "Use Mage for pipeline-level retries"
+    );
     for key in [
         "cache_block_output_in_memory",
         "run_pipeline_in_one_process",
@@ -145,10 +149,24 @@ fn validate_execution(meta: &Value, id: &str) -> Result<()> {
             ),
         "Use Mage for the executor configured on {id}"
     );
-    ensure!(
-        !enabled(&meta["retry_config"]["retries"]),
-        "Use Mage for retries on {id}"
-    );
+    validate_retry(&meta["retry_config"])
+}
+
+fn validate_retry(config: &Value) -> Result<()> {
+    if config.is_null() {
+        return Ok(());
+    }
+    let fields = config
+        .as_mapping()
+        .context("Expected a retry_config mapping")?;
+    for (key, value) in fields {
+        let valid = match key.as_str() {
+            Some("retries" | "delay" | "max_delay") => value.as_u64().is_some(),
+            Some("exponential_backoff") => value.is_bool(),
+            _ => false,
+        };
+        ensure!(valid, "Unsupported retry_config field or value");
+    }
     Ok(())
 }
 
@@ -178,7 +196,6 @@ fn validate_block(b: &Block) -> Result<()> {
         "has_callback",
         "callback_blocks",
         "conditional_blocks",
-        "timeout",
     ] {
         ensure!(
             !enabled(&m[key]),

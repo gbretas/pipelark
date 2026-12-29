@@ -84,11 +84,21 @@ background Git operation runs. Avoid editing those files during execution.
 | Graph | Static Python loaders, transformers, custom blocks and exporters run sequentially in dependency order. |
 | Data | One Python process per run. Mage stores outputs under a shared execution partition by default. With both `run_pipeline_in_one_process` and `cache_block_output_in_memory` enabled, downstream blocks receive cached Python objects. These outputs stay in memory until the worker exits. |
 | Editor | HTTP, WebSocket and terminal traffic use the local gateway. The Pipelark panel tracks one run at a time in memory. Logs go to the terminal. |
-| Advanced workloads | Keep streaming, dynamic fan-out, sensors, callbacks, SQL, R, remote executors and unsupported retry policies on Mage. |
+| Failure handling | Project and block retry settings use the Mage retry decorator. A positive block timeout applies to the entire block, including waits between attempts. |
+| Advanced workloads | Keep streaming, dynamic fan-out, sensors, callbacks, SQL, R, remote executors and pipeline-level retries on Mage. |
 | Migration | Existing schedules, users, credentials and historical runs are not imported automatically. |
 
 Read [Security](SECURITY.md), [CI and images](docs/ci.md) and
 [Contributing](CONTRIBUTING.md) before deploying or contributing.
+
+### Retrying a block
+
+The worker merges project `retry_config` with the block overrides. Without
+a configured retry count it makes one attempt. The editor and terminal show
+each attempt. A timeout ends the worker and prevents downstream dispatch.
+A retry can repeat external writes, so check exporter idempotency before
+enabling it. Stopping the worker cannot cancel work already submitted to an
+external system.
 
 ## Credits
 

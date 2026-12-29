@@ -43,7 +43,7 @@ impl Project {
         id: &str,
         blocks: Vec<plan::Block>,
         partition: &str,
-        mut progress: impl FnMut(&str),
+        mut progress: impl FnMut(&str, u64),
     ) -> Result<()> {
         eprintln!("Running {id} in {partition}");
         let mut worker = self
@@ -65,15 +65,34 @@ impl Project {
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
         let mut replies =
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();
+        ensure!(
+            replies.next_line().await?.as_deref() == Some("ready"),
+            "Python worker initialization failed. See terminal for details."
+        );
         for block in blocks {
-            progress(&block.uuid);
             let command = format!("{}\n", serde_json::to_string(&block.uuid)?);
             input.write_all(command.as_bytes()).await?;
-            ensure!(
-                replies.next_line().await?.as_deref() == Some("done"),
-                "Block {} failed. See terminal for details.",
-                block.uuid
-            );
+            let wait_for_block = async {
+                loop {
+                    let event = replies.next_line().await?.with_context(|| {
+                        format!("Block {} failed. See terminal for details.", block.uuid)
+                    })?;
+                    if event == "done" {
+                        return Ok::<(), anyhow::Error>(());
+                    }
+                    progress(&block.uuid, event.parse().context("Invalid worker event")?);
+                }
+            };
+            if let Some(seconds) = block.timeout.filter(|s| *s > 0) {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(seconds.into()),
+                    wait_for_block,
+                )
+                .await
+                .with_context(|| format!("Block {} timed out after {seconds}s", block.uuid))??;
+            } else {
+                wait_for_block.await?;
+            }
         }
         drop(input);
         ensure!(worker.wait().await?.success(), "Worker shutdown failed");
@@ -133,7 +152,9 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             project
-                .execute(id, blocks, &partition(), |b| eprintln!("Running {b}"))
+                .execute(id, blocks, &partition(), |b, attempt| {
+                    eprintln!("Running {b} · attempt {attempt}")
+                })
                 .await
         }
         _ => bail!(usage),

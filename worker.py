@@ -30,6 +30,8 @@ def main(project, pipeline_uuid, partition):
     # Mage adds the parent for project-qualified imports before loading the DB.
     set_repo_path(project)
     from mage_ai.data_preparation.models.pipeline import Pipeline
+    from mage_ai.data_preparation.shared.retry import RetryConfig
+    from mage_ai.shared.retry import retry
     from mage_ai.data_preparation.variable_manager import get_global_variables
     from mage_ai.orchestration.db import db_connection
 
@@ -43,6 +45,7 @@ def main(project, pipeline_uuid, partition):
             variables_dir=pipeline.variables_dir,
         )
         cache = {} if pipeline.cache_block_output_in_memory else None
+        print("ready", file=replies, flush=True)
         for command in commands:
             block_uuid = json.loads(command)
             block = pipeline.get_block(block_uuid)
@@ -51,16 +54,30 @@ def main(project, pipeline_uuid, partition):
                     f"Block {block_uuid!r} not found in pipeline {pipeline_uuid!r}"
                 )
 
-            result = block.execute_sync(
-                # execute_sync uses the partition for storage but doesn't add it to kwargs.
-                global_vars={**defaults, **variables, "execution_partition": partition},
-                execution_partition=partition,
-                block_run_outputs_cache=cache,
-                store_variables=cache is None,
-                # Pipelark tracks dependencies and status for this run.
-                run_all_blocks=True,
-                update_status=False,
-            )
+            policy = RetryConfig.load(config={
+                **(pipeline.repo_config.retry_config or {}),
+                **(block.retry_config or {}),
+            })
+            metadata = {"attempts": 0}
+
+            @retry(**policy.to_dict(), retry_metadata=metadata)
+            def execute():
+                print(metadata["attempts"], file=replies, flush=True)
+                return block.execute_sync(
+                    global_vars={
+                        **defaults,
+                        **variables,
+                        "execution_partition": partition,
+                        "retry": metadata,
+                    },
+                    execution_partition=partition,
+                    block_run_outputs_cache=cache,
+                    store_variables=cache is None,
+                    run_all_blocks=True,
+                    update_status=False,
+                )
+
+            result = execute()
             if cache is None:
                 block.aggregate_summary_info(execution_partition=partition)
             else:

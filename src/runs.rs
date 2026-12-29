@@ -76,10 +76,10 @@ pub async fn start(
         let outcome = tokio::select! {
             biased;
             _ = cancel => ("cancelled",format!("Stopped {id}")),
-            result = project.execute(&id,blocks,&partition,|block| {
+            result = project.execute(&id,blocks,&partition,|block,attempt| {
                 let mut run=runs.0.lock().unwrap();
-                run.position+=1;
-                run.message=format!("Running {id} · {block}");
+                if attempt==1 {run.position+=1;}
+                run.message=format!("Running {id} · {block} · attempt {attempt}");
             }) => match result {
                 Ok(())=>("completed",format!("Completed {id}")),
                 Err(e)=>("failed",format!("{id} · {e:#}")),
