@@ -20,10 +20,18 @@ read-only MCP access.
 [Coming from Mage](#coming-from-mage)
 
 > **Beta candidate** · Start with the included demo or a disposable project.
-> Native [schedules](docs/teams.md#manage-a-local-schedule) require a single Studio
-> process. This candidate queues busy starts for up to 24 hours.
+> Native [schedules](docs/teams.md#manage-a-local-schedule) require one scheduler
+> per workspace. This candidate queues busy starts for up to 24 hours.
 > The published preview skips missed starts. Keep production schedules on
 > their existing runner while validating migrations.
+
+## See the block that needs attention
+
+Open **Run overview** to watch live pipelines, expand block timings and
+compare a slow run with recent successes. Stop a specific run without
+pausing its schedule. Configure [SMTP and Twilio alerts](docs/alerts.md)
+to hear about failures and missing progress when the browser is closed.
+Use [SSH executors](docs/ssh-keys.md) to run blocks on a separate machine.
 
 ## One graph, six languages
 

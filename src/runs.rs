@@ -20,6 +20,11 @@ struct Run {
     blocks: Vec<String>,
     attempts: Vec<u64>,
     completed: usize,
+    started_ms: u64,
+    scheduled_minute: Option<i64>,
+    stage_ms: Vec<u64>,
+    stage_start_ms: Option<u64>,
+    progress_ms: u64,
     state: &'static str,
     message: String,
     #[serde(skip)]
@@ -223,6 +228,7 @@ pub fn admit(
     }
     let (stop, cancel) = oneshot::channel();
     let partition = crate::partition();
+    let started_ms = now();
     latest.insert(
         id.clone(),
         Run {
@@ -232,6 +238,11 @@ pub fn admit(
             blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
             attempts: vec![0; blocks.len()],
             completed: 0,
+            started_ms,
+            scheduled_minute,
+            stage_ms: Vec::new(),
+            stage_start_ms: None,
+            progress_ms: started_ms,
             state: "running",
             message: format!("Starting {id}"),
             stop: Some(stop),
@@ -254,16 +265,19 @@ pub fn admit(
         let _locks = locks;
         let snapshot = revision;
         let project = &snapshot.project;
-        let progress = |block: &str, event| {
+        let progress = |block: &str, event, duration: Option<u64>| {
             let mut latest = runs.latest.lock().unwrap();
             let run = latest.get_mut(&id).unwrap();
             let index = run.completed;
+            run.progress_ms = now();
             match event {
                 BlockEvent::Attempt(attempt) => {
+                    run.stage_start_ms.get_or_insert(run.progress_ms);
                     run.attempts[index] = attempt;
                     run.message = format!("Running {id} · {block} · attempt {attempt}");
                 }
                 BlockEvent::Completed => {
+                    run.finish_stage(duration);
                     run.completed += 1;
                     run.message = format!("Completed {block}");
                 }
@@ -272,43 +286,66 @@ pub fn admit(
                 shared.publish(run);
             }
         };
-        let outcome = match project
-            .execute(
-                &id,
-                blocks,
-                &partition,
-                scheduled_minute,
-                overrides,
-                async {
-                    if let Some(ref shared) = live {
-                        tokio::select! {
-                            _=cancel=>{},
-                            _=shared.stopped(&partition)=>{},
-                        }
-                    } else {
-                        let _ = cancel.await;
+        let execution = project.execute(
+            &id,
+            blocks,
+            &partition,
+            scheduled_minute,
+            overrides,
+            async {
+                if let Some(ref shared) = live {
+                    tokio::select! {
+                        _=cancel=>{},
+                        _=shared.stopped(&partition)=>{},
                     }
-                },
-                progress,
-            )
-            .await
-        {
+                } else {
+                    let _ = cancel.await;
+                }
+            },
+            progress,
+        );
+        tokio::pin!(execution);
+        let mut alerted = None;
+        let result = loop {
+            tokio::select! {
+                result=&mut execution=>break result,
+                _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{
+                    let seconds=crate::alerts::threshold(&project.workspace);
+                    let block={
+                        let latest=runs.latest.lock().unwrap();
+                        let r=&latest[&id];
+                        if now().saturating_sub(r.progress_ms)<seconds*1000 || alerted==Some(r.completed) {
+                            continue;
+                        }
+                        alerted=Some(r.completed);
+                        r.blocks.get(r.completed).cloned()
+                    };
+                    crate::alerts::send(project,&id,&partition,"stalled",block.as_deref());
+                }
+            }
+        };
+        let outcome = match result {
             Ok(crate::Outcome::Completed) => ("completed", format!("Completed {id}")),
             Ok(crate::Outcome::Cancelled) => ("cancelled", format!("Stopped {id}")),
             Err(e) => ("failed", format!("{id} · {e:#}")),
         };
         let state = outcome.0;
-        {
+        let last_block = {
             let mut latest = runs.latest.lock().unwrap();
             let run = latest.get_mut(&id).unwrap();
+            run.finish_stage(None);
             run.stop = None;
             (run.state, run.message) = outcome;
             if let Some(ref shared) = live {
                 shared.publish(run);
             }
-        }
+            run.blocks.get(run.completed).cloned()
+        };
         drop(_locks);
         drop(_permit);
+        if state == "failed" {
+            crate::alerts::send(project, &id, &partition, state, last_block.as_deref());
+        }
         if let Some(axum::Extension(access)) = access {
             notify(&id, &partition, state, access.recipients(&id)).await;
         }
@@ -367,6 +404,11 @@ pub async fn status(
         let latest = runs.latest.lock().unwrap();
         serde_json::json!(latest.get(&id).unwrap_or(&Run::default()))
     };
+    augment(
+        &mut data,
+        now(),
+        crate::alerts::threshold(&project.workspace),
+    );
     let available = runs.permits.available_permits();
     let active = matches!(data["state"].as_str(), Some("running" | "stopping"));
     data["editing_locked"] = serde_json::json!(active || available < runs.limit as usize);
@@ -404,4 +446,75 @@ async fn notify(id: &str, partition: &str, state: &str, recipients: Vec<String>)
     {
         eprintln!("Notification delivery failed for {id}");
     }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+impl Run {
+    fn finish_stage(&mut self, duration: Option<u64>) {
+        if let Some(start) = self.stage_start_ms.take() {
+            self.stage_ms
+                .push(duration.unwrap_or_else(|| now().saturating_sub(start)));
+        }
+    }
+}
+fn augment(data: &mut serde_json::Value, time: u64, seconds: u64) {
+    let live = matches!(data["state"].as_str(), Some("running" | "stopping"));
+    if live
+        && let Some(start) = data["stage_start_ms"].as_u64()
+        && let Some(v) = data["stage_ms"].as_array_mut()
+    {
+        v.push(serde_json::json!(time.saturating_sub(start)));
+    }
+    data["stalled"] = serde_json::json!(
+        live && data["progress_ms"]
+            .as_u64()
+            .is_some_and(|ms| time.saturating_sub(ms) >= seconds * 1000)
+    );
+}
+pub async fn active(
+    State((p, runs)): State<(Project, Runs)>,
+    access: Option<axum::Extension<crate::access::Access>>,
+) -> Response {
+    use serde_json::json;
+    let seconds = crate::alerts::threshold(&p.workspace);
+    let mut ids = std::collections::BTreeSet::new();
+    if let Some(store) = &runs.schedule {
+        let Ok(shared) = store.live_ids() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        ids.extend(shared);
+    }
+    ids.extend(runs.latest.lock().unwrap().keys().cloned());
+    let time = now();
+    let mut rows = Vec::new();
+    for id in ids {
+        let allowed = |action| access.as_ref().is_none_or(|a| a.allows(&id, action));
+        if !allowed("view") {
+            continue;
+        }
+        let mut data = if let (Some(live), Some(store)) = (runs.live(&id), &runs.schedule) {
+            match live.read(store, &id) {
+                Ok(Some(data)) => data,
+                Ok(None) => continue,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        } else {
+            json!(runs.latest.lock().unwrap().get(&id))
+        };
+        if !matches!(
+            data["state"].as_str(),
+            Some("running" | "stopping" | "unknown")
+        ) {
+            continue;
+        }
+        augment(&mut data, time, seconds);
+        data["can_stop"] = json!(data["state"] == "running" && allowed("run"));
+        rows.push(data);
+    }
+    Json(json!({"runs":rows,"now_ms":time,"stall_seconds":seconds})).into_response()
 }

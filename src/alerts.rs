@@ -1,0 +1,194 @@
+use crate::{Project, runs::Runs};
+use anyhow::{Result, ensure};
+use axum::{
+    Json,
+    extract::State,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::io::AsyncWriteExt;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Smtp {
+    host: String,
+    port: u16,
+    tls: String,
+    user: String,
+    from: String,
+    to: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sms {
+    account_sid: String,
+    from: String,
+    to: String,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    stall_seconds: u64,
+    smtp: Option<Smtp>,
+    sms: Option<Sms>,
+}
+fn file(root: &Path) -> Result<Option<(PathBuf, Config)>> {
+    let Some(path) = env::var_os("PIPELARK_ALERTS_FILE").map(PathBuf::from) else {
+        return Ok(None);
+    };
+    ensure!(
+        path.is_absolute() && path.symlink_metadata()?.is_file(),
+        "Invalid alerts file"
+    );
+    let path = path.canonicalize()?;
+    ensure!(
+        !path.starts_with(root.canonicalize()?)
+            && !path.ancestors().any(|p| p.join(".git").exists()),
+        "Choose a private alerts file outside the workspace"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            path.metadata()?.permissions().mode() & 0o077 == 0,
+            "Expected mode 0600"
+        );
+    }
+    let config: Config = serde_json::from_slice(&fs::read(&path)?)?;
+    ensure!(
+        (1..=604800).contains(&config.stall_seconds),
+        "Invalid stall threshold"
+    );
+    Ok(Some((path, config)))
+}
+pub fn threshold(root: &Path) -> u64 {
+    file(root)
+        .ok()
+        .flatten()
+        .map_or(900, |(_, c)| c.stall_seconds)
+}
+pub async fn settings(State((p, _)): State<(Project, Runs)>) -> Response {
+    if env::var_os("PIPELARK_ACCESS_FILE").is_some() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match file(&p.workspace) {
+        Ok(Some((_, c))) => Json(json!({"enabled":true,"config":{"stall_seconds":c.stall_seconds,"smtp":c.smtp.map(|s|json!({"to":s.to})),"sms":c.sms.map(|s|json!({"to":s.to}))},
+          "smtp_secret":env::var_os("PIPELARK_SMTP_PASSWORD_FILE").is_some(),
+          "sms_secret":env::var_os("PIPELARK_TWILIO_TOKEN_FILE").is_some()}))
+        .into_response(),
+        Ok(None) => Json(json!({"enabled":false})).into_response(),
+        Err(_) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Check PIPELARK_ALERTS_FILE, permissions and JSON.",
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Update {
+    stall_seconds: u64,
+    email: Option<String>,
+    phone: Option<String>,
+}
+pub async fn save(State((p, _)): State<(Project, Runs)>, Json(update): Json<Update>) -> StatusCode {
+    if env::var_os("PIPELARK_ACCESS_FILE").is_some() {
+        return StatusCode::FORBIDDEN;
+    }
+    let Ok(Some((path, mut config))) = file(&p.workspace) else {
+        return StatusCode::FORBIDDEN;
+    };
+    if !(1..=604800).contains(&update.stall_seconds) {
+        return StatusCode::UNPROCESSABLE_ENTITY;
+    }
+    config.stall_seconds = update.stall_seconds;
+    if let Some(smtp) = config.smtp.as_mut() {
+        let Some(to) = update.email.filter(|v| {
+            v.len() <= 254
+                && v.split('@').count() == 2
+                && v.split('@').all(|part| !part.is_empty())
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".-_+@".contains(&b))
+        }) else {
+            return StatusCode::UNPROCESSABLE_ENTITY;
+        };
+        smtp.to = to;
+    }
+    if let Some(sms) = config.sms.as_mut() {
+        let Some(to) = update.phone.filter(|v| {
+            (9..=16).contains(&v.len())
+                && v.starts_with('+')
+                && !v.starts_with("+0")
+                && v[1..].bytes().all(|b| b.is_ascii_digit())
+        }) else {
+            return StatusCode::UNPROCESSABLE_ENTITY;
+        };
+        sms.to = to;
+    }
+    let write = || -> Result<()> {
+        let tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+        serde_json::to_writer_pretty(tmp.as_file(), &config)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(&path)?;
+        Ok(())
+    };
+    if write().is_ok() {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+pub fn send(p: &Project, id: &str, partition: &str, state: &str, block: Option<&str>) {
+    let config = match file(&p.workspace) {
+        Ok(Some((_, c))) if c.smtp.is_some() || c.sms.is_some() => c,
+        Err(_) => {
+            eprintln!("Invalid alert configuration. Check PIPELARK_ALERTS_FILE.");
+            return;
+        }
+        _ => return,
+    };
+    let payload = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"stall_seconds":config.stall_seconds,"config":config});
+    let mut cmd = tokio::process::Command::new(&p.python);
+    cmd.env_clear()
+        .args(["-I", "-c", include_str!("../alerts.py")])
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for key in [
+        "PATH",
+        "PIPELARK_SMTP_PASSWORD_FILE",
+        "PIPELARK_TWILIO_TOKEN_FILE",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    tokio::spawn(async move {
+        let delivery = async {
+            let mut child = cmd.spawn()?;
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.to_string().as_bytes())
+                .await?;
+            child.wait().await
+        };
+        match tokio::time::timeout(Duration::from_secs(12), delivery).await {
+            Ok(Ok(status)) if status.success() => {}
+            Ok(Ok(status)) => eprintln!("Alert delivery failed ({status})"),
+            _ => eprintln!("Alert delivery unavailable or timed out"),
+        }
+    });
+}

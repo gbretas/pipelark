@@ -113,7 +113,12 @@ async fn check_tree(root: &Path, sha: &str) -> Result<()> {
     Ok(())
 }
 
-async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf)> {
+pub(crate) fn valid_commit(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+pub(crate) async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf)> {
+    ensure!(valid_commit(sha), "Expected a full Git commit ID");
     check_tree(root, sha).await?;
     let dir = tempfile::tempdir()?;
     let path = dir
@@ -336,4 +341,15 @@ pub async fn refresh(project: &Project, branch: &str) -> Result<String> {
             .map(|d| d.as_secs()),
     };
     result
+}
+
+pub fn start_watch(project: &Project) -> Result<()> {
+    if let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") {
+        let seconds = env::var("PIPELARK_SYNC_SECONDS")
+            .unwrap_or_else(|_| "60".into())
+            .parse()?;
+        ensure!(seconds >= 10, "Use a sync interval of at least 10 seconds");
+        tokio::spawn(watch(project.clone(), branch, seconds));
+    }
+    Ok(())
 }

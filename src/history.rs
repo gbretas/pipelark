@@ -25,6 +25,10 @@ struct Event {
     timestamp_ms: u64,
     scheduled_minute: Option<i64>,
     duration_ms: u64,
+    #[serde(default)]
+    blocks: Vec<String>,
+    #[serde(default)]
+    stage_ms: Vec<u64>,
 }
 
 fn history_path(root: &Path) -> Result<PathBuf> {

@@ -8,7 +8,7 @@ import sys
 import time
 
 
-def exercise(template):
+def exercise(template, git_mode):
     controller = template.split('      Start: |\n', 1)[1].split('\nResources:', 1)[0]
     worker = template.split('          Command:\n            - |\n', 1)[1].split('          MountPoints:', 1)[0]
     workspace = Path('/workspace')
@@ -23,6 +23,13 @@ def exercise(template):
     client_key, client_pub = keypair('client')
     host_key, host_pub = keypair('host')
     processes = []
+    keys = workspace / 'identities'
+    keys.mkdir(mode=0o700)
+    os.chown(keys, 1000, 1000)
+    alerts = workspace / 'alerts.json'
+    alerts.write_text('{"stall_seconds":1}')
+    alerts.chmod(0o600)
+    os.chown(alerts, 1000, 1000)
 
     def start(role):
         if role == 'executor':
@@ -30,17 +37,23 @@ def exercise(template):
                 SSH_HOST_KEY=host_key, SSH_CLIENT_PUBLIC_KEY=client_pub))
         else:
             env = dict(PATH=os.environ['PATH'], HOME='/home/pipelark', TZ='UTC',
-                       PIPELARK_ROLE=role, PIPELARK_STATE_DIR='/workspace/state',
+                       PIPELARK_ROLE=role, PIPELARK_SSH_HOME=str(keys), PIPELARK_ALERTS_FILE=str(alerts), PIPELARK_STATE_DIR='/workspace/state',
                        PIPELARK_SCHEDULE_FILE='/workspace/state/schedules/schedule.json',
                        SSH_CLIENT_KEY=client_key, SSH_HOST_PUBLIC_KEY=host_pub, WORKER_DNS='127.0.0.1')
+            if git_mode:
+                env.update(PIPELARK_GIT_BRANCH='dev', PIPELARK_SYNC_SECONDS='10', GIT_ALLOW_PROTOCOL='file',
+                           GIT_AUTHOR_NAME='Demo', GIT_AUTHOR_EMAIL='demo@example.invalid',
+                           GIT_COMMITTER_NAME='Demo', GIT_COMMITTER_EMAIL='demo@example.invalid')
+                if role == 'web':
+                    env['PIPELARK_GIT_WRITE'] = '1'
             p = subprocess.Popen(['sh', '-ec', controller], env=env, user=1000, group=1000)
         processes.append(p)
         return p
 
-    def call(path, method='GET', payload=None, expected=200):
+    def call(path, method='GET', payload=None, expected=200, revision=None):
         c = http.client.HTTPConnection('127.0.0.1', 7788, timeout=3)
         c.request(method, path, json.dumps(payload) if payload is not None else None,
-                  {'X-Pipelark': 'stop' if '/cancel/' in path else 'run' if method == 'POST' else 'studio', 'Content-Type': 'application/json'})
+                  {**({'X-Pipelark-Revision': revision} if revision else {}), 'X-Pipelark': 'stop' if '/cancel/' in path else 'run' if method == 'POST' else 'studio', 'Content-Type': 'application/json'})
         r = c.getresponse()
         data = r.read()
         c.close()
@@ -57,10 +70,113 @@ def exercise(template):
             time.sleep(.08)
         raise AssertionError('Timed out waiting for role')
 
+    def git_case():
+        project = workspace / 'project'
+        other = workspace / 'other'
+        origin = workspace / 'origin.git'
+        env = dict(PATH=os.environ['PATH'], HOME='/home/pipelark', GIT_ALLOW_PROTOCOL='file',
+                   GIT_AUTHOR_NAME='Demo', GIT_AUTHOR_EMAIL='demo@example.invalid',
+                   GIT_COMMITTER_NAME='Demo', GIT_COMMITTER_EMAIL='demo@example.invalid')
+
+        def run(*args, cwd=workspace):
+            return subprocess.check_output(args, cwd=cwd, env=env, user=1000, group=1000,
+                                           text=True, timeout=10).strip()
+
+        run('pipelark', 'init', project)
+        loader = project / 'data_loaders/orders.py'
+        loader.write_text(loader.read_text().replace('    return', '''    import os, time
+    from pathlib import Path
+    assert 'SSH_CONNECTION' in os.environ
+    Path('/tmp/inflight').touch()
+    for _ in range(400):
+        if Path('/tmp/release').exists():
+            break
+        time.sleep(.1)
+    else:
+        raise TimeoutError('No Git update observed')
+    from price_helper import version
+    with open('/tmp/delivered', 'a') as sink:
+        sink.write(version + "\\n")
+    return'''))
+        helper = project / 'price_helper.py'
+        helper.write_text("version = 'first'\n")
+        run('git', 'init', '-b', 'dev', cwd=project)
+        run('git', 'add', '.', cwd=project)
+        run('git', 'commit', '-m', 'feat: seed project', cwd=project)
+        first = run('git', 'rev-parse', 'HEAD', cwd=project)
+        run('git', 'clone', '--bare', project, origin)
+        run('git', 'remote', 'add', 'origin', origin, cwd=project)
+        run('git', 'clone', origin, other)
+        start('web')
+        status = '/_pipelark/status/daily_sales'
+        wait(lambda: call(status)['sync']['revision'] == first)
+        schedule = '/api/schedule/daily_sales'
+        config = dict(enabled=True, times=[time.strftime('%H:%M', time.gmtime())],
+                      days=list(range(7)), parameters={})
+        call(schedule, 'PUT', config, 204)
+        start('scheduler')
+        wait(Path('/tmp/inflight').exists)
+        assert call(status)['revision'] == first
+        (other / 'price_helper.py').write_text("version = 'second'\n")
+        run('git', 'commit', '-am', 'fix: update helper', cwd=other)
+        run('git', 'push', 'origin', 'dev', cwd=other)
+        second = run('git', 'rev-parse', 'HEAD', cwd=other)
+        wait(lambda: call(status)['sync']['revision'] == second)
+        assert call(status)['revision'] == first
+        Path('/tmp/release').touch()
+        wait(lambda: call(status)['state'] == 'completed')
+        sink = Path('/tmp/delivered')
+        assert sink.read_text().splitlines() == ['first']
+        print('Scheduled SSH run kept the first helper across a live fast-forward', flush=True)
+        helper.write_text("raise RuntimeError('dirty workspace')\n")
+        route = '/_pipelark/run/daily_sales'
+        call(route, 'POST', {}, 412, first)
+        call(route, 'POST', {}, 202, second)
+        wait(lambda: len(call('/api/history')['events']) == 4)
+        events = call('/api/history')['events']
+        assert [e['revision'] for e in events] == [second, second, first, first]
+        assert sink.read_text().splitlines() == ['first', 'second']
+        print('New revision ran over SSH, dirty helper ignored and stale run rejected', flush=True)
+        helper.write_text((other / 'price_helper.py').read_text())
+        block = '/api/block/daily_sales/revenue'
+        saved = call(block)
+        edit = dict(original=saved['code'], revision=second, code=saved['code'] + '# published\n')
+        result = call(block, 'PUT', edit)
+        assert result['synced'] and result['published'] == run('git', 'rev-parse', 'dev', cwd=origin)
+        print('Studio published from split mode to the disposable origin', flush=True)
+
+        run('git', 'pull', '--ff-only', 'origin', 'dev', cwd=other)
+        run('git', 'revert', '--no-edit', second, cwd=other)
+        run('git', 'push', 'origin', 'dev', cwd=other)
+        reverted = run('git', 'rev-parse', 'HEAD', cwd=other)
+        wait(lambda: call(status)['sync']['revision'] == reverted)
+        call(route, 'POST', {}, 202, reverted)
+        wait(lambda: len(call('/api/history')['events']) == 6)
+        event = call('/api/history')['events'][0]
+        assert event['revision'] == reverted and event['state'] == 'completed'
+        missing = subprocess.run(['pipelark', 'worker', project, 'daily_sales', 'pipelark_1_1', '0'*40],
+                                 user=1000, group=1000, stdin=subprocess.DEVNULL, timeout=5)
+        assert missing.returncode and sink.read_text().splitlines() == ['first', 'second', 'first']
+        print('Revert restored original output and missing revision was rejected', flush=True)
+
     try:
         start('executor')
+        if git_mode:
+            return git_case()
         web = start('web')
         wait(lambda: call('/api/inspect')['role'] == 'web')
+        key = call('/api/ssh', 'POST', {'name':'demo'})
+        assert key['public_key'].startswith('ssh-ed25519 ') and 'PRIVATE' not in str(key)
+        call('/api/ssh', 'POST', {'name':'demo'}, 422)
+        with open('/run/worker/authorized_keys', 'a') as f:
+            print('restrict', key['public_key'], file=f)
+        host = dict(name='isolated', key='demo', host='127.0.0.1', port=2222,
+                    user='pipelark', project='/workspace/project', host_key=host_pub)
+        registered = call('/api/ssh/hosts', 'POST', host)
+        assert registered['fingerprint'].startswith('SHA256:')
+        assert call('/api/ssh') == dict(enabled=True, keys=[key], hosts=[registered])
+        with open('/workspace/project/metadata.yaml', 'a') as f:
+            print('\npipelark_executor: isolated', file=f)
         orders = workspace / 'project/data_loaders/orders.py'
         original = orders.read_text()
         orders.write_text(original.replace('    return', '''    import os, time
@@ -79,9 +195,14 @@ def exercise(template):
         assert start('scheduler').wait(timeout=4) != 0
         call(run, 'POST', {}, 409)
         print('Separate scheduler, leader exclusion and concurrent run rejection passed', flush=True)
+        wait(lambda: any(r['stalled'] and r['stage_ms'][0] >= 1000
+                         for r in call('/api/runs/active')['runs'] if r['stage_ms']))
         wait(lambda: call('/api/history')['events'][0]['state'] != 'running')
         first = call('/api/history')['events']
         assert [e['state'] for e in first] == ['completed', 'running'], first
+        assert first[0]['stage_ms'][0] >= 1900
+        assert len(first[0]['stage_ms']) == len(first[0]['blocks'])
+        print('Managed SSH key, live stall detection and block timings passed', flush=True)
         assert first[0]['scheduled_minute'] == call(route)['queue']['last_accepted']
         current = call(route)['settings']
         call(route, 'PUT', dict(current, enabled=False), 204)
@@ -151,4 +272,4 @@ def slow(**kwargs):
 if __name__ == '__main__':
     if not __debug__ or not Path('/.dockerenv').exists() or os.listdir('/sys/class/net') != ['lo']:
         raise SystemExit('Use a disposable executor container with --network none')
-    exercise(sys.argv[1])
+    exercise(sys.argv[1], sys.argv[2:] == ['--git'])

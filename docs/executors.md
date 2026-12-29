@@ -178,5 +178,18 @@ filesystem can add latency. A stale request cannot stop a newer partition.
 If a controller disappears, check History and the destination before
 restarting a job with an unknown result. Pausing prevents future starts.
 It cannot undo a write.
-Do not enable embedded Git sync in split mode. Stage a consistent project
-while both controllers are stopped or use combined mode for managed Git.
+
+## Git in split mode
+
+Use the same dedicated clone and `PIPELARK_GIT_BRANCH` on both controllers.
+Only web fetches. The scheduler reads the accepted revision from
+`refs/pipelark-ready/<branch>`. The SSH worker needs read access to the
+same Git objects, including the repository metadata. Run matching builds.
+Each worker checks out the requested commit into a temporary directory.
+Missing objects fail the run. A newer accepted revision does not change
+helper modules in flight. Use `git revert` and push the correction for
+subsequent runs. Reconcile any output already written separately.
+
+Use worker-side secret references instead of `PIPELARK_LOCAL_FILES`.
+Keep credentials outside the shared checkout, including Git remote URLs.
+See [managed SSH identities](ssh-keys.md) for a single trusted operator.

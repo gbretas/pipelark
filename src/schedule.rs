@@ -255,6 +255,23 @@ impl Store {
             shared,
         )?))
     }
+    pub fn live_ids(&self) -> Result<Vec<String>> {
+        if !self.split {
+            return Ok(Vec::new());
+        }
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(self.path.parent().unwrap())? {
+            let name = entry?.file_name();
+            if let Some(id) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix(".pipelark-status-"))
+                && self.live_path(id).is_some()
+            {
+                ids.push(id.to_owned());
+            }
+        }
+        Ok(ids)
+    }
     pub fn live_path(&self, id: &str) -> Option<PathBuf> {
         (self.split
             && !id.is_empty()

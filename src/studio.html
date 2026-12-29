@@ -380,6 +380,12 @@ dialog .notice { margin-top:14px; border-radius:6px }
   .toolbar { padding-top:8px }
 }
 @media (forced-colors:active) { #paint { display:none } #code { color:CanvasText } }
+.ops {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:12px;align-items:end;margin:18px 0}
+.ops label {display:grid;gap:6px;color:var(--soft);font-size:12px;min-width:0}
+.ops .wide {grid-column:1/-1}
+.ops input,#sshIdentity {background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;font:13px var(--mono);padding:9px;width:100%;min-width:0}
+#sshHosts dl,#addHost {margin:16px 0}
+#addHost summary,#settingsBody a {color:var(--teal);cursor:pointer}
 </style>
 </head>
 <body>
@@ -644,6 +650,8 @@ pipelark dev --cwd sales-demo</textarea>
       <button class="ghost" aria-controls="workspaceSettings"><svg><use href="#folder"/></svg>Workspace</button>
       <button class="ghost" aria-controls="runtimeSettings"><svg><use href="#activity"/></svg>Runtime</button>
       <button class="ghost" aria-controls="sourceDialog"><svg><use href="#branch"/></svg>Git sync</button>
+      <button class="ghost" aria-controls="alertSettings"><svg><use href="#activity"/></svg>Alerts</button>
+      <button class="ghost" aria-controls="sshSettings"><svg><use href="#shield"/></svg>SSH executors</button>
       <button class="ghost" aria-controls="accessSettings"><svg><use href="#shield"/></svg>Access</button>
       <button class="ghost" aria-controls="agentDialog"><svg><use href="#plug"/></svg>Agent · MCP</button>
     </div>
@@ -684,6 +692,51 @@ pipelark dev --cwd sales-demo</textarea>
         <span class="eyebrow">Git sync</span>
         <p>Use a clean, dedicated clone with an <code>origin</code> remote. Set <code>PIPELARK_GIT_BRANCH</code> to the checked-out branch before starting <code>pipelark dev</code>. Studio only fast-forwards clean checkouts.</p>
         <p>Keep <code>PIPELARK_GIT_WRITE</code> off unless trusted editors should push changes directly to the branch.</p>
+      </section>
+      <section id="alertSettings" hidden>
+        <div class="row spread"><h3>Run alerts</h3><span class="status" id="deliveryState"></span></div>
+        <p>Notify the workspace operator when a run fails or a block stops reporting progress. Long blocks can still be healthy.</p>
+        <div class="notice" id="deliveryHint" role="status"></div>
+        <form class="ops" id="deliveryForm" hidden>
+          <label>No progress for (seconds)<input id="stallSeconds" type="number" min="1" max="604800" required></label>
+          <label id="emailLabel">Email recipient<input type="email" id="emailTo" required></label>
+          <label id="smsLabel">SMS recipient<input type="tel" id="smsTo" placeholder="+12025550100" required></label>
+          <button class="primary">Save alerts</button>
+        </form>
+        <dl id="channels" hidden></dl>
+        <p>Set <code>PIPELARK_ALERTS_FILE</code> to a private JSON file outside the workspace. Configure SMTP and Twilio on the controller. Passwords and tokens stay in separate files.</p>
+        <a href="https://github.com/gbretas/pipelark/blob/main/docs/alerts.md" target="_blank" rel="noopener noreferrer">SMTP and SMS setup ↗</a>
+      </section>
+      <section id="sshSettings" hidden>
+        <h3>SSH executors</h3>
+        <p>Connect a remote Pipelark worker. Only the public key leaves the controller.</p>
+        <div class="notice" id="sshHint" role="status"></div>
+        <div id="sshTools" hidden>
+          <form class="ops" id="generateKey">
+            <label>Key name<input name="name" placeholder="sales-controller" maxlength="64" required></label>
+            <button>Generate Ed25519 key</button>
+          </form>
+          <div id="registerTools" hidden>
+            <label class="eyebrow" for="sshIdentity">Controller identity</label>
+            <select id="sshIdentity"></select>
+            <div class="row copy-line"><textarea readonly rows="2" id="sshPublic" aria-label="Public key"></textarea><button>Copy key</button></div>
+            <small id="sshPrint" class="mono"></small>
+            <p>Authorize this key on the worker. Verify the worker’s host key using its own console before registering.</p>
+            <div id="sshHosts"></div>
+            <details id="addHost"><summary>Register a worker</summary>
+              <form class="ops" id="hostForm">
+                <label>Executor alias<input name="name" placeholder="sales-vm" required></label>
+                <label>Hostname or IP<input name="host" placeholder="worker.internal" required></label>
+                <label>SSH user<input name="user" value="pipelark" required></label>
+                <label>SSH port<input name="port" type="number" min="1" max="65535" value="22" required></label>
+                <label class="wide">Project on worker<input name="project" value="/workspace/project" required></label>
+                <label class="wide">Verified host public key<input name="host_key" placeholder="ssh-ed25519 AAAA…" required></label>
+                <button class="primary">Register worker</button>
+              </form>
+            </details>
+          </div>
+        </div>
+        <a href="https://github.com/gbretas/pipelark/blob/main/docs/ssh-keys.md" target="_blank" rel="noopener noreferrer">SSH setup and rotation ↗</a>
       </section>
       <section id="accessSettings" hidden>
         <h3>Team access</h3>
@@ -1445,7 +1498,82 @@ function showSource() {
   } : { ...runtime, Source:'Local files', 'Git sync':'Off', Repository:inventory?.git ? 'Detected' : 'Not detected' });
 }
 const settings = $('settingsDialog'), sections = $('settingsNav').querySelectorAll('button');
+const operatorOnly = 'Managed by your workspace operator.';
+async function loadDelivery() {
+  const hint = $('deliveryHint'), form = $('deliveryForm');
+  form.hidden = $('channels').hidden = true;
+  hint.textContent = '';
+  $('deliveryState').textContent = '';
+  if (inventory?.team_access) { hint.textContent = operatorOnly; return; }
+  try {
+    const data = await api('/api/alerts');
+    if (!data.enabled) { hint.textContent = 'Delivery off · Live warnings after 15 minutes without progress.'; return; }
+    const {stall_seconds, smtp, sms} = data.config;
+    $('stallSeconds').value = stall_seconds;
+    $('emailLabel').hidden = $('emailTo').disabled = !smtp;
+    $('smsLabel').hidden = $('smsTo').disabled = !sms;
+    $('emailTo').value = smtp?.to || '';
+    $('smsTo').value = sms?.to || '';
+    const state = (channel, secret) => !channel ? 'Off' : secret ? 'Configured' : 'Missing secret reference';
+    details($('channels'), {'SMTP':state(smtp,data.smtp_secret),'Twilio SMS':state(sms,data.sms_secret)});
+    form.hidden = $('channels').hidden = false;
+    $('deliveryState').textContent = 'Workspace-wide';
+  } catch(e) { hint.textContent = e.message; }
+}
+$('deliveryForm').onsubmit = async e => {
+  e.preventDefault();
+  const data = {stall_seconds:$('stallSeconds').valueAsNumber};
+  if (!$('emailTo').disabled) data.email = $('emailTo').value;
+  if (!$('smsTo').disabled) data.phone = $('smsTo').value.trim();
+  try {
+    await api('/api/alerts','PUT',JSON.stringify(data));
+    $('deliveryHint').textContent = 'Saved. Changes apply to live and future runs.';
+  } catch(e) { $('deliveryHint').textContent = 'Could not save. Check the email address, international phone number and file permissions.'; }
+};
+async function loadSSH(selected) {
+  const hint = $('sshHint'), identity = $('sshIdentity');
+  $('sshTools').hidden = true;
+  hint.textContent = '';
+  if (inventory?.team_access) { hint.textContent = operatorOnly; return; }
+  try {
+    const {enabled, keys, hosts} = await api('/api/ssh');
+    if (!enabled) { hint.textContent = 'Set PIPELARK_SSH_HOME to a private directory (0700) outside Git and restart Studio.'; return; }
+    $('sshTools').hidden = false;
+    $('registerTools').hidden = !keys.length;
+    if (!keys.length) return;
+    identity.replaceChildren(...keys.map(k => new Option(k.name,k.name)));
+    if (selected) identity.value = selected;
+    identity.onchange = () => {
+      const key = keys[identity.selectedIndex];
+      $('sshPublic').value = key.public_key;
+      $('sshPrint').textContent = key.fingerprint;
+    };
+    identity.onchange();
+    $('sshHosts').replaceChildren();
+    for (const h of hosts) {
+      const dl = element('dl');
+      details(dl, {Worker:h.user+'@'+h.host+':'+h.port, Project:h.project, Identity:h.key, Fingerprint:h.fingerprint, 'metadata.yaml':'pipelark_executor: '+h.name});
+      $('sshHosts').append(dl);
+    }
+  } catch(e) { hint.textContent = e.message; }
+}
+for (const id of ['generateKey','hostForm']) $(id).onsubmit = async e => {
+  e.preventDefault();
+  const form = $(id), button = form.querySelector('button'), data = Object.fromEntries(new FormData(form));
+  const host = id === 'hostForm';
+  if (host) { data.port = Number(data.port); data.key = $('sshIdentity').value; }
+  button.disabled = true;
+  try {
+    await api(host ? '/api/ssh/hosts' : '/api/ssh','POST',JSON.stringify(data));
+    form.reset();
+    $('addHost').open = false;
+    await loadSSH(host ? data.key : data.name);
+  } catch(e) { $('sshHint').textContent = e.message; }
+  finally { button.disabled = false; $('settingsBody').scrollTop = 0; }
+};
 function openSettings(id) {
+  if (id === 'alertSettings') loadDelivery();
+  if (id === 'sshSettings') loadSSH();
   for (const button of sections) {
     const section = $(button.getAttribute('aria-controls'));
     section.hidden = section.id !== id;
@@ -1585,6 +1713,7 @@ function showProgress() {
       const row = element('div', 'row spread');
       const item = element('span', 'status');
       badge(item, state, run.attempts[i]);
+      if (Number.isFinite(run.stage_ms?.[i])) item.append(' · ' + duration(run.stage_ms[i]));
       row.append(element('span', 'clip', name), item);
       $('actualOrder').append(row);
     }
@@ -1595,6 +1724,9 @@ function showProgress() {
     const attempts = match ? run.attempts[i] : 0;
     badge(card.node.lastChild, state, attempts);
     badge(card.step.lastChild, state, attempts);
+    if (match && Number.isFinite(run.stage_ms?.[i])) {
+      for (const node of [card.node,card.step]) node.lastChild.append(' · ' + duration(run.stage_ms[i]));
+    }
   }
 }
 async function status() {
@@ -1925,6 +2057,9 @@ async function loadHistory() {
         ...(event.scheduled_minute != null ? {'Scheduled for':new Date(event.scheduled_minute * 60000).toISOString()} : {}),
         Revision:event.revision, Partition:event.partition });
       if (unresolved) entry.append(element('p', 'muted', 'No final result recorded. Check the worker and destination before retrying.'));
+      for (const [i,ms] of (event.stage_ms || []).entries()) {
+        info.append(element('dt','',event.blocks[i]),element('dd','mono',duration(ms)));
+      }
       entry.prepend(summary, info);
       panel.append(entry);
       if (['completed','failed','cancelled'].includes(event.state) && Number.isFinite(event.duration_ms)) {

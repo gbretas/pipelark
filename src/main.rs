@@ -1,4 +1,5 @@
 mod access;
+mod alerts;
 mod cli;
 mod code_mode;
 mod control;
@@ -6,6 +7,7 @@ mod executor;
 mod gateway;
 mod history;
 mod inventory;
+mod keys;
 mod mcp;
 mod plan;
 mod publish;
@@ -66,11 +68,19 @@ struct Trace<'a> {
     completed: usize,
     attempts: usize,
     block: Option<String>,
+    blocks: Vec<String>,
+    stage_ms: Vec<u64>,
+    stage_start: Option<std::time::Instant>,
 }
 
 impl Trace<'_> {
     fn emit(&self, state: &str) {
+        let mut durations = self.stage_ms.clone();
+        if let Some(start) = self.stage_start {
+            durations.push(start.elapsed().as_millis() as u64);
+        }
         let event = serde_json::json!({
+            "blocks": self.blocks, "stage_ms":durations,
             "pipeline": self.pipeline, "partition": self.partition, "state":state,
             "scheduled_minute":self.scheduled_minute, "revision":self.project.revision, "completed": self.completed,
             "block":self.block, "attempts":self.attempts,
@@ -117,7 +127,7 @@ impl Project {
         scheduled_minute: Option<i64>,
         overrides: serde_json::Map<String, serde_json::Value>,
         cancel: impl Future<Output = ()>,
-        mut progress: impl FnMut(&str, BlockEvent),
+        mut progress: impl FnMut(&str, BlockEvent, Option<u64>),
     ) -> Result<Outcome> {
         let mut trace = Trace {
             project: self,
@@ -129,16 +139,32 @@ impl Project {
             completed: 0,
             attempts: 0,
             block: None,
+            blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
+            stage_ms: Vec::new(),
+            stage_start: None,
         };
         trace.emit("running");
         let result = self
             .dispatch(id, blocks, partition, overrides, cancel, |block, event| {
                 trace.block = Some(block.to_owned());
                 match event {
-                    BlockEvent::Attempt(_) => trace.attempts += 1,
-                    BlockEvent::Completed => trace.completed += 1,
+                    BlockEvent::Attempt(_) => {
+                        trace.attempts += 1;
+                        trace
+                            .stage_start
+                            .get_or_insert_with(std::time::Instant::now);
+                    }
+                    BlockEvent::Completed => {
+                        trace.completed += 1;
+                        trace.stage_ms.push(
+                            trace
+                                .stage_start
+                                .take()
+                                .map_or(0, |t| t.elapsed().as_millis() as u64),
+                        );
+                    }
                 }
-                progress(block, event);
+                progress(block, event, trace.stage_ms.last().copied());
             })
             .await;
         trace.state = match result {
@@ -187,7 +213,17 @@ impl Project {
             serde_json::to_string(&(overrides, inputs))?
         };
         let mut command = if let Some(alias) = &remote {
-            executor::command(alias, id, partition)?
+            let pinned = matches!(
+                env::var("PIPELARK_ROLE").as_deref(),
+                Ok("web" | "scheduler")
+            );
+            executor::command(
+                alias,
+                id,
+                partition,
+                self.revision.as_deref().filter(|_| pinned),
+                &self.workspace,
+            )?
         } else {
             let mut cmd = self.python();
             cmd.arg("-c")
@@ -210,6 +246,10 @@ impl Project {
             .kill_on_drop(true)
             .env_remove("PIPELARK_ACCESS_FILE")
             .env_remove("PIPELARK_NOTIFY")
+            .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
+            .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
+            .env_remove("PIPELARK_ALERTS_FILE")
+            .env_remove("PIPELARK_SSH_HOME")
             .env_remove("PIPELARK_INTERNAL_TOKEN")
             .env_remove("DEFAULT_OWNER_PASSWORD")
             .stdin(Stdio::piped())
@@ -332,8 +372,19 @@ const NATIVE: &str = concat!(
     include_str!("../native.py")
 );
 
-async fn remote_worker(root: &str, id: &str, partition: &str) -> Result<()> {
+async fn remote_worker(
+    root: &str,
+    id: &str,
+    partition: &str,
+    revision: Option<&str>,
+) -> Result<()> {
     let path = PathBuf::from(root).canonicalize()?;
+    // Keep the snapshot alive until the supervised Python process exits.
+    let snapshot = match revision {
+        Some(sha) => Some(source::checkout(&path, sha).await?),
+        None => None,
+    };
+    let path = snapshot.as_ref().map_or(&path, |(_, root)| root);
     let blocks = plan::load(&path, id)?;
     println!("{}", plan::fingerprint(&path, id, &blocks)?);
     let mut cmd = Command::new(env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()));
@@ -342,6 +393,10 @@ async fn remote_worker(root: &str, id: &str, partition: &str) -> Result<()> {
         .args([id, partition])
         .env_remove("PIPELARK_ACCESS_FILE")
         .env_remove("PIPELARK_NOTIFY")
+        .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
+        .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
+        .env_remove("PIPELARK_ALERTS_FILE")
+        .env_remove("PIPELARK_SSH_HOME")
         .env_remove("PIPELARK_INTERNAL_TOKEN")
         .env_remove("DEFAULT_OWNER_PASSWORD");
     #[cfg(unix)]
@@ -407,10 +462,11 @@ fn main() -> Result<()> {
 
 #[tokio::main]
 async fn run_cli(args: Vec<String>) -> Result<()> {
-    if let [cmd, root, id, partition] = args.as_slice()
+    if let [cmd, root, id, partition, revision @ ..] = args.as_slice()
         && cmd == "worker"
+        && revision.len() <= 1
     {
-        return remote_worker(root, id, partition).await;
+        return remote_worker(root, id, partition, revision.first().map(String::as_str)).await;
     }
     if args.first().is_some_and(|s| s == "workspace") {
         if args.len() == 1 || matches!(args[1].as_str(), "--help" | "-h") {
@@ -448,6 +504,10 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             "PIPELARK_PYTHON",
             "PIPELARK_TOOLCHAINS",
             "PIPELARK_MAX_RUNS",
+            "PIPELARK_TWILIO_TOKEN_FILE",
+            "PIPELARK_SMTP_PASSWORD_FILE",
+            "PIPELARK_ALERTS_FILE",
+            "PIPELARK_SSH_HOME",
             "PIPELARK_ACCESS_FILE",
             "PIPELARK_ENVIRONMENT",
         ] {
@@ -519,18 +579,17 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             Ok(())
         }
         [cmd, _] if cmd == "serve" => {
-            if env::var("PIPELARK_ROLE").is_ok_and(|r| r != "combined") {
+            let role = env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into());
+            if role != "combined" {
                 ensure!(
-                    project.runtime == "native" && env::var_os("PIPELARK_GIT_BRANCH").is_none(),
-                    "Split roles require native execution and a shared project without Git sync"
+                    project.runtime == "native",
+                    "Split roles require native execution"
                 );
-            }
-            if let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") {
-                let seconds = env::var("PIPELARK_SYNC_SECONDS")
-                    .unwrap_or_else(|_| "60".into())
-                    .parse()?;
-                ensure!(seconds >= 10, "Use a sync interval of at least 10 seconds");
-                tokio::spawn(source::watch(project.clone(), branch, seconds));
+                ensure!(
+                    env::var_os("PIPELARK_GIT_BRANCH").is_none()
+                        || env::var_os("PIPELARK_LOCAL_FILES").is_none(),
+                    "Use executor secret references instead of linking local files in split Git mode"
+                );
             }
             match project.runtime.as_str() {
                 "native" => studio::serve(project).await,
@@ -539,6 +598,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                         env::var_os("PIPELARK_ACCESS_FILE").is_none(),
                         "Team access requires native Studio"
                     );
+                    source::start_watch(&project)?;
                     gateway::serve(project).await
                 }
                 _ => bail!("PIPELARK_RUNTIME must be native or mage"),
@@ -584,7 +644,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     None,
                     Default::default(),
                     std::future::pending(),
-                    |b, event| match event {
+                    |b, event, _| match event {
                         BlockEvent::Attempt(attempt) => {
                             eprintln!("Running {b} · attempt {attempt}")
                         }

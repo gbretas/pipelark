@@ -8,7 +8,34 @@
 #overviewDialog header .block-symbol { width:36px; height:36px; border-radius:10px }
 #overviewDialog header small { display:block; margin-top:3px }
 #overviewRefresh { margin-left:auto }
-#overviewBody { padding:18px 22px 0; overflow:auto; overscroll-behavior:contain; font-variant-numeric:tabular-nums }
+#overviewBody { padding:18px 22px; overflow:auto; overscroll-behavior:contain; font-variant-numeric:tabular-nums }
+#overviewDialog h3 { margin:0; font-size:14px; font-weight:600; letter-spacing:-.015em }
+#overviewDialog .overview-heading { margin-bottom:10px; flex-wrap:wrap; gap:4px 12px }
+#overviewDialog .notice { margin:0 0 12px }
+#overviewLive { margin-bottom:20px; display:grid; gap:8px }
+#overviewDialog [data-state=unknown] { color:var(--amber) }
+#overviewLive article { min-width:0; padding:11px 14px; border:1px solid var(--line); border-radius:9px; background:var(--surface) }
+#overviewLive article.warning { border-color:#745633 }
+#overviewLive .live-head { display:grid; grid-template-columns:minmax(0,1fr) auto auto auto }
+#overviewLive button { min-height:30px; padding:0 10px; font-size:12px }
+#overviewLive .live-link { padding:0; justify-self:start; max-width:100%; border:none; font-size:14px; color:var(--ink) }
+#overviewLive .live-link:hover { background:transparent; color:var(--teal) }
+#overviewLive .live-link svg { width:14px; color:var(--muted) }
+#overviewLive .live-time { font:13px var(--mono); text-align:right; min-width:74px }
+#overviewLive .live-warning { color:var(--amber); font-size:12px; margin-top:5px; gap:7px }
+#overviewLive .live-progress { height:5px; background:var(--line); border-radius:3px; overflow:hidden; margin:8px 0 10px }
+#overviewLive .live-progress::after { content:""; display:block; height:100%; width:var(--level); background:var(--teal) }
+#overviewLive summary { list-style:none; font-size:12px; color:var(--soft); gap:8px }
+#overviewLive summary::-webkit-details-marker { display:none }
+#overviewLive summary:hover { color:var(--ink) }
+#overviewLive summary .mono { color:var(--blue); min-width:0 }
+#overviewLive summary small { margin-left:auto; white-space:nowrap }
+#overviewLive summary svg { width:14px }
+#overviewLive details[open] summary svg, #overviewList [aria-expanded=true] svg { transform:rotate(90deg) }
+#overviewDialog .block-times { display:grid; gap:8px; font-size:12px; padding:12px; margin-top:9px; border-radius:7px; background:var(--bg) }
+#overviewDialog .block-time { display:grid; grid-template-columns:minmax(0,1fr) 23% 80px minmax(90px,auto); gap:12px; align-items:center }
+#overviewDialog .block-time > :nth-child(3) { text-align:right }
+#overviewDialog .block-time .status { justify-self:end }
 #overviewStats { display:flex; flex-wrap:wrap; gap:8px }
 #overviewStats button {
   flex:1; flex-direction:column; align-items:start; gap:5px; padding:12px 14px;
@@ -23,43 +50,55 @@
 #overviewDialog .search { display:flex; margin:0; flex:1; max-width:360px; min-width:min(100%,225px); font-weight:400 }
 #overviewSummary { margin-left:auto; font-size:12px; color:var(--soft) }
 #overviewDialog .overview-grid {
-  display:grid; grid-template-columns:minmax(0,1.2fr) 94px minmax(0,1fr) 140px 122px 16px;
+  display:grid; grid-template-columns:minmax(0,1.2fr) 94px minmax(0,1fr) 140px 122px;
   gap:14px; align-items:center; padding:0 12px; text-align:left;
 }
 #overviewDialog .overview-columns {
-  position:sticky; top:0; z-index:1; background:var(--panel); min-height:36px;
+  position:sticky; top:0; z-index:1; background:var(--panel); min-height:36px; margin-right:30px;
   border-bottom:1px solid var(--line); color:var(--muted); font-size:12px; font-weight:550;
 }
 #overviewDialog .overview-columns span:nth-child(n+4), #overviewDialog time { text-align:right }
 #overviewDialog .overview-columns:has(+ ul:empty) { display:none }
-#overviewList { margin:0 0 10px; padding:0; list-style:none }
+#overviewList { margin:0; padding:0; list-style:none }
 #overviewList li + li { border-top:1px solid var(--edge) }
-#overviewList button {
+#overviewList li > .row { gap:0 }
+#overviewList .block-times { margin:0 0 10px }
+#overviewList .overview-grid {
+  min-width:0; flex:1;
   width:100%; min-height:52px; background:transparent; border:0; color:var(--ink); font-weight:550;
   scroll-margin-top:40px; outline-offset:-2px;
 }
 #overviewList button:hover:not(:disabled) { background:var(--surface) }
 #overviewList button:disabled { opacity:1; color:var(--soft) }
 #overviewList button:hover:not(:disabled) > :first-child, #overviewList button:hover:not(:disabled) svg { color:var(--teal) }
+#overviewList .overview-name { gap:4px }
 #overviewList small, #overviewList time { color:var(--soft); font-size:12px; font-weight:400 }
 #overviewList svg { color:var(--muted); width:15px }
 #overviewList .overview-duration { display:flex; align-items:center; gap:10px; justify-content:flex-end; font:12px var(--mono) }
-#overviewList .overview-track { height:5px; border-radius:2px; background:var(--edge); flex:1 }
-#overviewList .overview-track::before { content:""; display:block; width:var(--level); height:100%; border-radius:inherit; background:currentColor }
+#overviewDialog .overview-track { height:5px; border-radius:2px; background:var(--edge); flex:1 }
+#overviewDialog .overview-track::before { content:""; display:block; width:var(--level); height:100%; border-radius:inherit; background:currentColor }
 #overviewList .overview-duration span { min-width:66px; text-align:right }
 #overviewDialog .center { padding:44px 12px; gap:12px }
 #overviewDialog .center svg { width:30px; height:30px }
-#overviewError { margin:0 0 18px }
 @media (max-width:800px) {
-  #overviewDialog .overview-grid { grid-template-columns:minmax(0,1.1fr) 92px minmax(0,1fr) 78px 114px 14px; gap:8px }
-  #overviewList .overview-track { display:none }
+  #overviewDialog .overview-grid { grid-template-columns:minmax(0,1.1fr) 92px minmax(0,1fr) 78px 114px; gap:8px }
+  #overviewList .overview-duration .overview-track { display:none }
   #overviewStats button { padding:10px }
 }
 @media (max-width:680px) {
   #overviewDialog header { padding:14px; gap:7px }
   #overviewDialog header .block-symbol, #overviewRefresh span, #overviewDialog .overview-columns { display:none }
   #overviewRefresh { padding:0 8px }
-  #overviewBody { padding:12px 14px 0 }
+  #overviewBody { padding:12px 14px }
+  #overviewLive article { padding:10px }
+  #overviewLive .live-head { grid-template-columns:minmax(0,1fr) auto; gap:5px 8px }
+  #overviewLive .live-time { grid-row:1; grid-column:2 }
+  #overviewLive .danger { justify-self:end }
+  #overviewLive summary { flex-wrap:wrap }
+  #overviewLive summary .clip { flex:1 1 100px }
+  #overviewDialog .block-time { grid-template-columns:minmax(0,1fr) auto auto; gap:4px 8px }
+  #overviewDialog .block-time .overview-track { grid-column:1/-1; grid-row:2 }
+  #overviewDialog .block-time .status { font-size:11px }
   #overviewStats { gap:6px }
   #overviewStats button { flex:1 0 max(27%,104px); padding:9px; gap:3px }
   #overviewStats strong { font-size:19px }
@@ -68,14 +107,14 @@
   #overviewDialog .overview-tools { margin:12px 0 4px }
   #overviewSummary { margin:0 }
   #overviewDialog .overview-grid {
-    grid-template-columns:minmax(0,1fr) auto 15px; gap:3px 8px; padding:12px 4px;
-    grid-template-areas:"name status arrow" "block duration arrow" "time time arrow";
+    grid-template-columns:minmax(0,1fr) auto; gap:3px 8px; padding:12px 4px;
+    grid-template-areas:"name status" "block duration" "time time";
   }
-  #overviewList .status { grid-area:status; justify-self:end }
+  #overviewList .overview-grid .status { grid-area:status; justify-self:end }
   #overviewList small { grid-area:block }
   #overviewList .overview-duration { grid-area:duration }
   #overviewList time { grid-area:time; text-align:left; color:var(--muted) }
-  #overviewList svg { grid-area:arrow }
+  #overviewList .overview-name svg { display:none }
 }
 </style>
 <button id="openOverview" type="button" aria-haspopup="dialog" aria-controls="overviewDialog" hidden>
@@ -87,9 +126,9 @@
     <span class="block-symbol"><svg aria-hidden="true"><use href="#activity"/></svg></span>
     <div>
       <h2 id="overviewTitle">Run overview</h2>
-      <small id="overviewScope">Up to 50 recent workspace events</small>
+      <small id="overviewScope">Workspace activity</small>
     </div>
-    <button id="overviewRefresh" type="button" aria-label="Refresh history" title="Refresh history">
+    <button id="overviewRefresh" type="button" aria-label="Refresh runs" title="Refresh runs">
       <svg aria-hidden="true"><use href="#refreshIcon"/></svg><span>Refresh</span>
     </button>
     <button id="overviewClose" class="icon" type="button" aria-label="Close run overview" title="Close" autofocus>
@@ -97,6 +136,17 @@
     </button>
   </header>
   <div id="overviewBody">
+    <div class="row spread overview-heading">
+      <h3 id="overviewActive">Live monitor</h3>
+      <small id="overviewLiveStatus" role="status"></small>
+    </div>
+    <div id="overviewLiveError" class="notice" role="alert"></div>
+    <div id="overviewStopError" class="notice" role="alert"></div>
+    <section id="overviewLive" aria-labelledby="overviewActive"></section>
+    <div class="row spread overview-heading">
+      <h3>Recent history</h3>
+      <small id="overviewWindow">Up to 50 recent events</small>
+    </div>
     <div id="overviewError" class="notice" role="alert"></div>
     <div id="overviewData" hidden>
       <div id="overviewStats" role="group" aria-label="Filter runs by status">
@@ -108,7 +158,7 @@
       </div>
       <div class="row overview-tools">
         <label class="search row"><svg aria-hidden="true"><use href="#searchIcon"/></svg>
-          <input id="overviewSearch" type="search" placeholder="Filter by pipeline or block" aria-label="Filter by pipeline or block" autocomplete="off" spellcheck="false">
+          <input id="overviewSearch" type="search" placeholder="Filter history by pipeline or block" aria-label="Filter history by pipeline or block" autocomplete="off" spellcheck="false">
         </label>
         <span id="overviewSummary" role="status"></span>
       </div>
@@ -129,15 +179,134 @@
   const opener = $('openOverview'), dialog = $('overviewDialog'), refresh = $('overviewRefresh');
   const search = $('overviewSearch'), filters = $('overviewStats').querySelectorAll('button');
   const list = $('overviewList'), empty = $('overviewEmpty'), clear = $('overviewClear');
-  let runs = [], filter = '', request = 0;
+  const live = $('overviewLive'), entries = new Map(), expanded = new Set(), stopping = new Set();
+  const key = r => JSON.stringify([r.pipeline, r.partition]);
+  const p95 = times => times[Math.ceil(times.length * .95) - 1];
+  let runs = [], filter = '', request = 0, historyRequest = 0, nextPoll, nextHistory;
   document.querySelector('#sidebar > .search').before(opener);
   opener.hidden = false;
 
+  function pipelineLink(button, id, target, monitor = false) {
+    const pipeline = () => inventory?.pipelines.find(p => p.uuid === id);
+    button.disabled = !pipeline();
+    button.title = button.disabled ? id + ' is unavailable in this workspace' : 'Open pipeline ' + id;
+    button.onclick = () => {
+      const p = pipeline();
+      const switchBlock = p === current && cards.has(target) && file?.uuid !== target;
+      if (!p || ((p !== current || switchBlock) && !canLeave())) return;
+      dialog.close();
+      navigation(false);
+      if (p !== current) selectPipeline(p, target);
+      else {
+        if (switchBlock) openBlock(target);
+        if (monitor) switchTab(false);
+      }
+    };
+  }
+
+  function track(ms, max, state) {
+    const bar = element('i', 'overview-track');
+    bar.dataset.state = state;
+    bar.style.setProperty('--level', (ms == null ? 0 : Math.max(2, 100 * ms / max)) + '%');
+    return bar;
+  }
+
+  function blockTimes(r) {
+    const box = element('div', 'block-times');
+    const times = r.stage_ms || [];
+    const max = Math.max(1, ...times);
+    for (const [i, name] of r.blocks.entries()) {
+      const row = element('div', 'block-time');
+      const state = i < r.completed ? 'completed' : times[i] != null || r.attempts?.[i] ? r.state
+        : active(r) || r.state === 'unknown' ? 'waiting' : 'skipped';
+      const ms = state === 'unknown' ? null : times[i];
+      const block = element('span', 'clip mono', name);
+      block.title = name;
+      const status = element('span', 'status');
+      badge(status, state, r.attempts?.[i]);
+      row.append(block, track(ms, max, state), element('span', 'mono', ms == null ? '—' : duration(ms)), status);
+      box.append(row);
+    }
+    return box;
+  }
+
+  async function stopRun(r, button) {
+    if (!r.can_stop || r.state !== 'running' || stopping.has(key(r)) ||
+        !confirm('Stop ' + r.pipeline + '? Previous writes cannot be undone.')) return;
+    $('overviewStopError').textContent = '';
+    stopping.add(key(r));
+    button.disabled = true;
+    try {
+      await api('/_pipelark/cancel/' + segment(r.pipeline) + '/' + segment(r.partition), 'POST', undefined, 'stop');
+    } catch (error) {
+      if (dialog.open) $('overviewStopError').textContent = 'Could not confirm stop for ' + r.pipeline + '. ' + error.message;
+    } finally {
+      stopping.delete(key(r));
+      if (dialog.open) poll();
+      if (current?.uuid === r.pipeline) status();
+    }
+  }
+
+  function liveCard(r) {
+    const card = element('article');
+    const head = element('div', 'row live-head');
+    const link = element('button', 'live-link');
+    link.append(element('span', 'clip', r.pipeline), icon('right'));
+    const state = element('span', 'status'), elapsed = element('span', 'live-time');
+    const stop = element('button', 'danger', 'Stop run');
+    stop.setAttribute('aria-label', 'Stop run for ' + r.pipeline);
+    head.append(link, state, elapsed, stop);
+    const warning = element('div', 'row live-warning');
+    const progress = element('div', 'live-progress');
+    const breakdown = element('details'), summary = element('summary', 'row');
+    const block = element('span', 'clip mono'), timing = element('span', 'mono'), count = element('small');
+    summary.append(icon('right'), block, timing, count);
+    const stages = element('div');
+    breakdown.append(summary, stages);
+    card.append(head, warning, progress, breakdown);
+    live.append(card);
+
+    function update(run, now, threshold) {
+      const index = run.completed, ms = run.stage_ms?.[index];
+      const currentBlock = ms != null || run.attempts[index] ? run.blocks[index] : null;
+      const total = run.state !== 'unknown' && run.started_ms ? Math.max(0, now - run.started_ms) : null;
+      pipelineLink(link, run.pipeline, currentBlock, true);
+      badge(state, run.state);
+      elapsed.textContent = total == null ? '—' : duration(total);
+      elapsed.title = run.started_ms ? 'Started ' + new Date(run.started_ms).toLocaleString('en') : '';
+      stop.hidden = !run.can_stop || run.state !== 'running';
+      stop.disabled = stopping.has(key(run));
+      stop.onclick = () => stopRun(run, stop);
+      const alerts = [];
+      if (run.state === 'unknown') alerts.push(run.message || 'Controller disconnected. Check the worker before retrying.');
+      else if (run.stalled) alerts.push('Possible stall · No block progress for ' + duration(now - run.progress_ms || threshold * 1000));
+      const baseline = runs.filter(e => e.pipeline === run.pipeline && e.state === 'completed')
+        .map(e => e.duration_ms).filter(Number.isFinite).sort((a,b) => a - b);
+      if (baseline.length >= 3 && total > p95(baseline)) alerts.push('Above P95 of ' + duration(p95(baseline)) + ' across ' + baseline.length + ' successful runs');
+      const delay = run.started_ms - run.scheduled_minute * 60000;
+      if (run.scheduled_minute != null && delay >= 60000) alerts.push('Started ' + duration(delay) + ' late');
+      warning.hidden = !alerts.length;
+      card.classList.toggle('warning', !warning.hidden);
+      if (alerts.length) warning.replaceChildren(icon('issue'), element('span', '', alerts.join(' · ')));
+      progress.style.setProperty('--level', 100 * index / (run.blocks.length || 1) + '%');
+      block.textContent = currentBlock || (run.state === 'unknown' ? 'Last reported progress' : run.message);
+      block.title = block.textContent;
+      timing.textContent = ms != null && active(run) ? duration(ms) : '';
+      count.textContent = index + ' / ' + countLabel(run.blocks.length) + ' complete';
+      breakdown.ontoggle = () => { if (breakdown.open) stages.replaceChildren(blockTimes(run)); };
+      if (breakdown.open) stages.replaceChildren(blockTimes(run));
+      return alerts.length > 0;
+    }
+    return {card, update};
+  }
+
   function runRow(event, maxDuration) {
-    const item = element('li');
+    const item = element('li'), head = element('div', 'row');
     const button = element('button', 'overview-grid');
-    const pipeline = () => inventory?.pipelines.find(p => p.uuid === event.pipeline);
-    const name = element('span', 'clip', event.pipeline);
+    pipelineLink(button, event.pipeline, event.state === 'failed' ? event.block : null);
+    const name = element('span', 'row overview-name');
+    name.append(element('span', 'clip', event.pipeline));
+    if (!button.disabled) name.append(icon('right'));
     const state = element('span', 'status', label(event.state));
     state.dataset.state = event.state;
     const block = element('small', 'clip mono', event.block || '—');
@@ -146,81 +315,126 @@
     const time = element('time', '', date.toLocaleString('en', {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false}));
     time.title = date.toLocaleString('en');
     if (event.duration_ms == null) elapsed.textContent = '—';
-    else {
-      const track = element('i', 'overview-track');
-      track.dataset.state = event.state;
-      track.style.setProperty('--level', Math.max(2, 100 * event.duration_ms / maxDuration) + '%');
-      elapsed.append(track, element('span', '', duration(event.duration_ms)));
-    }
+    else elapsed.append(track(event.duration_ms, maxDuration, event.state), element('span', '', duration(event.duration_ms)));
     button.append(name, state, block, elapsed, time);
-    button.disabled = !pipeline();
-    const action = button.disabled ? event.pipeline + ' is unavailable in this workspace' : 'Open pipeline ' + event.pipeline;
-    button.title = action + (event.block ? ' · Last block ' + event.block : '');
+    if (event.block) button.title += ' · Last block ' + event.block;
     if (event.state === 'started') button.title += ' · No result in recent history';
     button.setAttribute('aria-label', [button.title, state.textContent, elapsed.textContent, time.title].join(', '));
-    if (!button.disabled) button.append(icon('right'));
-    button.onclick = () => {
-      const p = pipeline();
-      const target = event.state === 'failed' ? event.block : null;
-      const switchBlock = p === current && cards.has(target) && file?.uuid !== target;
-      if (!p || ((p !== current || switchBlock) && !canLeave())) return;
-      dialog.close();
-      navigation(false);
-      if (p !== current) selectPipeline(p, target);
-      else if (switchBlock) openBlock(target);
-    };
-    item.append(button);
+    const toggle = element('button', 'icon');
+    head.append(button, toggle);
+    item.append(head);
+    if (event.stage_ms?.length && event.blocks?.length) {
+      const id = key(event);
+      toggle.append(icon('right'));
+      toggle.title = 'Block timings for ' + event.pipeline;
+      toggle.setAttribute('aria-label', toggle.title + ', ' + time.title);
+      toggle.setAttribute('aria-expanded', expanded.has(id));
+      if (expanded.has(id)) item.append(blockTimes(event));
+      toggle.onclick = () => {
+        if (expanded.has(id)) {
+          expanded.delete(id);
+          item.lastElementChild.remove();
+        } else {
+          expanded.add(id);
+          item.append(blockTimes(event));
+        }
+        toggle.setAttribute('aria-expanded', expanded.has(id));
+      };
+    } else toggle.style.visibility = 'hidden';
     return item;
   }
 
   function render() {
     const term = search.value.trim().toLowerCase();
-    const matches = runs.filter(r => [r.pipeline, r.block || ''].some(s => s.toLowerCase().includes(term)));
+    const history = runs.filter(r => r.state !== 'started' || !entries.has(key(r)));
+    const matches = history.filter(r => [r.pipeline, r.block || '', ...(r.blocks || [])].some(s => s.toLowerCase().includes(term)));
     for (const button of filters) {
       button.setAttribute('aria-pressed', button.value === filter);
       button.lastElementChild.textContent = matches.filter(r => !button.value || r.state === button.value).length;
     }
     const rows = matches.filter(r => !filter || r.state === filter);
     const times = rows.filter(r => r.state !== 'started').map(r => r.duration_ms).filter(Number.isFinite).sort((a,b) => a - b);
-    const p95 = times[Math.ceil(times.length * .95) - 1];
+    const mid = Math.floor(times.length / 2);
+    const median = times.length % 2 ? times[mid] : Math.round((times[mid - 1] + times[mid]) / 2);
     $('overviewSummary').textContent = rows.length + (rows.length === 1 ? ' run' : ' runs') +
-      (times.length ? ' · P95 duration ' + duration(p95) : '');
+      (times.length ? ' · Median ' + duration(median) + ' · P95 ' + duration(p95(times)) : '');
     const max = Math.max(1, ...times);
     list.replaceChildren(...rows.map(r => runRow(r, max)));
-    $('overviewData').hidden = !runs.length;
+    $('overviewData').hidden = !history.length;
     empty.hidden = !!rows.length;
-    clear.hidden = !runs.length;
-    $('overviewMessage').textContent = rows.length ? '' : runs.length ? 'No runs match these filters.' : 'No recent runs in this workspace.';
+    clear.hidden = !history.length;
+    $('overviewMessage').textContent = rows.length ? '' : history.length ? 'No runs match these filters.' : 'No recent history in this workspace.';
   }
 
   async function load() {
-    const id = ++request;
-    refresh.disabled = true;
-    $('overviewScope').textContent = 'Up to 50 recent workspace events';
-    $('overviewError').textContent = '';
-    $('overviewData').hidden = clear.hidden = true;
-    empty.hidden = false;
-    $('overviewMessage').textContent = 'Loading run history…';
+    const id = ++historyRequest;
+    nextHistory = Infinity;
     try {
       const { events } = await api('/api/history');
-      if (request !== id || !dialog.open) return;
-      const seen = new Set();
-      runs = [];
+      if (historyRequest !== id || !dialog.open) return;
+      const seen = new Set(), recent = [];
       // Newest first. A start without a result does not imply the worker is still running.
       for (const event of events) {
-        const key = JSON.stringify([event.pipeline, event.partition]);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        runs.push(event.state === 'running' ? {...event, state:'started', duration_ms:null} : event);
+        if (seen.has(key(event))) continue;
+        seen.add(key(event));
+        recent.push(event.state === 'running' ? {...event, state:'started', duration_ms:null} : event);
       }
-      $('overviewScope').textContent = 'Up to 50 recent events · Updated ' + new Date().toLocaleTimeString('en', {hour:'2-digit', minute:'2-digit'});
+      $('overviewError').textContent = '';
+      $('overviewWindow').textContent = 'Up to 50 events · Updated ' + new Date().toLocaleTimeString('en');
+      if (recent.length && recent.length === runs.length &&
+          recent.every((e, i) => key(e) === key(runs[i]) && e.state === runs[i].state)) return;
+      runs = recent;
       render();
     } catch (error) {
-      if (request !== id || !dialog.open) return;
+      if (historyRequest !== id || !dialog.open) return;
       empty.hidden = true;
       $('overviewError').textContent = 'Could not load run history. ' + error.message;
     } finally {
-      if (request === id) refresh.disabled = false;
+      if (historyRequest === id) nextHistory = Date.now() + 15000;
+    }
+  }
+
+  async function poll() {
+    clearTimeout(nextPoll);
+    const id = ++request;
+    try {
+      const {runs: snapshot, now_ms, stall_seconds} = await api('/api/runs/active');
+      if (request !== id || !dialog.open) return;
+      const keys = new Set(snapshot.map(key));
+      let removed = false, alerts = 0;
+      for (const [id, entry] of entries) {
+        if (keys.has(id)) continue;
+        entry.card.remove();
+        entries.delete(id);
+        removed = true;
+      }
+      const added = entries.size !== snapshot.length;
+      for (const run of snapshot) {
+        const id = key(run);
+        if (!entries.has(id)) entries.set(id, liveCard(run));
+        if (entries.get(id).update(run, now_ms, stall_seconds)) alerts++;
+      }
+      $('overviewLiveError').textContent = '';
+      $('overviewScope').textContent = 'Live · ' + new Date(now_ms).toLocaleTimeString('en');
+      const count = snapshot.filter(active).length;
+      const text = (count ? count + ' active' : 'No active runs') + (alerts ? ' · ' + alerts + ' for review' : '');
+      if ($('overviewLiveStatus').textContent !== text) $('overviewLiveStatus').textContent = text;
+      if ((added || removed) && runs.length) render();
+      if (removed && nextHistory !== Infinity) load();
+    } catch (error) {
+      if (request !== id || !dialog.open) return;
+      $('overviewScope').textContent = 'Live updates paused';
+      $('overviewLiveStatus').textContent = '';
+      $('overviewLiveError').textContent = 'Live status unavailable. ' + error.message + ' Retrying…';
+      entries.clear();
+      live.replaceChildren();
+      if (runs.length) render();
+    } finally {
+      if (request === id && dialog.open) {
+        if (Date.now() >= nextHistory) load();
+        refresh.disabled = false;
+        nextPoll = setTimeout(poll, entries.size ? 2000 : 5000);
+      }
     }
   }
 
@@ -236,10 +450,32 @@
   };
   opener.onclick = () => {
     filter = search.value = '';
-    load();
+    expanded.clear();
+    entries.clear();
+    live.replaceChildren();
+    runs = [];
+    $('overviewScope').textContent = 'Workspace activity';
+    $('overviewLiveStatus').textContent = 'Checking active runs…';
+    $('overviewWindow').textContent = 'Up to 50 recent events';
+    $('overviewError').textContent = $('overviewLiveError').textContent = $('overviewStopError').textContent = '';
+    $('overviewData').hidden = clear.hidden = true;
+    empty.hidden = false;
+    $('overviewMessage').textContent = 'Loading run history…';
     dialog.showModal();
+    $('overviewBody').scrollTop = 0;
+    refresh.click();
   };
-  refresh.onclick = load;
+  refresh.onclick = () => {
+    refresh.disabled = true;
+    load();
+    poll();
+  };
+  dialog.onclose = () => {
+    ++request;
+    ++historyRequest;
+    clearTimeout(nextPoll);
+    refresh.disabled = false;
+  };
   $('overviewClose').onclick = () => dialog.close();
 })();
 </script>

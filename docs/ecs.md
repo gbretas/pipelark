@@ -21,6 +21,17 @@ operator. Restrict who can start sessions on it. The last hop from the host
 to Studio is HTTP inside the VPC. Review [Security](../SECURITY.md) before
 loading any private data.
 
+## Optional Git sync
+
+Leave `GitBranch` empty for the demo. Before enabling a branch, stage a
+dedicated clone at `/workspace/project` on EFS, checked out to that branch.
+Give web access to the origin over the permitted network. Supply private
+Git authentication separately to web, outside the shared checkout. Do not
+put tokens in Git URLs. The template does not provision Git credentials.
+The [split controllers](executors.md#git-in-split-mode) use the same accepted
+commit for dispatch. Publishing from Studio requires an explicit web-only
+`PIPELARK_GIT_WRITE=1`, a Git identity and authorized write access.
+
 ## Prepare the account
 
 Use the same AWS account and Region for all resources.

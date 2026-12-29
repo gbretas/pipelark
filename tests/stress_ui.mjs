@@ -315,7 +315,7 @@ async function exercise(context) {
   await visible('#overviewList li:nth-child(4)');
   await click('#overviewStats [value="failed"]');
   assert.equal(await find('#overviewList li').count(), 1);
-  await click('#overviewList button');
+  await click('#overviewList .overview-grid');
   await ready('summary.py');
   assert.equal(await find('#title').textContent(), 'daily_sales');
   await click('#scheduleEdit');

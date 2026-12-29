@@ -126,3 +126,13 @@ and a subprocess. It does not contact AWS or mount EFS.
 docker build --target executor -t pipelark:executor .
 docker run --rm --network none -i --entrypoint python pipelark:executor -B - "$(cat deploy/ecs/studio.yaml)" < tests/stress_roles.py
 ```
+
+The default case also generates a managed key, registers a pinned SSH
+worker and checks the live warning and per-block timings. For the Git
+case, exercise a fast-forward during execution, Studio publication,
+revert and rejection of a missing commit. All remotes are local.
+
+```sh
+docker run --rm --network none -i --entrypoint python pipelark:executor -B - "$(cat deploy/ecs/studio.yaml)" --git < tests/stress_roles.py
+python3 -I -B -S tests/stress_alerts.py
+```

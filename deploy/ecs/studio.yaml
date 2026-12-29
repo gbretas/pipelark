@@ -21,6 +21,11 @@ Parameters:
     Description: Digest of a linux/amd64 studio image in that repository.
     AllowedPattern: 'sha256:[a-f0-9]{64}'
 
+  GitBranch:
+    Type: String
+    Default: ''
+    Description: Optional branch of an existing dedicated clone on EFS. Leave empty for local files.
+    AllowedPattern: '(|[A-Za-z0-9_][A-Za-z0-9_./-]*)'
   Topology:
     Type: String
     Default: combined
@@ -56,6 +61,7 @@ Rules:
         AssertDescription: Supply distinct controller and executor secret IDs.
 
 Conditions:
+  GitEnabled: !Not [!Equals [!Ref GitBranch, '']]
   Split: !Equals [!Ref Topology, split]
 
 Mappings:
@@ -63,7 +69,9 @@ Mappings:
     Controller:
       Start: |
         umask 077
-        if [ "$PIPELARK_ROLE" != scheduler ] && [ ! -e /workspace/project ]; then
+        if [ -n "${PIPELARK_GIT_BRANCH:-}" ]; then
+          test -d /workspace/project/.git || { echo "Stage a dedicated Git checkout before enabling GitBranch" >&2; exit 1; }
+        elif [ "$PIPELARK_ROLE" != scheduler ] && [ ! -e /workspace/project ]; then
           pipelark init /workspace/project
         fi
         mkdir -p /workspace/state/schedules
@@ -416,6 +424,11 @@ Resources:
           Environment:
             - Name: PIPELARK_STATE_DIR
               Value: /workspace/state
+            - !If
+              - GitEnabled
+              - Name: PIPELARK_GIT_BRANCH
+                Value: !Ref GitBranch
+              - !Ref AWS::NoValue
             - Name: PIPELARK_SCHEDULE_FILE
               Value: /workspace/state/schedules/schedule.json
             - Name: PIPELARK_ROLE
@@ -491,6 +504,11 @@ Resources:
           Environment:
             - Name: PIPELARK_STATE_DIR
               Value: /workspace/state
+            - !If
+              - GitEnabled
+              - Name: PIPELARK_GIT_BRANCH
+                Value: !Ref GitBranch
+              - !Ref AWS::NoValue
             - Name: PIPELARK_SCHEDULE_FILE
               Value: /workspace/state/schedules/schedule.json
             - Name: PIPELARK_ROLE

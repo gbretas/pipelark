@@ -487,8 +487,8 @@ pub async fn serve(project: Project) -> Result<()> {
             "Split roles require PIPELARK_SCHEDULE_FILE"
         );
         ensure!(
-            env::var_os("PIPELARK_EXECUTORS").is_some(),
-            "Split roles require PIPELARK_EXECUTORS"
+            env::var_os("PIPELARK_EXECUTORS").is_some() || crate::keys::enabled(),
+            "Split roles require PIPELARK_EXECUTORS or managed SSH"
         );
     }
     let mut runs = runs::Runs::new(limit);
@@ -502,6 +502,7 @@ pub async fn serve(project: Project) -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let port = listener.local_addr()?.port();
+    crate::source::start_watch(&project)?;
     #[cfg(unix)]
     if role == "combined"
         && let Some(store) = runs.schedule.clone()
@@ -522,6 +523,16 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/api/inspect", get(inspect))
         .route("/api/check", post(check))
         .route("/api/history", get(history))
+        .route("/api/runs/active", get(runs::active))
+        .route(
+            "/api/alerts",
+            get(crate::alerts::settings).put(crate::alerts::save),
+        )
+        .route(
+            "/api/ssh",
+            get(crate::keys::list).post(crate::keys::generate),
+        )
+        .route("/api/ssh/hosts", post(crate::keys::register))
         .route("/api/plan/{id}", get(graph))
         .route("/api/create", post(create_pipeline))
         .route("/api/block/{id}/{uuid}", get(read_block).put(save_block))
