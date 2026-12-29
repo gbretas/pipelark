@@ -93,6 +93,10 @@ Read [Security](SECURITY.md), [CI and images](docs/ci.md) and
 
 ### Retrying a block
 
+Single-process pipelines share their mutable `context` dictionary across
+blocks and attempts. Each run starts with a fresh context unless the caller
+supplies one.
+
 The worker merges project `retry_config` with the block overrides. Without
 a configured retry count it makes one attempt. The editor and terminal show
 each attempt. A timeout ends the worker and prevents downstream dispatch.

@@ -44,6 +44,9 @@ def main(project, pipeline_uuid, partition):
             repo_path=project,
             variables_dir=pipeline.variables_dir,
         )
+        run_vars = {**defaults, **variables, "execution_partition": partition}
+        if pipeline.run_pipeline_in_one_process:
+            run_vars.setdefault("context", {})
         cache = {} if pipeline.cache_block_output_in_memory else None
         print("ready", file=replies, flush=True)
         for command in commands:
@@ -64,12 +67,7 @@ def main(project, pipeline_uuid, partition):
             def execute():
                 print(metadata["attempts"], file=replies, flush=True)
                 return block.execute_sync(
-                    global_vars={
-                        **defaults,
-                        **variables,
-                        "execution_partition": partition,
-                        "retry": metadata,
-                    },
+                    global_vars={**run_vars, "retry": metadata},
                     execution_partition=partition,
                     block_run_outputs_cache=cache,
                     store_variables=cache is None,
