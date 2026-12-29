@@ -408,6 +408,10 @@ pub fn native_parameters(root: &Path, id: &str, blocks: &[Block]) -> Result<Nati
         defaults.is_null() || defaults.is_mapping(),
         "Expected a variables mapping"
     );
+    ensure!(
+        defaults.get("pipelark_scheduled_minute").is_none(),
+        "Rename reserved variable pipelark_scheduled_minute in pipeline metadata.yaml"
+    );
     let mut toolchains = HashMap::new();
     let mut executor = std::env::var("PIPELARK_DEFAULT_EXECUTOR")
         .ok()

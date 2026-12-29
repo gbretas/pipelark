@@ -18,6 +18,9 @@ pub(crate) fn reason(error: &anyhow::Error) -> &'static str {
     if message.contains("retries require the Mage runtime") {
         return "Review the retry policy on the project or block before switching runtimes.";
     }
+    if message.starts_with("Rename reserved variable pipelark_scheduled_minute") {
+        return "Rename pipelark_scheduled_minute in pipeline variables. The scheduler supplies this value.";
+    }
     for (prefix, hint) in [
         (
             "Unresolved merge conflict",

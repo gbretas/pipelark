@@ -42,6 +42,10 @@ to change schedules, deploy, run blocks or write to external destinations.
    only. Confirm project-wide retries and the runtime's `DEFAULT_EXECUTOR_TYPE`
    in the original environment. Reconstruct each trigger's `execution_date`,
    `ds`, event payload, trigger name and scheduling overrides explicitly.
+   Before Beta 10 migration, rename user-defined `pipelark_scheduled_minute`
+   in pipeline defaults, environment overrides, schedules and callers.
+   The scheduler owns this field. The Beta 10 binary can report a clean
+   source check despite a conflicting default. Check each scope separately.
    Use **Run variables** for non-secret per-run JSON overrides or
    `PIPELARK_VARIABLES` for a CLI process. For standalone projects, map a
    saved trigger with [the one-run format](../../../README.md#use-a-saved-trigger-for-one-run).
