@@ -63,6 +63,15 @@ loss, guarded worker failure and cancellation. `tests/stress_operations.py`
 rejected forged minutes on both schedule edits and manual starts through
 CLI, HTTP MCP and the stdio bridge.
 
+At `675f862` the local ARM64 Studio image also passed 22 database checks
+with disposable PostgreSQL 16 and MySQL 8.0 on loopback. In each
+`scheduled_replay` scenario in `tests/stress_databases.py`, a SQL block
+bound `%(pipelark_scheduled_minute)s`. Three Studio starts produced three
+partitions. A replay with a changed amount (99) preserved the original
+42, and the next minute recorded 84. The primary key and explicit SQL
+conflict policy produced those two rows. A correction workflow needs a
+separate policy for accepting a changed amount.
+
 In `tests/stress_split_recovery.py`, with failure holds enabled, review
 appeared after 11.67 s for a paused executor and 11.46 s for a network
 disconnect. Each remained interrupted for at least 22 s. The freeze case

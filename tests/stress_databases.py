@@ -274,6 +274,42 @@ def consume(rows):
     assert 'private_' not in json.dumps(events)
 
 
+def scheduled_replay(root):
+    sql('CREATE TABLE slots (slot BIGINT PRIMARY KEY, amount INT NOT NULL)')
+    conflict = ('ON CONFLICT (slot) DO NOTHING' if os.environ['DRIVER'] == 'postgresql'
+                else 'ON DUPLICATE KEY UPDATE amount = amount')
+    pipeline(root, 'INSERT INTO slots VALUES (%(pipelark_scheduled_minute)s, %(amount)s) ' + conflict)
+    minute = int(time.time() // 60) - 7
+    root.parent.chmod(0o700)
+    schedule = root.parent / 'schedule.json'
+    env = dict(os.environ, PIPELARK_SCHEDULE_FILE=str(schedule), TZ='UTC',
+               PIPELARK_STATE_DIR=str(root.parent / 'state'))
+    partitions = set()
+    for slot, amount in [(minute, 42), (minute, 99), (minute+1, 84)]:
+        seed = dict(enabled=True, days=list(range(7)), times=[time.strftime('%H:%M', time.gmtime(slot*60))],
+                    parameters=dict(amount=amount), last=slot, queue=dict(checked_through=slot, pending=[slot]))
+        schedule.write_text(json.dumps(dict(probe=seed)))
+        schedule.chmod(0o600)
+        server = subprocess.Popen(['pipelark', 'serve', root], env=env)
+        try:
+            for _ in range(100):
+                assert server.poll() is None
+                events = cli(root, 'history', PIPELARK_STATE_DIR=env['PIPELARK_STATE_DIR'])['events']
+                if events and events[0]['partition'] not in partitions and events[0]['state'] != 'running':
+                    break
+                time.sleep(.08)
+            else:
+                raise AssertionError('Missing terminal event after queue restore')
+            assert events[0]['state'] == 'completed' and events[0]['scheduled_minute'] == slot
+            partitions.add(events[0]['partition'])
+            assert sql('SELECT * FROM slots ORDER BY slot') == ([(minute, 42)] if slot == minute
+                                                                else [(minute, 42), (minute+1, 84)])
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+    assert len(partitions) == 3
+
+
 def exercise(driver, home):
     user, password = os.environ['APP_USER'], os.environ['APP_PASSWORD']
     os.environ.update(DRIVER=driver, PIPELARK_STATE_DIR=str(home / 'state'),
@@ -296,6 +332,7 @@ def exercise(driver, home):
                  (146, innodb_conflict), (147, exact_types), (148, limited_stock),
                  (149, masked_failure)]
 
+    cases.insert(0, ('replay', scheduled_replay))
     failed = False
     for number, scenario in cases:
         if number == 150:
