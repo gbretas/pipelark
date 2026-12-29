@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="376" viewBox="0 0 1280 376" role="img" aria-labelledby="title desc">
+  <title id="title">Pipelark — Python pipelines for you and your agents</title>
+  <desc id="desc">A teal lark banks upward over a branching flight path on a graphite sky.</desc>
+  <defs>
+    <radialGradient id="sky" cx="78%" cy="44%" r="66%">
+      <stop stop-color="#193c40"/>
+      <stop offset=".48" stop-color="#142328"/>
+      <stop offset="1" stop-color="#12171c"/>
+    </radialGradient>
+    <linearGradient id="trail" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#42cabc" stop-opacity="0"/>
+      <stop offset=".5" stop-color="#42cabc" stop-opacity=".65"/>
+      <stop offset="1" stop-color="#8dfde1" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="farWing" x1="0" y1="0" x2=".45" y2="1">
+      <stop stop-color="#5de5c9"/>
+      <stop offset=".44" stop-color="#169799"/>
+      <stop offset="1" stop-color="#09404d"/>
+    </linearGradient>
+    <linearGradient id="tail" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#57ebce"/>
+      <stop offset=".45" stop-color="#10ad9e"/>
+      <stop offset="1" stop-color="#075162"/>
+    </linearGradient>
+    <linearGradient id="breast" x1=".18" y1="1" x2=".91" y2=".22">
+      <stop stop-color="#088888"/>
+      <stop offset=".5" stop-color="#31dab6"/>
+      <stop offset="1" stop-color="#c5ffe3"/>
+    </linearGradient>
+    <linearGradient id="mantle" x1=".12" y1=".88" x2=".85" y2=".18">
+      <stop stop-color="#064952"/>
+      <stop offset=".58" stop-color="#0a9c91"/>
+      <stop offset="1" stop-color="#42efbe"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2=".9" y2="1">
+      <stop stop-color="#a2ffde"/>
+      <stop offset=".44" stop-color="#34e4bf"/>
+      <stop offset="1" stop-color="#0d968d"/>
+    </linearGradient>
+    <linearGradient id="feathers" x1="0" y1=".12" x2=".95" y2=".8">
+      <stop stop-color="#55eeca"/>
+      <stop offset=".55" stop-color="#119e9b"/>
+      <stop offset="1" stop-color="#075265"/>
+    </linearGradient>
+    <g id="node">
+      <circle r="7.5" fill="#15282d" stroke="#52cabc" stroke-width="1.5"/>
+      <circle r="3" fill="#8ffadb"/>
+    </g>
+  </defs>
+
+  <rect width="1280" height="376" rx="22" fill="url(#sky)"/>
+  <g fill="none" stroke="#75dcc9" stroke-opacity=".11">
+    <circle cx="997" cy="204" r="152"/>
+    <circle cx="997" cy="204" r="191" stroke-dasharray="2 9"/>
+    <circle cx="997" cy="204" r="237"/>
+    <circle cx="997" cy="204" r="330"/>
+  </g>
+  <g fill="none" stroke="url(#trail)" stroke-width="1.5">
+    <path d="M482 337H617Q655 337 686 306L758 234Q778 214 811 214H1014"/>
+    <path d="M632 167H659Q683 167 706 190L749 233Q773 257 800 257H934"/>
+    <path d="M634 118H669Q692 118 711 137L775 201Q788 214 811 214H1014"/>
+    <path d="M1075 228H1140Q1167 228 1187 208L1223 172Q1243 152 1270 152H1300"/>
+  </g>
+  <g opacity=".86">
+    <use href="#node" x="686" y="306"/>
+    <use href="#node" x="706" y="190"/>
+    <use href="#node" x="811" y="214"/>
+    <use href="#node" x="1187" y="208"/>
+  </g>
+
+  <!-- Far wing and forked tail -->
+  <path fill="url(#farWing)" d="M1074 135Q1052 66 943 17Q998 69 1002 105L962 77Q983 119 988 161L1016 199Z"/>
+  <path fill="#14696f" d="M1049 156Q1010 63 943 17Q1010 84 1008 155Z"/>
+  <path fill="url(#tail)" d="M984 218Q887 285 676 328Q822 329 974 273L1015 232Z"/>
+  <path fill="url(#tail)" d="M1007 229Q927 291 782 355Q956 324 1040 247Z"/>
+  <path fill="#086672" d="M1018 233Q927 302 804 326L862 300L977 241Z"/>
+
+  <!-- Body, crest and eye stripe -->
+  <path fill="url(#breast)" d="M891 283Q960 240 1029 157L1119 100L1158 110C1123 144 1136 194 1063 240Q1000 279 891 283Z"/>
+  <path fill="#e3ffec" d="M1058 233Q1115 190 1118 141L1158 110C1123 144 1136 194 1063 240Q1034 258 996 267Q1030 255 1058 233Z"/>
+  <path fill="url(#mantle)" d="M840 285C923 254 943 191 1024 145Q1070 119 1084 95L1058 74L1096 83L1079 61Q1103 76 1122 76Q1148 78 1158 106L1119 135C1076 152 1082 261 840 285Z"/>
+  <path fill="#07545d" d="M1159 105Q1137 90 1111 103Q1084 119 1063 119L1095 125L1078 138Q1127 133 1159 105Z"/>
+  <path fill="#a6ffdc" d="M1157 102Q1133 84 1111 96L1090 108Q1111 103 1123 100Q1141 96 1157 106Z"/>
+  <path fill="#ffd396" d="M1154 102L1210 87L1156 115L1141 111Z"/>
+  <path fill="#da9152" d="M1141 111L1210 87L1156 115Z"/>
+  <circle cx="1128" cy="108" r="9.5" fill="#b0ffe6"/>
+  <circle cx="1129" cy="108" r="7.4" fill="#0d2128"/>
+  <circle cx="1131" cy="105" r="2.2" fill="white"/>
+
+  <!-- Near wing -->
+  <path fill="url(#feathers)" d="M1055 187Q964 262 842 244L889 224Q833 219 795 188L846 190Q779 165 748 126L803 140Q747 112 709 70L885 107Z"/>
+  <path fill="#09787d" d="M1048 189Q946 245 842 244Q970 250 1055 187Z"/>
+  <path fill="#074957" d="M889 224Q956 208 991 193Q944 226 889 224M846 190Q912 202 957 193Q912 213 846 190M803 140Q875 169 917 170Q864 176 803 140"/>
+  <path fill="url(#wing)" d="M1055 187C1024 82 848 79 689 25C767 112 866 194 981 196Q1025 198 1055 187Z"/>
+  <path fill="#0eb29f" d="M1055 187Q960 230 805 117Q928 192 1055 187Z"/>
+  <path fill="#b5ffe1" d="M689 25C848 79 1024 82 1055 187C1003 92 843 93 689 25Z"/>
+  <path fill="#6bffd3" d="M740 65Q883 110 963 157Q886 127 740 65Z"/>
+  <path fill="#54eac4" d="M831 129Q915 162 983 175Q928 172 831 129Z"/>
+
+  <!-- Pipelark wordmark -->
+  <g fill="#f4f8f8" fill-rule="evenodd" transform="translate(84 108)">
+    <path d="M0 0H43C66 0 82 13 82 35S66 70 43 70H21V104H0ZM21 18V52H42C54 52 61 46 61 35S54 18 42 18Z"/>
+    <circle fill="#48e5bf" cx="102" cy="8" r="11.5"/>
+    <path d="M92 28H112V104H92Z"/>
+    <path d="M127 28H146V38Q154 26 171 26C191 26 206 42 206 66S191 106 171 106Q155 106 147 95V132H127ZM146 66C146 80 154 89 166 89S186 80 186 66S178 43 166 43S146 52 146 66Z"/>
+    <path d="M290 72H234Q236 90 254 90Q267 90 272 80L289 86Q280 106 253 106C230 106 214 90 214 66C214 42 230 26 253 26C278 26 292 45 290 72ZM234 58H270Q269 42 253 42Q237 42 234 58Z"/>
+    <path d="M302 -2H322V104H302Z"/>
+    <path d="M336 49Q341 26 371 26Q404 26 404 56V104H385V95Q377 106 360 106C344 106 333 97 333 83Q333 63 360 59L384 56V54Q384 42 370 42Q357 42 355 53ZM384 70L365 73Q353 75 353 82Q353 91 365 91Q384 91 384 74Z"/>
+    <path d="M418 28H437V42Q444 25 464 27V47Q438 44 438 71V104H418Z"/>
+    <path d="M475 -2H495V59L523 28H547L517 60L549 104H525L503 74L495 82V104H475Z"/>
+  </g>
+  <text x="84" y="290" fill="#c1d5d6" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="30" letter-spacing="-.4">Python pipelines for you and your agents.</text>
+</svg>
