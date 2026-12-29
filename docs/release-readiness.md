@@ -80,3 +80,24 @@ binary with its matching pre-upgrade state in a separate workspace. The
 preview tag predates the durable queue. Reconcile pending and uncertain
 starts before enabling a scheduler. Never run both controllers against
 the same project inputs during rollback.
+
+## Recovery evidence after RC1
+
+Revision [0b8faf8](https://github.com/gbretas/pipelark/commit/0b8faf85bcd75b7af49b48f6f2ce85e5da551dcb)
+passed [CI](https://github.com/gbretas/pipelark/actions/runs/52550990165)
+and [commit checks](https://github.com/gbretas/pipelark/actions/runs/52550990065).
+These results apply to the source revision above. The RC1 downloads predate
+the PostgreSQL deadline and the additional schedule history field.
+
+| Exercise | Observations on disposable data |
+| --- | --- |
+| [Scheduled writes](../tests/stress_partial_write.py) | A delayed loader committed one SQLite row before worker loss or controller loss. Each restart retained one row after another scheduling pass. Studio HTTP, CLI and MCP agreed on partition and scheduled minute. Worker loss produced a failure. Controller loss left only a start event. |
+| [PostgreSQL 17](../tests/stress_recovery.py) | A revoked write grant produced two warnings without extra events. An unavailable server was detected in 3.21 s. An active query stalled after connecting was bounded at 7.00 s. Restoring the two-event dump and reading it back took 0.22 s. Both events and the writer grants survived. The restored database accepted a new partition independently. |
+| [Secret rotation](../tests/stress_rotation.py) | Eight cases passed, including 12 concurrent writers, 80 vault rotations and 80 file rotations using synthetic values. Provider responses were simulated. |
+| [Chromium](../tests/stress_ui.mjs) | 20 scenarios passed on macOS with four runs, including cancellation, schedule defaults, concurrent tabs and history navigation. |
+| [Mage replay](../benchmarks/parity.py) | Both engines matched expected results across 13 offline cases. Duplicate handling was implemented by the sample transform. |
+
+A single queued minute and a two-event backup do not establish exactly-once
+delivery or recovery objectives. A controller crash may leave a worker alive.
+Reconcile the destination before starting a replacement. No hosted warehouse,
+live identity rotation, production snapshot or fleet failover was tested.

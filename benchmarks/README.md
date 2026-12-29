@@ -28,7 +28,8 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/pyt
 ## Method
 
 - Apple M4 Pro, macOS 27.0.1 arm64, CPython 3.11.18, Mage AI 0.9.78,
-  Pipelark native release build at `f27c1a2`. Both CLIs use the same Python environment.
+  Pipelark native release build at `0b8faf8`. Both CLIs use the same Python environment.
+  This revision syncs local history to disk before returning.
 - Each trial creates a fresh project before the timer starts. Both receive
   the same four Python blocks and metadata, including single-process execution
   and in-memory caching flags. The commands are `pipelark run PROJECT orders`
@@ -63,7 +64,7 @@ sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/pyt
 ```
 
 [The comparison](parity.py) ran 13 synthetic cases against the native
-engine at `6af1c4d` and Mage AI 0.9.78. Each engine ran the same four-block
+engine at `0b8faf8` and Mage AI 0.9.78. Each engine ran the same four-block
 graph in a separate disposable project with its own output file. Both
 matched the expected results in all 13 cases.
 

@@ -44,19 +44,19 @@ Python and the tools for the languages you select.
 ## CLI benchmarks
 
 How long does it take to run four Python blocks from a fresh terminal process?
-On an Apple M4 Pro, Pipelark reached the first block in **about 27 ms**.
+On an Apple M4 Pro, Pipelark reached the first block in **about 33 ms**.
 Both CLIs produced the same verified sum and even-number count.
 
 | Input | Pipelark native | Mage AI 0.9.78 | Mage time ÷ Pipelark time |
 | --- | ---: | ---: | ---: |
-| 100 integers | 30.68 ms | 1,218.93 ms | 39.7× |
-| 100,000 integers | 34.17 ms | 1,245.91 ms | 36.5× |
-| 5,000,000 integers | 186.22 ms | 2,048.15 ms | 11.0× |
+| 100 integers | 45.59 ms | 1,259.15 ms | 27.6× |
+| 100,000 integers | 47.64 ms | 1,259.59 ms | 26.4× |
+| 5,000,000 integers | 196.61 ms | 1,909.38 ms | 9.7× |
 
 Median wall time across six runs after one warm-up per CLI, using Python
 3.11.18. Startup accounts for most of the gap. On five million integers,
-the median time from loader entry through process exit was **159.19 ms**
-for Pipelark and **842.18 ms** for Mage, including shutdown. These local jobs
+the median time from loader entry through process exit was **163.59 ms**
+for Pipelark and **814.06 ms** for Mage, including shutdown. These local jobs
 do not measure production throughput or performance on a running server.
 
 [Reproduce the benchmark](benchmarks/README.md) · [Raw timings](benchmarks/cli-results.txt)
