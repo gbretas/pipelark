@@ -10,6 +10,16 @@ Parameters:
   OperatorSecurityGroupId:
     Type: AWS::EC2::SecurityGroup::Id
     Description: Dedicated security group of the trusted Session Manager forwarding host.
+  MySQLSecurityGroupId:
+    Type: String
+    Default: ''
+    Description: Optional destination security group for worker connections to MySQL on TCP 3306.
+    AllowedPattern: '(|sg-([a-f0-9]{8}|[a-f0-9]{17}))'
+  PostgreSQLSecurityGroupId:
+    Type: String
+    Default: ''
+    Description: Optional destination security group for worker connections to PostgreSQL on TCP 5432.
+    AllowedPattern: '(|sg-([a-f0-9]{8}|[a-f0-9]{17}))'
   RepositoryName:
     Type: String
     Description: Existing private ECR repository in this account and Region.
@@ -63,6 +73,10 @@ Rules:
 Conditions:
   GitEnabled: !Not [!Equals [!Ref GitBranch, '']]
   Split: !Equals [!Ref Topology, split]
+  MySQLEnabled: !Not [!Equals [!Ref MySQLSecurityGroupId, '']]
+  PostgreSQLEnabled: !Not [!Equals [!Ref PostgreSQLSecurityGroupId, '']]
+  DatabaseEnabled: !Or [!Condition MySQLEnabled, !Condition PostgreSQLEnabled]
+  CombinedDatabase: !And [!Condition DatabaseEnabled, !Not [!Condition Split]]
 
 Mappings:
   Commands:
@@ -101,6 +115,28 @@ Resources:
     Properties:
       GroupDescription: EFS mount target for Pipe Studio
       VpcId: !Ref VpcId
+
+  DatabaseClientSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: DatabaseEnabled
+    Properties:
+      GroupDescription: Private database access for the task running pipeline blocks
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - !If
+          - MySQLEnabled
+          - IpProtocol: tcp
+            FromPort: 3306
+            ToPort: 3306
+            DestinationSecurityGroupId: !Ref MySQLSecurityGroupId
+          - !Ref AWS::NoValue
+        - !If
+          - PostgreSQLEnabled
+          - IpProtocol: tcp
+            FromPort: 5432
+            ToPort: 5432
+            DestinationSecurityGroupId: !Ref PostgreSQLSecurityGroupId
+          - !Ref AWS::NoValue
 
   StudioSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -603,7 +639,10 @@ Resources:
       NetworkConfiguration:
         AwsvpcConfiguration:
           AssignPublicIp: DISABLED
-          SecurityGroups: [!GetAtt StudioSecurityGroup.GroupId, !GetAtt ControllerSecurityGroup.GroupId]
+          SecurityGroups:
+            - !GetAtt StudioSecurityGroup.GroupId
+            - !GetAtt ControllerSecurityGroup.GroupId
+            - !If [CombinedDatabase, !GetAtt DatabaseClientSecurityGroup.GroupId, !Ref AWS::NoValue]
           Subnets: [!Ref PrivateSubnetId]
 
   ExecutorService:
@@ -628,7 +667,9 @@ Resources:
       NetworkConfiguration:
         AwsvpcConfiguration:
           AssignPublicIp: DISABLED
-          SecurityGroups: [!GetAtt ExecutorSecurityGroup.GroupId]
+          SecurityGroups:
+            - !GetAtt ExecutorSecurityGroup.GroupId
+            - !If [DatabaseEnabled, !GetAtt DatabaseClientSecurityGroup.GroupId, !Ref AWS::NoValue]
           Subnets: [!Ref PrivateSubnetId]
 
   SchedulerService:
@@ -665,6 +706,10 @@ Outputs:
   ExecutorServiceName:
     Condition: Split
     Value: !GetAtt ExecutorService.Name
+  DatabaseClientSecurityGroupId:
+    Condition: DatabaseEnabled
+    Description: Allow this source on the configured database ports in the destination security groups.
+    Value: !GetAtt DatabaseClientSecurityGroup.GroupId
   FileSystemId:
     Value: !Ref Storage
   LogGroup:

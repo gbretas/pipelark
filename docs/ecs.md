@@ -50,6 +50,35 @@ Use the same AWS account and Region for all resources.
   role creation and passing those roles to ECS. Operators need stack output
   access, ECS task listing and inspection, and permission to start the tunnel.
 
+## Optional private databases
+
+Use the [VPC resolver and private routes](networking.md#amazon-ecs) to reach
+the database hostname from the task subnet. The stack adds no database
+access by default. To enable it, add one or both parameters to
+`--parameter-overrides` in [Review and deploy](#review-and-deploy).
+
+| Parameter | Existing destination security group | Allowed outbound traffic |
+| --- | --- | --- |
+| `MySQLSecurityGroupId` | MySQL server or proxy | TCP 3306 |
+| `PostgreSQLSecurityGroupId` | PostgreSQL server or proxy | TCP 5432 |
+
+For example, add `MySQLSecurityGroupId=sg-0123456789abcdef1` for MySQL
+alone. Use a group dedicated to that destination. The rule covers every
+network interface in the group. The stack attaches a separate client group
+to the combined task or just the split executor. Web and scheduler in
+split mode receive no database rules.
+
+After deployment, allow the matching TCP port on each database group
+from the stack output `DatabaseClientSecurityGroupId`. The stack leaves
+these inbound rules under the database owner's control. Remove those
+references before clearing the last database parameter or deleting the
+stack, since [references can prevent group deletion](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteSecurityGroup.html).
+
+Install [SQL drivers](connections.md) in the image that runs blocks and
+configure aliases and [secret references](secrets.md) for its worker account.
+In split mode, SSH sessions do not inherit the task environment. The
+template provisions neither database credentials nor database IAM grants.
+
 ## Publish the image
 
 From the checkout, replace the sample values. Use an unused tag for every

@@ -7,10 +7,10 @@ in development and production without changing its SQL or metadata.
 ## Configure a connection
 
 Set `PIPELARK_CONNECTIONS` to a JSON object before starting `pipelark run`,
-`pipelark serve` or the MCP server. Each entry has exactly two fields.
-`driver` selects the adapter and `env` names the environment variable that
-holds its connection settings. Only the aliases used by the pipeline need
-to be configured.
+`pipelark serve` or the MCP server. Each alias requires a `driver` and an `env`
+variable name pointing to its connection settings. PostgreSQL and MySQL also
+accept an optional boolean [`reuse`](#reuse-a-session-within-one-run).
+Only the aliases used by the pipeline need to be configured.
 
 ```sh
 export PIPELARK_CONNECTIONS='{
@@ -29,7 +29,7 @@ by `PIPELARK_PYTHON`. SQLite works with Python's standard library.
 | --- | --- | --- |
 | `sqlite` | [sqlite3](https://docs.python.org/3.11/library/sqlite3.html) | Absolute file path or `:memory:`. A missing file can be created. Each in-memory database lasts one block. |
 | `postgresql` | [Psycopg 3](https://www.psycopg.org/psycopg3/docs/basic/usage.html) (`psycopg[binary]`) | PostgreSQL connection URI or libpq connection string. |
-| `mysql` | [PyMySQL](https://pymysql.readthedocs.io/en/latest/modules/connections.html) | JSON object with nonblank strings for `host`, `user`, `password` and `database`. Optional fields are an integer `port` from 1 to 65535 and a nonblank CA certificate path in `ssl_ca`. Providing the CA enables certificate and hostname verification. |
+| `mysql` | [PyMySQL](https://pymysql.readthedocs.io/en/latest/modules/connections.html) | JSON object with nonblank strings for `host`, `user`, `password` and `database`. Optional fields include an integer `port` from 1 to 65535, `ssl_ca` and [timeouts](#private-dns-tls-and-timeouts). |
 | `bigquery` | [Google Cloud BigQuery](https://docs.cloud.google.com/python/docs/reference/bigquery/latest) (`google-cloud-bigquery>=3.14`) | [JSON options](#bigquery) with a billing project and a per-query byte limit. The worker supplies the identity. |
 | `sqlalchemy` | [SQLAlchemy](https://docs.sqlalchemy.org/en/20/core/engines.html) plus a synchronous dialect and driver | SQLAlchemy URL for the installed dialect. Use this adapter for other databases. |
 
@@ -39,6 +39,65 @@ Inject the referenced values through the deployment environment or use
 Keep credentials out of Git, block files, run variables and the alias map.
 Use `serve PROJECT` for a configured workspace. The isolated `local` command
 clears inherited connection settings. Run history has [separate storage](agent-storage.md).
+
+## Reuse a session within one run
+
+By default each SQL block opens a fresh connection. For many short queries
+against one PostgreSQL or MySQL database, set `reuse` to `true` on that alias
+to avoid repeated connection setup and authentication.
+
+```sh
+export PIPELARK_CONNECTIONS='{
+  "warehouse": {"driver": "postgresql", "env": "WAREHOUSE_DSN", "reuse": true},
+  "orders": {"driver": "mysql", "env": "ORDERS_OPTIONS", "reuse": true}
+}'
+```
+
+The native worker connects on first use and closes the session at the end of
+the run, including when a later block fails. Each alias has its own session,
+even if two aliases point to the same database. Concurrent runs use separate
+workers. Allow one open connection per reused alias per active run.
+
+Each block gets a new cursor and commits independently. Session settings such
+as the current role or time zone can persist across blocks. Leave `reuse` off
+when each block needs a clean session or long gaps can exceed an idle timeout.
+If a query or commit fails, the worker attempts a rollback, discards the
+connection and stops. It never replays the SQL. If the connection drops
+during a commit, check the database before retrying the run.
+
+## Private DNS, TLS and timeouts
+
+Use a private database hostname that resolves from the worker and matches the
+server certificate. Check routing, firewall rules and access to the CA file
+from the actual executor, including remote workers and containers.
+
+**PostgreSQL.** Include [libpq options](https://www.postgresql.org/docs/current/libpq-connect.html)
+in the DSN. For example, these settings verify the certificate and hostname,
+allow five seconds to connect per address and set [server time limits](https://www.postgresql.org/docs/current/runtime-config-client.html)
+of 30 seconds per statement and three seconds per lock acquisition.
+
+```text
+host=warehouse.internal dbname=sales user=reader sslmode=verify-full sslrootcert=/run/secrets/db-ca.pem connect_timeout=5 options='-c statement_timeout=30s -c lock_timeout=3s'
+```
+
+**MySQL.** Add the following fields to the JSON object in `ORDERS_OPTIONS`.
+`ssl_ca` accepts a nonblank CA certificate path and enables certificate and
+hostname verification. [Require encrypted connections](https://dev.mysql.com/doc/refman/8.4/en/using-encrypted-connections.html)
+on the server as well.
+
+```json
+{
+  "ssl_ca": "/run/secrets/db-ca.pem",
+  "connect_timeout": 5,
+  "read_timeout": 30,
+  "write_timeout": 10
+}
+```
+
+The three optional timeouts apply to socket operations. Use positive numbers
+in seconds up to 31,536,000. A read timeout can leave a query running on the
+server. For either driver, leave room in `PIPELARK_BLOCK_LIMIT` for DNS,
+connection setup, results and cleanup.
 
 ## Bind values
 
@@ -148,8 +207,8 @@ without a result set or a reported count returns `{"rowcount": -1}`.
 The native worker reuses the parsed alias map while `PIPELARK_CONNECTIONS`
 is unchanged. It resolves each referenced variable, checks MySQL and BigQuery
 option types and imports drivers before the first block runs. Empty SQL files and
-files containing a NUL byte stop the run at this stage. It opens a fresh
-connection when each SQL block starts. A plan does not verify credentials,
+files containing a NUL byte stop the run at this stage. The worker opens
+connections only during execution. A plan does not verify credentials,
 connectivity or SQL syntax.
 
 - The worker loads the entire result into memory. Limit large queries.

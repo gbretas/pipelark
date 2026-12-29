@@ -265,8 +265,12 @@ def consume(rows):
     assert 'private_log' in logs
     events = sql('SELECT event FROM pipelark_events WHERE project=%s', str(root))
     fields = {'pipeline', 'partition', 'state', 'revision', 'completed', 'block',
-              'attempts', 'timestamp_ms', 'duration_ms'}
+              'attempts', 'timestamp_ms', 'duration_ms', 'scheduled_minute', 'blocks', 'stage_ms'}
     assert len(events) == 2 and all(set(row) == fields for row, in events)
+    for event, in events:
+        assert event['blocks'] == ['step0', 'step1'] and event['scheduled_minute'] is None
+        assert len(event['stage_ms']) == event['completed']
+        assert all(type(ms) is int and ms >= 0 for ms in event['stage_ms'])
     assert 'private_' not in json.dumps(events)
 
 
@@ -354,7 +358,7 @@ def database(driver, drivers):
         return docker(*run, '-i', '--network', 'container:' + cid,
                       '--mount', f'type=bind,source={drivers},target=/drivers,readonly',
                       '-e', 'APP_USER', '-e', 'APP_PASSWORD', '-e', 'PYTHONPATH=/drivers',
-                      '--entrypoint', 'python', 'pipelark:stress75', '-', driver,
+                      '--entrypoint', 'python', os.environ.get('PIPELARK_TEST_IMAGE', 'pipelark:stress75'), '-', driver,
                       input=Path(__file__).read_text()).returncode
     finally:
         docker('stop', '-t', '5', cid, stdout=subprocess.DEVNULL, check=True)

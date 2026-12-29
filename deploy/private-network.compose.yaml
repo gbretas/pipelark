@@ -1,0 +1,4 @@
+services:
+  pipelark:
+    dns:
+      - "${PIPELARK_DNS_SERVER:?Set PIPELARK_DNS_SERVER to a reachable private resolver IP}"

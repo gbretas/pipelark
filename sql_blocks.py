@@ -25,17 +25,19 @@ def _sql_connection(block):
         raise ValueError('SQL blocks require a configuration.connection alias')
     registry = _sql_registry(os.environ.get('PIPELARK_CONNECTIONS', '{}'))
     spec = registry.get(alias) if isinstance(registry, dict) else None
-    if not isinstance(spec, dict) or spec.keys() != {'driver', 'env'}:
-        raise ValueError('Expected a PIPELARK_CONNECTIONS entry with only driver and env')
+    if not isinstance(spec, dict) or spec.keys() - {'reuse'} != {'driver', 'env'}:
+        raise ValueError('Expected driver, env and optional reuse in PIPELARK_CONNECTIONS')
     driver, name = spec['driver'], spec['env']
     if driver not in ('sqlite', 'postgresql', 'mysql', 'sqlalchemy', 'bigquery'):
         raise ValueError('Unsupported SQL driver in PIPELARK_CONNECTIONS')
+    if 'reuse' in spec and (driver not in ('postgresql', 'mysql') or type(spec['reuse']) is not bool):
+        raise ValueError('Expected a boolean reuse option for PostgreSQL or MySQL only')
     if not isinstance(name, str) or not name.isascii() or not name.isidentifier():
         raise ValueError('Expected an environment variable name for the SQL connection')
     value = os.environ.get(name)
     if not value or not value.strip():
         raise ValueError('Missing SQL connection environment variable')
-    return driver, value
+    return driver, value, alias if spec.get('reuse') else None
 
 
 def _sql_rows(columns, rows):
@@ -57,21 +59,42 @@ def _sql_closing(resource):
         resource.close()
 
 
-def _sql_execute(connect, statement, params):
-    with _sql_closing(connect()) as connection:
-        try:
-            with _sql_closing(connection.cursor()) as cursor:
-                cursor.execute(statement, params)
-                if cursor.description is None:
-                    result = {'rowcount': cursor.rowcount}
-                else:
-                    result = _sql_rows([col[0] for col in cursor.description], cursor)
-            connection.commit()
-            return result
-        except Exception:
+@contextmanager
+def sql_sessions():
+    sessions = {}
+    try:
+        yield sessions
+    finally:
+        while sessions:
+            _, connection = sessions.popitem()
             with suppress(Exception):
-                connection.rollback()
-            raise
+                connection.close()
+
+
+def _sql_execute(connect, statement, params, *, sessions=None, alias=None):
+    reuse = sessions is not None and alias is not None
+    connection = sessions.pop(alias, None) if reuse else None
+    if connection is None:
+        connection = connect()
+    try:
+        with _sql_closing(connection.cursor()) as cursor:
+            cursor.execute(statement, params)
+            if cursor.description is None:
+                result = {'rowcount': cursor.rowcount}
+            else:
+                result = _sql_rows([col[0] for col in cursor.description], cursor)
+        connection.commit()
+    except BaseException:
+        with suppress(Exception):
+            connection.rollback()
+        with suppress(Exception):
+            connection.close()
+        raise
+    if reuse:
+        sessions[alias] = connection
+    else:
+        connection.close()
+    return result
 
 
 def _bigquery_runner(value, statement):
@@ -135,7 +158,7 @@ def _bigquery_runner(value, statement):
     return run
 
 
-def _sql_runner(driver, value, statement):
+def _sql_runner(driver, value, statement, sessions=None, alias=None):
     if driver == 'sqlite':
         import sqlite3
         if value != ':memory:' and not Path(value).is_absolute():
@@ -153,7 +176,8 @@ def _sql_runner(driver, value, statement):
         except ValueError:
             raise ValueError('Expected MySQL connection options as JSON') from None
         fields = ['host', 'user', 'password', 'database']
-        if not isinstance(options, dict) or options.keys() - set(fields) - {'port', 'ssl_ca'}:
+        timeouts = {'connect_timeout', 'read_timeout', 'write_timeout'}
+        if not isinstance(options, dict) or options.keys() - set(fields) - {'port', 'ssl_ca'} - timeouts:
             raise ValueError('Expected a MySQL options object with supported fields only')
         if 'ssl_ca' in options:
             fields.append('ssl_ca')
@@ -165,6 +189,10 @@ def _sql_runner(driver, value, statement):
         port = options.get('port', 3306)
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError('Expected an integer MySQL port between 1 and 65535')
+        for key in timeouts & options.keys():
+            seconds = options[key]
+            if type(seconds) not in (int, float) or not 0 < seconds <= 31_536_000:
+                raise ValueError(f'Expected MySQL {key} in seconds above 0 and at most 31536000')
         connect = partial(pymysql.connect, **options)
     else:
         from sqlalchemy import create_engine, text
@@ -183,18 +211,18 @@ def _sql_runner(driver, value, statement):
                 return _sql_rows(list(result.keys()), result)
         return run
 
-    return partial(_sql_execute, connect, statement)
+    return partial(_sql_execute, connect, statement, sessions=sessions, alias=alias)
 
 
-def prepare_sql(path, block):
-    driver, value = _sql_connection(block)
+def prepare_sql(path, block, sessions=None):
+    driver, value, alias = _sql_connection(block)
     statement = path.read_text(encoding='utf-8').strip()
     if '\0' in statement:
         raise ValueError(f'{path.name} contains a NUL byte')
     if not statement:
         raise ValueError('Expected a nonempty SQL block')
     try:
-        run = _sql_runner(driver, value, statement)
+        run = _sql_runner(driver, value, statement, sessions, alias)
     except ImportError:
         packages = {'postgresql': 'psycopg', 'mysql': 'PyMySQL', 'sqlite': 'sqlite3',
                     'bigquery': 'google-cloud-bigquery>=3.14'}

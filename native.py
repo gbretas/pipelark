@@ -210,7 +210,7 @@ def execute_external(root, path, language, tool, inputs, variables):
         raise ValueError(f'{path.name} must write one JSON value to stdout. Log to stderr.') from None
 
 
-def prepare_block(root, block, toolchains, parents):
+def prepare_block(root, block, toolchains, parents, sessions=None):
     kind, uuid = block['type'], block['uuid']
     language = block.get('language') or 'python'
     if language not in LANGUAGES:
@@ -226,7 +226,7 @@ def prepare_block(root, block, toolchains, parents):
     if language == 'python':
         return prepare_python(path, block, parents, root)
     if language == 'sql':
-        return prepare_sql(path, block)
+        return prepare_sql(path, block, sessions)
     if language in ('go', 'rust') and language in toolchains:
         tool = pinned_tool(language, toolchains[language])
     else:
@@ -310,29 +310,31 @@ def main(project, pipeline, partition):
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
     if '__pipelark_trigger' in variables:
         raise ValueError('Saved triggers require the Mage runtime')
-    runners = {key: prepare_block(root, blocks[key], toolchains, parents) for key, parents in inputs}
-    remaining = Counter(parent for _, parents in inputs for parent in parents)
-    cache = {}
-    context = variables.get('context', {})
-    print('ready', file=replies, flush=True)
-    for key, parents in inputs:
-        if json.loads(commands.readline()) != key:
-            raise ValueError('Block order changed')
-        print(1, file=replies, flush=True)
-        kwargs = variables
-        if (blocks[key].get('language') or 'python') == 'python':
-            kwargs = dict(variables, pipeline_uuid=pipeline, block_uuid=key, repo_path=str(root),
-                          execution_partition=partition, configuration=blocks[key].get('configuration') or {},
-                          context=context, retry={'attempts': 1})
-        value = runners[key]([cache[p] for p in parents], kwargs)
-        if remaining[key]:
-            cache[key] = value
-        del value
-        for parent in parents:
-            remaining[parent] -= 1
-            if not remaining[parent]:
-                del cache[parent]
-        print('done', file=replies, flush=True)
+    with sql_sessions() as sessions:
+        runners = {key: prepare_block(root, blocks[key], toolchains, parents, sessions)
+                   for key, parents in inputs}
+        remaining = Counter(parent for _, parents in inputs for parent in parents)
+        cache = {}
+        context = variables.get('context', {})
+        print('ready', file=replies, flush=True)
+        for key, parents in inputs:
+            if json.loads(commands.readline()) != key:
+                raise ValueError('Block order changed')
+            print(1, file=replies, flush=True)
+            kwargs = variables
+            if (blocks[key].get('language') or 'python') == 'python':
+                kwargs = dict(variables, pipeline_uuid=pipeline, block_uuid=key, repo_path=str(root),
+                              execution_partition=partition, configuration=blocks[key].get('configuration') or {},
+                              context=context, retry={'attempts': 1})
+            value = runners[key]([cache[p] for p in parents], kwargs)
+            if remaining[key]:
+                cache[key] = value
+            del value
+            for parent in parents:
+                remaining[parent] -= 1
+                if not remaining[parent]:
+                    del cache[parent]
+            print('done', file=replies, flush=True)
 
 
 if __name__ == '__main__':
