@@ -611,3 +611,85 @@ The containers shared a Docker host. The interruption test leaves the
 supervisor runnable and does not model a frozen host. Neither the benchmark
 nor the heartbeat prevents duplicate writes at an arbitrary destination.
 Independent hosts, EFS locks and actual workload equivalence remain open.
+
+## Beta 10 evidence
+
+[Beta 10](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.10)
+targets `17d85974a0c724d01f3971776bf97f35db39c265`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52588911428)
+and [commit checks](https://github.com/gbretas/pipelark/actions/runs/52588911316)
+passed. The clean checkout produced the Mac release executable and separate
+Linux ARM64 Studio and executor images.
+
+- **Recovery.** With review holds enabled, the network and frozen-worker
+  scenarios exposed a review after 11.28 s and 11.72 s respectively.
+  The disconnected worker left one row at 22 s. The frozen case used a
+  destination constraint. Each ran the next scheduled minute once after
+  acknowledgment. Web, executor and scheduler loss also passed. Restoring
+  a stale queue against SQLite caused two attempts for one minute, with
+  one committed delivery protected by the unique key.
+- **Access and scheduling.** The one-slot exercise queued two pending
+  minutes. A viewer could not pause a pipeline. The permitted pause,
+  resume and restart left four matched events. A missing secret failed
+  without disclosing its value.
+- **Git and agents.** All 20 SSH cases passed. Read-only access prevented
+  publication. Revocation prevented both fetch and push. Following key
+  rotation, sync recovered from an interrupted post-push fetch without a
+  second publication. Revert restored the original source. The MCP SDK
+  exercised 20 cases in each of standalone and bridged mode.
+- **Studio and migration.** The browser exercised 20 scenarios and four
+  runs including failure and cancellation. Thirteen comparisons against
+  Mage 0.9.78 and 20 synthetic migration scenarios passed. Review the
+  [unsupported settings](../README.md#coming-from-mage) before cutover.
+- **Transfers.** Across 56 fresh CLI invocations the
+  [PostgreSQL to MySQL benchmark](../benchmarks/README.md#postgresql-to-mysql)
+  verified order contents and audits. The initial load took 706 ms vs
+  1,642 ms overall and 258 ms vs 267 ms from source open to destination
+  close. These single-host medians include no durable disk or WAN latency.
+
+[Packaging](https://github.com/gbretas/pipelark/actions/runs/52589513358)
+passed on macOS ARM64 and Ubuntu 24.04 ARM64 and x86-64. The three
+downloaded archives matched their SHA-256 files. Regenerating the installer
+produced identical bytes. A temporary Apple Silicon install and the Ubuntu
+ARM64 archive passed version and missing-secret checks for CLI, Studio and
+MCP. Both platforms retained the paused schedule, parameters and six events
+across Beta 9, Beta 10 recovery mode, normal operation and rollback to Beta 9.
+The Mac install passed the 20 browser scenarios again. The downloaded
+Ubuntu ARM64 worker passed 20 SSH cases. Review appeared 11.60 s after
+disconnecting the network and the destination contained one row at 22 s.
+
+The Ubuntu ARM64 package with Python 3.12.3 passed the 22 database cases
+above plus two interrupted-session cases added after tagging. In each
+disposable database the test terminated its own reused connection after
+committing stage one. The second SQL write failed without replay. A new
+run opened a fresh session and completed both stages. The new run also
+repeated stage one, as expected for an unguarded insert. Use a destination
+key or reconcile before retrying. PostgreSQL used psycopg 3.3.11 and
+MySQL used PyMySQL 1.2.4. The SQLite partial-write checks also passed.
+
+### Two-VM interruption drill
+
+Two disposable ARM64 QEMU guests ran Ubuntu 24.04 userspace, separate
+Linux 6.8 kernels and independent RAM filesystems on the same Mac. A
+private socket connected their virtual NICs without a routed uplink.
+Each used the downloaded Beta 10 Linux ARM64 binary. The controller pinned
+the disposable SSH host key. The worker used the forced command.
+
+1. Run the four-block synthetic pipeline remotely and check the 42 USD
+   summary. On the next run, have the worker write one marker, sleep 20 s
+   and write a second marker. Use no uniqueness constraint.
+2. With both guests healthy, the second marker appeared by 23 s and the
+   controller reported successful completion.
+3. On fresh boots, terminate the controller VM immediately after the
+   first marker. The surviving guest saw only one marker at 23 s in
+   each of two trials.
+4. On another fresh boot, terminate the executor VM after its first
+   marker. The CLI failed after 11.33 s with an unconfirmed remote block
+   and requested reconciliation before retry. No automatic retry occurred.
+
+This checks separate kernels and process loss. RAM markers cannot establish
+durability. The exercise does not cover separate physical hosts, shared
+filesystem locking, EFS failover or external transactions. No production
+cutover was performed. Apply the [per-pipeline gates](#production-cutover-per-pipeline)
+with a named operator, an agreed recovery objective and representative
+inputs before changing a live schedule.

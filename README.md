@@ -99,17 +99,17 @@ instances. We checked every order after every run, including refunds, nulls
 and out-of-order revisions. Replaying the changes left all 55,000 orders
 intact. The sample uses a version-aware upsert.
 
-| Batch | Pipelark Beta 9 | Mage AI 0.9.78 | Mage time ÷ Pipelark time |
+| Batch | Pipelark Beta 10 | Mage AI 0.9.78 | Mage time ÷ Pipelark time |
 | --- | ---: | ---: | ---: |
-| 50,000 initial orders | 738 ms | 1,682 ms | 2.28× |
-| 20,000 changes | 576 ms | 1,476 ms | 2.56× |
-| Same changes again | 547 ms | 1,493 ms | 2.73× |
-| Empty partition | 515 ms | 1,378 ms | 2.67× |
+| 50,000 initial orders | 706 ms | 1,642 ms | 2.33× |
+| 20,000 changes | 556 ms | 1,489 ms | 2.68× |
+| Same changes again | 539 ms | 1,460 ms | 2.71× |
+| Empty partition | 488 ms | 1,412 ms | 2.89× |
 
 These are median **fresh CLI** times over six runs after warm-up. Most
 of the gap was outside the database work. From opening the source through
-closing the destination, the initial load took **260 ms vs 270 ms**.
-On the empty batch Mage was slightly faster in that interval, 27 ms vs
+closing the destination, the initial load took **258 ms vs 267 ms**.
+On the empty batch Mage was slightly faster in that interval, 28 ms vs
 31 ms. Both databases used memory-backed storage on one Docker host.
 [Method and phase timings](benchmarks/README.md#postgresql-to-mysql) · [Raw samples](benchmarks/transfer-results.txt)
 
@@ -193,7 +193,7 @@ in the project and override them in a pipeline. Use local files, a mounted
 volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
 **Upgrading SSH workers from Beta 8?** Deploy workers before controllers.
-The Beta 9 controller checks for [heartbeat support](docs/executors.md#lost-controller-connection)
+Since Beta 9, the controller checks for [heartbeat support](docs/executors.md#lost-controller-connection)
 before starting the first remote block. Beta 8 binaries lack this protection.
 
 | Setup | Best fit | Cost to consider |
@@ -206,8 +206,9 @@ before starting the first remote block. Beta 8 binaries lack this protection.
 
 ## Quickstart
 
-**[Download the Beta 9 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.9)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 10 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.10)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
+[Upgrading to Beta 10?](docs/install.md#upgrading-to-beta-10) Check for the newly reserved `pipelark_scheduled_minute` parameter before resuming schedules.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
 To build from source on macOS or Linux, use Git, stable Rust, a C compiler and Python 3.11.

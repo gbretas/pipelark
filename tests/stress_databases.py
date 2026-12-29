@@ -274,6 +274,40 @@ def consume(rows):
     assert 'private_' not in json.dumps(events)
 
 
+def interrupted_session(root):
+    pg = os.environ['DRIVER'] == 'postgresql'
+    session = 'pg_backend_pid()' if pg else 'CONNECTION_ID()'
+    sql('CREATE TABLE writes (stage INT, session_id BIGINT)')
+    cut = """@transformer
+def interrupt(rows):
+    import json, os
+    from contextlib import closing
+    if not os.environ.get('CUT_SESSION'):
+        return 1
+    sid = int(rows[0]['session_id'])
+    if os.environ['DRIVER'] == 'postgresql':
+        import psycopg
+        with psycopg.connect(os.environ['DB']) as db:
+            assert db.execute('SELECT pg_terminate_backend(%s, 3000)', (sid,)).fetchone()[0]
+    else:
+        import pymysql
+        with closing(pymysql.connect(**json.loads(os.environ['DB']))) as db:
+            db.cursor().execute('KILL CONNECTION %s', (sid,))
+    return 1
+"""
+    pipeline(root, f'INSERT INTO writes VALUES (1, {session})',
+             f'SELECT {session} AS session_id', cut, f'INSERT INTO writes VALUES (2, {session})')
+    registry = json.loads(os.environ['PIPELARK_CONNECTIONS'])
+    registry['db']['reuse'] = True
+    settings = dict(PIPELARK_CONNECTIONS=json.dumps(registry))
+    cli(root, 'run', 'probe', error=os.environ['DRIVER']+' block failed', CUT_SESSION='1', **settings)
+    first = sql('SELECT stage, session_id FROM writes')
+    assert len(first) == 1 and first[0][0] == 1
+    cli(root, 'run', 'probe', **settings)
+    assert sql('SELECT stage, COUNT(*) FROM writes GROUP BY stage ORDER BY stage') == [(1, 2), (2, 1)]
+    assert sql('SELECT COUNT(DISTINCT session_id) FROM writes') == [(2,)]
+
+
 def scheduled_replay(root):
     sql('CREATE TABLE slots (slot BIGINT PRIMARY KEY, amount INT NOT NULL)')
     conflict = ('ON CONFLICT (slot) DO NOTHING' if os.environ['DRIVER'] == 'postgresql'
@@ -332,7 +366,7 @@ def exercise(driver, home):
                  (146, innodb_conflict), (147, exact_types), (148, limited_stock),
                  (149, masked_failure)]
 
-    cases.insert(0, ('replay', scheduled_replay))
+    cases[:0] = [('replay', scheduled_replay), ('session', interrupted_session)]
     failed = False
     for number, scenario in cases:
         if number == 150:
