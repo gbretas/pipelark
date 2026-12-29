@@ -308,6 +308,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
   <div class="notice" id="inventoryError" role="alert"></div>
   <nav id="pipelines" aria-label="Pipelines"></nav>
   <button id="new" disabled><svg><use href="#plus"/></svg>New pipeline</button>
+  <button id="connectAgent" class="ghost" style="margin:8px 4px 0">Connect agent · MCP</button>
 </aside>
 <main>
   <header class="row top">
@@ -430,6 +431,13 @@ dialog .notice { margin-top:14px; border-radius:6px }
     <div class="row actions"><button type="button" class="ghost" id="cancelCreate">Cancel</button><button id="submitCreate" class="primary">Create pipeline</button></div>
   </form>
 </dialog>
+<dialog id="agentDialog" aria-labelledby="agentTitle">
+  <h2 id="agentTitle">Connect an agent</h2>
+  <p>Choose Streamable HTTP in your MCP client and paste this local URL. Keep Studio running.</p>
+  <input id="agentUrl" readonly aria-label="MCP server URL" style="width:100%">
+  <p>Read-only access to pipelines, plans, status and run history on this machine.</p>
+  <div class="row actions"><button id="closeAgent">Done</button><button class="primary" id="copyAgent">Copy URL</button></div>
+</dialog>
 <dialog id="sourceDialog" aria-labelledby="sourceTitle">
   <h2 id="sourceTitle">Pipeline source</h2>
   <p id="sourceText"></p>
@@ -439,6 +447,23 @@ dialog .notice { margin-top:14px; border-radius:6px }
 </dialog>
 <script type="module">
 const $ = id => document.getElementById(id);
+$('connectAgent').onclick = () => {
+  $('agentUrl').value = new URL('/mcp', location.origin).href;
+  $('copyAgent').textContent = 'Copy URL';
+  $('agentDialog').showModal();
+};
+$('closeAgent').onclick = () => $('agentDialog').close();
+$('copyAgent').onclick = async () => {
+  const field = $('agentUrl');
+  try {
+    await navigator.clipboard.writeText(field.value);
+    $('copyAgent').textContent = 'Copied';
+  } catch {
+    field.focus();
+    field.select();
+    $('copyAgent').textContent = 'Copy manually';
+  }
+};
 const code = $('code'), variables = $('variables'), viewport = $('viewport');
 const svgNS = 'http://www.w3.org/2000/svg';
 const segment = encodeURIComponent;

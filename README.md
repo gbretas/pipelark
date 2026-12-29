@@ -26,7 +26,7 @@ cd pipelark
 target/release/pipelark local
 ```
 
-1. Open [Pipelark Studio](http://127.0.0.1:6789). The first launch creates an empty workspace.
+1. Open [Pipelark Studio](http://127.0.0.1:7788). The first launch creates an empty workspace.
 2. Choose **Create pipeline** and name it `orders`. Studio creates an editable Python block in `data_loaders/load_orders.py`.
 3. Select **Run pipeline**. Follow block order and status, cancel with **Stop run**, or review the result in **History**.
 
@@ -64,22 +64,16 @@ and `pipelines/`.
 
 ## Connect an agent
 
-Generate a read-only configuration for the [demo](#try-a-four-block-pipeline)
-or substitute your own project path.
-
-```sh
-target/release/pipelark agent-config ../sales-demo
-```
-
-Add the `mcpServers.pipelark` entry to your MCP client and restart it.
-Each server works with one project over stdio.
+Open **Connect agent · MCP** in Studio. Copy `http://127.0.0.1:7788/mcp`
+into a local MCP client using **Streamable HTTP**. The endpoint starts and
+stops with Studio and reads the same project. No second process is needed.
 
 > Did the last `daily_sales` run finish? Which blocks feed `summary`?
 
 | MCP access | Tools |
 | --- | --- |
-| Read-only by default | `inspect`, `plan`, `status`, `history` |
-| Trusted clients with `PIPELARK_MCP_WRITE=1` | Also `configure`, `sync`, `run` |
+| Studio URL or default stdio | `inspect`, `plan`, `status`, `history` |
+| Trusted [stdio clients](docs/agents.md) with `PIPELARK_MCP_WRITE=1` | Also `configure`, `sync`, `run` |
 
 History shows the last 50 events with duration, attempts, last block and
 Git revision when available. Parameters, outputs and logs stay out of history.

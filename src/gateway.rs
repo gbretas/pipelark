@@ -15,7 +15,7 @@ use hyper_util::{
 
 use tokio::net::TcpListener;
 
-const PUBLIC: &str = "127.0.0.1:6789";
+const PUBLIC: &str = "127.0.0.1:7788";
 const MAGE: &str = "127.0.0.1:6790";
 
 #[derive(Clone)]
@@ -75,12 +75,12 @@ async fn authorize(
 pub async fn serve(project: Project) -> Result<()> {
     let bind = std::env::var("PIPELARK_BIND").unwrap_or_else(|_| PUBLIC.into());
     anyhow::ensure!(
-        bind == PUBLIC || bind == "0.0.0.0:6789",
+        bind == PUBLIC || bind == "0.0.0.0:7788",
         "Unsupported bind address"
     );
     let listener = TcpListener::bind(bind)
         .await
-        .context("Pipelark needs port 6789")?;
+        .context("Pipelark needs port 7788")?;
     drop(
         TcpListener::bind(MAGE)
             .await
@@ -167,7 +167,7 @@ async fn local_only(req: Request, next: axum::middleware::Next) -> Response {
     let h = req.headers();
     if !h.get(header::HOST).is_some_and(|v| v == PUBLIC)
         || h.get(header::ORIGIN)
-            .is_some_and(|v| v != "http://127.0.0.1:6789")
+            .is_some_and(|v| v != "http://127.0.0.1:7788")
     {
         return StatusCode::FORBIDDEN.into_response();
     }

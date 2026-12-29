@@ -75,7 +75,7 @@ untracked files. Resolve any missing file mounts and confirm data paths are
 persistent before selecting that mode. Do not run multiple sync writers.
 
 When explicitly authorized to launch the UI, use `pipelark serve PROJECT`
-and open `http://127.0.0.1:6789`. Native Mage actions and Pipelark runs have
+and open `http://127.0.0.1:7788`. Native Mage actions and Pipelark runs have
 different execution histories. The embedded Mage scheduler starts disabled.
 Keep unsupported workloads on their existing runner.
 

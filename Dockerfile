@@ -41,13 +41,13 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \
     MAGE_DATA_DIR=/home/pipelark/.mage_data \
-    PIPELARK_BIND=0.0.0.0:6789
+    PIPELARK_BIND=0.0.0.0:7788
 COPY --from=python-build /opt/venv /opt/venv
 COPY LICENSE NOTICE /usr/local/share/doc/pipelark/
 COPY --from=rust-build /usr/local/bin/pipelark /usr/local/bin/
 USER pipelark
 WORKDIR /workspace
-EXPOSE 6789
+EXPOSE 7788
 STOPSIGNAL SIGINT
 ENTRYPOINT ["pipelark"]
 CMD ["serve", "/workspace/project"]
@@ -58,8 +58,8 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client postgresql-client \
     && groupadd --gid 1000 pipelark && useradd --uid 1000 --gid pipelark --create-home pipelark \
     && install -d -o pipelark -g pipelark /workspace /home/pipelark/.mage_data
-ENV PIPELARK_BIND=0.0.0.0:6789 PIPELARK_STATE_DIR=/home/pipelark/.mage_data/pipelark-state
+ENV PIPELARK_BIND=0.0.0.0:7788 PIPELARK_STATE_DIR=/home/pipelark/.mage_data/pipelark-state
 USER pipelark
 WORKDIR /workspace
-EXPOSE 6789
+EXPOSE 7788
 CMD ["serve", "/workspace/project"]

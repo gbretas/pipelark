@@ -18,7 +18,7 @@ Run this command from the root of the Pipelark clone as your regular user.
 The script builds `target/release/pipelark` with `cargo build --release --locked`.
 
 Run `target/release/pipelark local` to open Studio on
-[127.0.0.1:6789](http://127.0.0.1:6789). It creates a separate workspace
+[127.0.0.1:7788](http://127.0.0.1:7788). It creates a separate workspace
 in `~/.local/share/pipelark/studio` and inherits only HOME, PATH, LANG and
 PIPELARK_PYTHON. Select a trusted interpreter. To work on an existing
 project, use `target/release/pipelark serve /absolute/project`. This inherits
@@ -64,7 +64,7 @@ Git sync, production credentials or active schedules.
 The project lives in `~/.local/share/pipelark/workspace` and its local
 metadata and variables in `~/.local/share/pipelark/data`. The first
 launch generates a private `~/.local/share/pipelark/initial-password` file.
-Sign in at [127.0.0.1:6789](http://127.0.0.1:6789) as `admin@admin.com`. After a
+Sign in at [127.0.0.1:7788](http://127.0.0.1:7788) as `admin@admin.com`. After a
 password change, use the new password. The bootstrap file does not reset
 the account. Stop with Ctrl+C and use the same command to resume.
 
@@ -89,7 +89,7 @@ MAGE_DATA_DIR="$PWD/.local/evaluation-data" ./.local/bin/pipelark serve ../my-ma
 
 Replace `../my-mage-project` with a trusted Mage project containing
 `metadata.yaml` and `pipelines/`. Once Mage is ready, open
-[http://127.0.0.1:6789](http://127.0.0.1:6789). Use Ctrl+C to stop.
+[http://127.0.0.1:7788](http://127.0.0.1:7788). Use Ctrl+C to stop.
 Editor changes write to the project and running blocks can affect external
 systems.
 

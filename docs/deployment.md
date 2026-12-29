@@ -26,7 +26,7 @@ default deployment needs no external Docker network or database service.
    docker compose logs -f pipelark
    ```
 
-3. Once Studio is ready, open [http://127.0.0.1:6789](http://127.0.0.1:6789).
+3. Once Studio is ready, open [http://127.0.0.1:7788](http://127.0.0.1:7788).
    Use that exact address for the gateway's host and origin checks.
    Studio is single-user and has no login. Keep the container network
    private. The default target includes Python, Git and the native worker.
@@ -51,8 +51,8 @@ for explicit password mounts.
 
 Compose preserves the package name through `PIPELARK_PROJECT_NAME` (default
 `project`). The image runs `pipelark serve /workspace/<name>` with
-`PIPELARK_BIND=0.0.0.0:6789` inside the container. Compose publishes only
-`127.0.0.1:6789` on the host. In compatibility mode, Mage stays on container loopback at port 6790.
+`PIPELARK_BIND=0.0.0.0:7788` inside the container. Compose publishes only
+`127.0.0.1:7788` on the host. In compatibility mode, Mage stays on container loopback at port 6790.
 Keep the editor off public networks.
 
 ## Deploy a prebuilt image

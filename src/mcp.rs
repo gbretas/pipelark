@@ -1,4 +1,10 @@
 use crate::{Project, control};
+use axum::{
+    Json,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
 use serde_json::{Value, json};
 use tokio::io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -150,10 +156,16 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-async fn respond(project: &mut Project, initialized: &mut bool, line: &str) -> Option<Value> {
+enum Transport {
+    Stdio { initialized: bool },
+    Studio,
+}
+
+async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -> Option<Value> {
     let Ok(request) = serde_json::from_str::<Value>(line) else {
         return Some(error(&Value::Null, -32700, "Parse error"));
     };
+    let studio = matches!(transport, Transport::Studio);
     if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
         return Some(error(&Value::Null, -32600, "Invalid request"));
     }
@@ -173,20 +185,36 @@ async fn respond(project: &mut Project, initialized: &mut bool, line: &str) -> O
                 return Some(error(id, -32602, "Expected a protocolVersion string"));
             };
             let version = match version {
-                "2024-11-05" | "2025-03-26" | "2025-06-18" => version,
+                "2024-11-05" if !studio => version,
+                "2025-03-26" | "2025-06-18" => version,
                 _ => "2025-11-25",
             };
-            *initialized = true;
+            if let Transport::Stdio { initialized } = transport {
+                *initialized = true;
+            }
             json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "pipelark", "version": env!("CARGO_PKG_VERSION")}
             })
         }
-        _ if !*initialized => return Some(error(id, -32002, "Server not initialized")),
-        "tools/list" => json!({"tools": TOOLS.map(definition)}),
+        _ if matches!(transport, Transport::Stdio { initialized: false }) => {
+            return Some(error(id, -32002, "Server not initialized"));
+        }
+        "tools/list" => {
+            json!({"tools": TOOLS.into_iter().filter(|(name,_)| !studio || !writes(name)).map(definition).collect::<Vec<_>>()})
+        }
+        "tools/call" if studio && params["name"].as_str().is_some_and(writes) => {
+            return Some(error(id, -32602, "Studio MCP is read-only"));
+        }
         "tools/call" => match call(project, params).await {
-            Ok(result) => result,
+            Ok(mut result) => {
+                if studio && params["name"] == "status" && result["isError"] == false {
+                    result["structuredContent"]["mcp_write"] = json!(false);
+                    result["content"][0]["text"] = json!(result["structuredContent"].to_string());
+                }
+                result
+            }
             Err(message) => return Some(error(id, -32602, message)),
         },
         _ => return Some(error(id, -32601, "Method not found")),
@@ -197,12 +225,46 @@ async fn respond(project: &mut Project, initialized: &mut bool, line: &str) -> O
 pub async fn serve(mut project: Project) -> anyhow::Result<()> {
     let mut input = BufReader::new(io::stdin()).lines();
     let mut output = io::stdout();
-    let mut initialized = false;
+    let mut transport = Transport::Stdio { initialized: false };
     while let Some(line) = input.next_line().await? {
-        if let Some(response) = respond(&mut project, &mut initialized, &line).await {
+        if let Some(response) = respond(&mut project, &mut transport, &line).await {
             output.write_all(format!("{response}\n").as_bytes()).await?;
             output.flush().await?;
         }
     }
     Ok(())
+}
+
+// Stateless Streamable HTTP. The Studio listener supplies the project and origin checks.
+pub async fn http(
+    State((mut project, _)): State<(Project, crate::runs::Runs)>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
+    {
+        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+    }
+    if headers
+        .get("mcp-protocol-version")
+        .is_some_and(|v| !matches!(v.to_str(), Ok("2025-03-26" | "2025-06-18" | "2025-11-25")))
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match respond(&mut project, &mut Transport::Studio, &body).await {
+        None => StatusCode::ACCEPTED.into_response(),
+        Some(value) if matches!(value["error"]["code"].as_i64(), Some(-32700 | -32600)) => {
+            (StatusCode::BAD_REQUEST, Json(value)).into_response()
+        }
+        Some(value) => Json(value).into_response(),
+    }
 }

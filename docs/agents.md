@@ -4,7 +4,20 @@ Each MCP process serves one trusted project. No external service, public
 port or Mage installation is required for native mode. Use an OS account
 with access only to the intended project and its data.
 
-## Configure the client
+## Connect through Studio
+
+Start native Studio with `pipelark local` or `pipelark serve PROJECT`. Choose
+**Connect agent · MCP** and copy the URL into a Streamable HTTP client.
+
+```json
+{"mcpServers":{"pipelark":{"url":"http://127.0.0.1:7788/mcp"}}}
+```
+
+Studio supports stateless JSON responses through MCP 2025-11-25. It offers
+`inspect`, `plan`, `status` and `history` even when stdio writes are enabled.
+Keep the endpoint local. It shares Studio's trust boundary.
+
+## Optional stdio client
 
 Run `./install.sh --native` from the checkout. Set `PIPELARK_PYTHON` to
 the absolute path of the project's Python interpreter with its dependencies.

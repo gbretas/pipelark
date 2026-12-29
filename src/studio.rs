@@ -34,14 +34,14 @@ pub fn local_workspace() -> Result<PathBuf> {
 
 async fn protect(req: Request, next: Next) -> Response {
     let h = req.headers();
-    if !h.get(header::HOST).is_some_and(|v| v == "127.0.0.1:6789")
+    if !h.get(header::HOST).is_some_and(|v| v == "127.0.0.1:7788")
         || h.get(header::ORIGIN)
-            .is_some_and(|v| v != "http://127.0.0.1:6789")
+            .is_some_and(|v| v != "http://127.0.0.1:7788")
         || (req.uri().path() != "/"
             && (h
                 .get("sec-fetch-site")
                 .is_some_and(|v| v != "same-origin" && v != "none")
-                || !h.contains_key("x-pipelark")))
+                || (req.uri().path() != "/mcp" && !h.contains_key("x-pipelark"))))
     {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -211,14 +211,15 @@ async fn save_block(
 }
 
 pub async fn serve(project: Project) -> Result<()> {
-    let bind = env::var("PIPELARK_BIND").unwrap_or_else(|_| "127.0.0.1:6789".into());
+    let bind = env::var("PIPELARK_BIND").unwrap_or_else(|_| "127.0.0.1:7788".into());
     ensure!(
-        matches!(bind.as_str(), "127.0.0.1:6789" | "0.0.0.0:6789"),
+        matches!(bind.as_str(), "127.0.0.1:7788" | "0.0.0.0:7788"),
         "Invalid bind address"
     );
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("studio.html")) }))
+        .route("/mcp", post(crate::mcp::http))
         .route("/api/inspect", get(inspect))
         .route("/api/history", get(history))
         .route("/api/plan/{id}", get(graph))
@@ -229,7 +230,8 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/_pipelark/cancel/{id}/{partition}", post(runs::cancel))
         .with_state((project, runs::Runs::default()))
         .layer(middleware::from_fn(protect));
-    eprintln!("Pipelark Studio ready at http://127.0.0.1:6789");
+    eprintln!("Pipelark Studio ready at http://127.0.0.1:7788");
+    eprintln!("Read-only MCP at http://127.0.0.1:7788/mcp");
     axum::serve(listener, app).await?;
     Ok(())
 }
