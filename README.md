@@ -37,7 +37,7 @@ the run matches the current plan and revision.
 
 ![Pipe Studio showing a failed transformer and its Python source](docs/studio-failure.png)
 
-This synthetic example uses the Studio on main after Beta 6.
+This synthetic example shows Pipe Studio in Beta 7.
 Explore the [Storybook catalog](storybook/README.md) or read the
 [design notes](docs/design.md).
 

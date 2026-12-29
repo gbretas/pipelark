@@ -224,7 +224,7 @@ MCP uses the same input with action `schedules.set` and the pipeline ID.
 A stale revision, a different minute or a still-active run rejects the
 acknowledgment. Never automate the acknowledgment on restart.
 
-**Protect pipelines that can leave partial writes (after Beta 6).**
+**Protect pipelines that can leave partial writes (Beta 7).**
 In **Edit schedule**, select **Require review after failure or cancellation**.
 For CLI or MCP, set `hold_on_failure` to `true` in the settings returned by
 `schedules.get` and submit them through `schedules.set`. Use this for exporters
