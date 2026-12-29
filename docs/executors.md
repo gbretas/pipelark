@@ -100,6 +100,9 @@ separate accounts and controllers for projects that do not trust each other.
   before sending run inputs. External block sources are unsupported. The
   check excludes imported helpers, dependencies and data. Deploy those
   separately and keep files stable during each run.
+- Worker initialization has a 60-second deadline after the optional remote
+  fingerprint check. Shutdown has a separate 30-second deadline. A shutdown
+  failure can occur after all blocks completed.
 - A disconnect, timeout or cancellation can leave remote work running.
   Check the worker and any external writes before retrying.
 

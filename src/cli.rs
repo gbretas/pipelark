@@ -16,6 +16,8 @@ Pipelines and runs
   pipelines list         Inspect pipeline IDs and planning support
   pipelines check        Check native plans and block sources offline
   pipelines plan <id>    Show block order and dependencies
+  pipelines show <id> <block>  Read source as JSON
+  pipelines edit <id> <block>  Save JSON from stdin or publish to Git
   pipelines run <id>     Run a trusted pipeline
   runs list              Show the last 50 run events
 
@@ -41,6 +43,8 @@ const PIPELINES: &str = "Usage: pipelark pipelines <command> [--cwd <directory>]
   check [--json]   Check native plans and sources without running blocks
   list [--json]    Inspect pipeline IDs and planning support
   plan <id> [--json] Show dependencies without running blocks
+  show <id> <block>  Read source and revision
+  edit <id> <block>  Save original, code and revision from JSON stdin
   run <id>         Execute a trusted pipeline
 
 Example: pipelark pipelines plan daily_sales --cwd ./sales-demo";
@@ -103,6 +107,7 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
             println!("{page}");
             return Ok(None);
         }
+        ["pipelines", cmd @ ("show" | "edit"), rest @ ..] => (*cmd, rest),
         ["pipelines", "check", rest @ ..] => ("check", rest),
         ["pipelines", "list", rest @ ..] => ("inspect", rest),
         ["pipelines", "plan", rest @ ..] => ("plan", rest),
@@ -120,7 +125,7 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
     let project = !matches!(command, "local" | "init");
     let supports_json = matches!(
         command,
-        "inspect" | "check" | "plan" | "history" | "status" | "agent-config"
+        "inspect" | "check" | "plan" | "history" | "status" | "show" | "edit" | "agent-config"
     );
     let positional = if project && !grouped {
         " [project]"
@@ -148,7 +153,7 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
         project || cwd.is_none(),
         "The '{name}' command does not support --cwd"
     );
-    let required = usize::from(!argument.is_empty());
+    let required = argument.split_whitespace().count();
     let mut argv = vec![command.to_owned()];
     if project && !grouped && params.len() == required + 1 {
         ensure!(cwd.is_none(), "Use either a project argument or --cwd");
@@ -167,6 +172,16 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
 
 fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> {
     Ok(match command {
+        "show" => (
+            " <id> <block>",
+            "Read a pipeline block as JSON.",
+            " daily_sales revenue",
+        ),
+        "edit" => (
+            " <id> <block>",
+            "Read original, code and revision from JSON stdin. Git mode publishes to origin when PIPELARK_GIT_WRITE=1.",
+            " daily_sales revenue < edit.json",
+        ),
         "check" => (
             "",
             "Read local project metadata and compile native Python sources without executing them.",

@@ -13,7 +13,8 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
     }
     let id = args["pipeline"].as_str().context("Expected pipeline")?;
     let revision = project.revision().await?;
-    let blocks = plan::load(&revision.project.root, id)?;
+    let blocks = plan::load(&revision.project.root, id)
+        .map_err(|e| anyhow::anyhow!(inventory::reason(&e)))?;
 
     let graph: Vec<_> = blocks
             .iter()
@@ -25,7 +26,8 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
             .collect();
     let mut result = json!({"pipeline":id,"revision":revision.sha,"blocks":graph});
     if project.runtime == "native" {
-        let config = plan::native_parameters(&revision.project.root, id, &blocks)?;
+        let config = plan::native_parameters(&revision.project.root, id, &blocks)
+            .map_err(|e| anyhow::anyhow!(inventory::reason(&e)))?;
         result["toolchains"] = json!(config.toolchains);
         result["executor"] = json!(config.executor.as_deref().unwrap_or("local"));
     }
@@ -49,7 +51,7 @@ pub async fn status(project: &Project, events: Option<&Value>) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "runtime": project.runtime, "block_limit_seconds":project.block_limit,
         "branch": branch, "revision": revision,
-        "mcp_write":false,
+        "mcp_write":crate::code_mode::writable(), "git_write":crate::studio::git_write(),
         "sync_required": branch.is_some() && revision.is_none()
     })
 }

@@ -152,7 +152,7 @@ fn create(project: &Project, id: &str, language: &str, connection: &str) -> Resu
 }
 
 fn block_path(project: &Project, id: &str, uuid: &str) -> Result<PathBuf> {
-    let blocks = plan::load(&project.root, id)?;
+    let blocks = plan::load(&project.root, id).context("Unable to load pipeline blocks")?;
     let block = blocks
         .iter()
         .find(|b| b.uuid == uuid)
@@ -177,40 +177,82 @@ fn block_path(project: &Project, id: &str, uuid: &str) -> Result<PathBuf> {
 }
 
 #[derive(Deserialize)]
-struct Edit {
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    revision: Option<String>,
     code: String,
     original: String,
 }
 
-fn save(
+pub fn git_write() -> bool {
+    env::var("PIPELARK_GIT_WRITE").as_deref() == Ok("1")
+        && env::var_os("PIPELARK_GIT_BRANCH").is_some()
+}
+
+pub async fn read_source(project: &Project, id: &str, uuid: &str) -> Result<serde_json::Value> {
+    let rev = project.revision().await?;
+    let path = block_path(&rev.project, id, uuid)?;
+    Ok(json!({"original":fs::read_to_string(path)?,"revision":rev.sha}))
+}
+
+pub async fn save(
     project: &Project,
     id: &str,
     uuid: &str,
     edit: Edit,
     access: Option<&Access>,
-) -> Result<StatusCode> {
-    writable()?;
-    let path = block_path(project, id, uuid)?;
+) -> Result<serde_json::Value> {
+    let branch = env::var("PIPELARK_GIT_BRANCH").ok();
+    ensure!(
+        branch.is_none() || git_write(),
+        "Git publishing is disabled"
+    );
+    ensure!(edit.code != edit.original, "No changes to save");
+    let rev = project.revision().await?;
+    ensure!(
+        edit.revision == rev.sha,
+        "Revision changed. Reload the block before saving."
+    );
+    let path = block_path(&rev.project, id, uuid)?;
+    let root = &rev.project.root;
     if let Some(a) = access {
-        let inventory = inventory::report(&project.root)?;
+        let permitted = |name: &str| {
+            a.allows(name, "view")
+                && a.allows(name, "edit")
+                && (branch.is_none() || a.allows(name, "publish"))
+        };
+        ensure!(permitted(id), "Access denied");
+        let inventory = inventory::report(root)?;
         for row in inventory["pipelines"]
             .as_array()
             .context("Missing inventory")?
         {
             let other = row["uuid"].as_str().context("Missing pipeline ID")?;
-            if other == id || (a.allows(other, "view") && a.allows(other, "edit")) {
+            if other == id || permitted(other) {
                 continue;
             }
-            let blocks = plan::load(&project.root, other)
-                .context("Cannot verify shared block permissions")?;
+            let blocks =
+                plan::load(root, other).context("Cannot verify shared block permissions")?;
             ensure!(
-                !blocks
-                    .iter()
-                    .any(|b| b.uuid == uuid
-                        && block_path(project, other, uuid).is_ok_and(|p| p == path)),
+                !blocks.iter().any(|b| b.uuid == uuid
+                    && block_path(&rev.project, other, uuid).is_ok_and(|p| p == path)),
                 "Cannot edit a shared block without access to all its pipelines"
             );
         }
+    }
+    if let Some(branch) = branch {
+        let base = rev.sha.as_deref().context("Missing Git revision")?;
+        let sha = crate::publish::push(
+            &project.root,
+            &branch,
+            base,
+            path.strip_prefix(root)?,
+            &edit.original,
+            &edit.code,
+        )
+        .await?;
+        let active = crate::source::refresh(project, &branch).await.ok();
+        return Ok(json!({"published":sha,"revision":active,"synced":active.as_ref()==Some(&sha)}));
     }
     let mut temp = NamedTempFile::new_in(path.parent().unwrap())?;
     temp.write_all(edit.code.as_bytes())?;
@@ -221,7 +263,7 @@ fn save(
         "File changed since opening. Reload before saving."
     );
     temp.persist(path)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(json!({"revision":null,"saved":true}))
 }
 
 pub fn scope(data: &mut serde_json::Value, access: &Access) {
@@ -238,6 +280,7 @@ pub fn scope(data: &mut serde_json::Value, access: &Access) {
             let id = row["uuid"].as_str().unwrap().to_owned();
             row["groups"] = json!(access.groups(&id));
             row["edit"] = json!(access.allows(&id, "edit"));
+            row["publish"] = json!(access.allows(&id, "publish"));
             row["schedule"] = json!(access.allows(&id, "schedule") && access.allows(&id, "run"));
             row["run"] = json!(access.allows(&id, "run"));
         }
@@ -274,9 +317,11 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
                     && project.runtime == "native"
                     && env::var_os("PIPELARK_GIT_BRANCH").is_none()
             );
-            if let Some(Extension(a)) = access {
-                scope(&mut data, &a);
+            if let Some(Extension(a)) = &access {
+                scope(&mut data, a);
             }
+            data["can_create"] = json!(access.as_ref().is_none_or(|a| a.can_create()));
+            data["git_write"] = json!(git_write());
             data["git_branch"] = json!(env::var("PIPELARK_GIT_BRANCH").ok());
             Json(data)
         }),
@@ -381,7 +426,23 @@ async fn save_block(
     let Ok(_guard) = runs.edit() else {
         return (StatusCode::CONFLICT, "A run or edit is active").into_response();
     };
-    respond(save(&project, &id, &uuid, edit, access.as_deref()))
+    respond(
+        save(&project, &id, &uuid, edit, access.as_deref())
+            .await
+            .map(Json),
+    )
+}
+
+fn page() -> String {
+    let (panel, script) = include_str!("overview.html")
+        .split_once("<script>")
+        .unwrap();
+    include_str!("studio.html")
+        .replace(
+            "<script type=\"module\">",
+            &format!("{panel}<script type=\"module\">"),
+        )
+        .replacen("</script>", script, 1)
 }
 
 pub async fn serve(project: Project) -> Result<()> {
@@ -422,7 +483,7 @@ pub async fn serve(project: Project) -> Result<()> {
             "/api/schedule/{id}",
             get(crate::schedule::settings).put(crate::schedule::settings),
         )
-        .route("/", get(|| async { Html(include_str!("studio.html")) }))
+        .route("/", get(|| async { Html(page()) }))
         .route("/mcp", post(crate::mcp::http))
         .route("/api/inspect", get(inspect))
         .route("/api/check", post(check))

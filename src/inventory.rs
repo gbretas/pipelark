@@ -10,7 +10,7 @@ fn regular_file(path: &Path) -> bool {
 }
 
 // Inventory is also exposed to agents. Avoid echoing raw metadata or parser context.
-fn reason(error: &anyhow::Error) -> &'static str {
+pub(crate) fn reason(error: &anyhow::Error) -> &'static str {
     let message = error.to_string();
     if message.contains("uses file_source") {
         return "File source differs from the standard block path. Review the project files.";

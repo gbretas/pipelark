@@ -119,9 +119,9 @@ fn policy_for(config: Config, environment: &str) -> Result<Policy> {
                     && !grant.actions.is_empty()
                     && grant.actions.iter().all(|a| matches!(
                         a.as_str(),
-                        "view" | "edit" | "run" | "create" | "schedule"
+                        "view" | "edit" | "run" | "create" | "schedule" | "publish"
                     )),
-                "Each grant needs an environment and actions from view, edit, run, create"
+                "Each grant needs an environment and actions from view, edit, run, create, schedule, publish"
             );
             if grant.environment != environment {
                 continue;
@@ -197,6 +197,10 @@ impl Policy {
 }
 
 impl Access {
+    pub fn can_create(&self) -> bool {
+        self.0.values().any(|p| p.actions.contains("create"))
+    }
+
     pub fn allows(&self, pipeline: &str, action: &str) -> bool {
         self.0
             .get(pipeline)

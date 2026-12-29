@@ -7,17 +7,41 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, process::Command};
 
+pub fn writable() -> bool {
+    std::env::var("PIPELARK_MCP_WRITE").as_deref() == Ok("1")
+        && (std::env::var_os("PIPELARK_GIT_BRANCH").is_none() || studio::git_write())
+}
+
 pub fn tools() -> Value {
-    json!({"tools":[
+    let mut schema = json!({"tools":[
         {"name":"search","description":"Find available fields for execute by keyword, or omit query for all.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}},
         {"name":"execute","description":"Run a synchronous JavaScript expression against visible pipelines, history, status and optional plan. Example: history.filter(e => e.state === 'failed'). No I/O or mutations of the project.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"code":{"type":"string","maxLength":8192},"pipeline":{"type":"string","description":"Load this pipeline's plan"}},"required":["code"],"additionalProperties":false}}
-    ]})
+    ]});
+    if writable() {
+        let tool = &mut schema["tools"][1];
+        tool["description"] = json!(
+            "Evaluate read-only JavaScript with code, or send pipeline and block to read source. Include edit to save that block and publish it to origin in Git mode. Never combine code with block."
+        );
+        tool["annotations"] =
+            json!({"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true});
+        let input = &mut tool["inputSchema"];
+        input.as_object_mut().unwrap().remove("required");
+        input["oneOf"] = json!([{"required":["code"]},{"required":["pipeline","block"]}]);
+        input["properties"]["block"] = json!({"type":"string"});
+        input["properties"]["edit"] = json!({"type":"object","additionalProperties":false,"required":["original","code","revision"],"properties":{"code":{"type":"string"},"original":{"type":"string"},"revision":{"type":["string","null"]}}});
+    }
+    schema
 }
 
 static ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
 static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
-pub async fn call(project: &Project, access: Option<&Access>, params: &Value) -> Result<Value> {
+pub async fn call(
+    project: &Project,
+    access: Option<&Access>,
+    runs: Option<&crate::runs::Runs>,
+    params: &Value,
+) -> Result<Value> {
     let args = &params["arguments"];
     ensure!(
         args.is_object() || params.get("arguments").is_none(),
@@ -30,12 +54,15 @@ pub async fn call(project: &Project, access: Option<&Access>, params: &Value) ->
             "Use only an optional query string"
         );
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
-        let fields = [
-            "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?}>",
+        let mut fields = vec![
+            "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?, edit?, publish?, run?, schedule?}>",
             "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, timestamp_ms, revision, block}>. Recent run events including failed and completed.",
-            "status: {history_available, runtime, version, branch, revision, last_event, history_backend, sync_required}",
+            "status: {history_available, runtime, version, branch, revision, last_event, history_backend, sync_required, mcp_write, git_write, block_limit_seconds}",
             "plan: null or {pipeline, revision, executor, toolchains, blocks: Array<{uuid, kind, language, extension, upstream, timeout}>}. Supply pipeline to execute.",
         ];
+        if writable() {
+            fields.push("execute({pipeline,block}) reads {original,revision}. execute({pipeline,block,edit:{original,revision,code}}) saves or pushes to Git. Requires edit and Git publish privileges.");
+        }
         return Ok(json!(
             fields
                 .iter()
@@ -44,6 +71,34 @@ pub async fn call(project: &Project, access: Option<&Access>, params: &Value) ->
         ));
     }
     ensure!(params["name"] == "execute", "Unknown Code Mode tool");
+    if writable() && args.get("block").is_some() {
+        ensure!(
+            args.as_object().is_some_and(|o| o
+                .keys()
+                .all(|k| matches!(k.as_str(), "pipeline" | "block" | "edit"))),
+            "Use pipeline, block and optional edit only"
+        );
+        let id = args["pipeline"].as_str().context("Expected pipeline")?;
+        let block = args["block"].as_str().context("Expected block")?;
+        ensure!(
+            access.is_none_or(|a| a.allows(id, "view") && a.allows(id, "edit")),
+            "Access denied"
+        );
+        let Some(edit) = args.get("edit") else {
+            return studio::read_source(project, id, block).await;
+        };
+        ensure!(
+            edit.get("revision").is_some(),
+            "Supply the revision returned by the block read"
+        );
+        let edit =
+            serde_json::from_value(edit.clone()).context("Expected original, revision and code")?;
+        let _permit = runs
+            .map(|r| r.edit())
+            .transpose()
+            .context("A run or edit is active")?;
+        return studio::save(project, id, block, edit, access).await;
+    }
     ensure!(
         args.as_object().is_some_and(|obj| obj
             .keys()
@@ -71,8 +126,12 @@ pub async fn call(project: &Project, access: Option<&Access>, params: &Value) ->
         .await
         .context("Code Mode queue timed out")??;
     let root = project.root.clone();
+    let native = project.runtime == "native";
     let (report, mut events) = tokio::task::spawn_blocking(move || {
-        (inventory::report(&root), storage::recent(&root).ok())
+        (
+            inventory::inventory(&root, native),
+            storage::recent(&root).ok(),
+        )
     })
     .await?;
     let mut report = report?;

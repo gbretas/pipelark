@@ -2,7 +2,9 @@ use crate::Project;
 use anyhow::{Context, Result, ensure};
 use std::{
     env,
+    num::NonZeroU32,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -25,18 +27,48 @@ pub struct Revision {
     _snapshot: Option<TempDir>,
 }
 
-fn git(root: &Path) -> Command {
+pub(crate) fn git(root: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
+        .args(["-c", "credential.interactive=false"])
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("GCM_INTERACTIVE", "false")
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env("SSH_ASKPASS", "")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    // setsid is async-signal-safe. It detaches /dev/tty and groups Git with its helpers.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     cmd
 }
 
-async fn output(cmd: &mut Command, operation: &str) -> Result<String> {
-    let result = tokio::time::timeout(Duration::from_secs(60), cmd.output())
-        .await
-        .with_context(|| format!("Git {operation} timed out"))??;
+pub(crate) async fn output(cmd: &mut Command, operation: &str) -> Result<String> {
+    output_with_timeout(cmd, operation, 60).await
+}
+
+async fn output_with_timeout(cmd: &mut Command, operation: &str, seconds: u32) -> Result<String> {
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("Cannot start Git {operation}"))?;
+    #[cfg(unix)]
+    let _group = child.id().map(|pid| crate::WorkerGroup(pid as i32));
+    let result = tokio::time::timeout(
+        Duration::from_secs(seconds.into()),
+        child.wait_with_output(),
+    )
+    .await
+    .with_context(|| format!("Git {operation} timed out after {seconds}s"))??;
     ensure!(
         result.status.success(),
         "Git {operation} failed. Check the branch, credentials and local changes."
@@ -108,7 +140,7 @@ async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf)> {
         path.join("metadata.yaml").is_file() && path.join("pipelines").is_dir(),
         "Revision lacks a Mage project at the repository root"
     );
-    Ok((dir, path))
+    Ok((dir, path.canonicalize()?))
 }
 
 async fn branch_head(root: &Path, branch: &str) -> Result<String> {
@@ -149,10 +181,16 @@ async fn ensure_clean(root: &Path) -> Result<()> {
     Ok(())
 }
 
+static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn sync(root: &Path, branch: &str) -> Result<String> {
+    let fetch_timeout = env::var("PIPELARK_GIT_FETCH_TIMEOUT_SECONDS")
+        .unwrap_or_else(|_| "60".into())
+        .parse::<NonZeroU32>()
+        .context("PIPELARK_GIT_FETCH_TIMEOUT_SECONDS must be a positive integer")?;
     let before = branch_head(root, branch).await?;
     let remote = format!("refs/heads/{branch}:refs/pipelark/{branch}");
-    output(
+    output_with_timeout(
         git(root).args([
             "fetch",
             "--no-tags",
@@ -161,6 +199,7 @@ pub async fn sync(root: &Path, branch: &str) -> Result<String> {
             &remote,
         ]),
         "fetch",
+        fetch_timeout.get(),
     )
     .await?;
     let sha = output(
@@ -268,26 +307,33 @@ pub async fn watch(project: Project, branch: String, seconds: u64) {
     let previous = usable_revision(&project.root, &branch).await;
     project.sync.lock().unwrap().revision = previous;
     loop {
-        project.sync.lock().unwrap().checking = true;
-        let (revision, error) = match sync(&project.root, &branch).await {
-            Ok(sha) => (Some(sha), None),
-            Err(e) => {
-                eprintln!("Git sync: {e:#}");
-                (
-                    usable_revision(&project.root, &branch).await,
-                    Some(e.to_string()),
-                )
-            }
-        };
-        *project.sync.lock().unwrap() = SyncStatus {
-            revision,
-            error,
-            checking: false,
-            checked_at: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .ok()
-                .map(|d| d.as_secs()),
-        };
+        let _ = refresh(&project, &branch).await;
         tokio::time::sleep(Duration::from_secs(seconds)).await;
     }
+}
+
+pub async fn refresh(project: &Project, branch: &str) -> Result<String> {
+    let _guard = REFRESH.lock().await;
+    project.sync.lock().unwrap().checking = true;
+    let result = sync(&project.root, branch).await;
+    let (revision, error) = match &result {
+        Ok(sha) => (Some(sha.clone()), None),
+        Err(e) => {
+            eprintln!("Git sync: {e:#}");
+            (
+                usable_revision(&project.root, branch).await,
+                Some(e.to_string()),
+            )
+        }
+    };
+    *project.sync.lock().unwrap() = SyncStatus {
+        revision,
+        error,
+        checking: false,
+        checked_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs()),
+    };
+    result
 }

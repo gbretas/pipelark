@@ -111,6 +111,13 @@ Pipelark fetches from `origin` every 60 seconds by default. Set
 Fast-forwards update the host checkout. Pipelark runs use committed snapshots,
 so uncommitted editor changes are excluded in this mode.
 
+Each fetch has a 60-second timeout, including authentication. Set
+`PIPELARK_GIT_FETCH_TIMEOUT_SECONDS` to a positive integer to change it.
+For Docker, add the variable to the service environment in a Compose override.
+On macOS and Linux, a timeout stops Git and helpers in its process group.
+A failed fetch leaves local edits and the accepted revision untouched.
+Pipe Studio reports the error and retries after the sync interval.
+
 Run `pipelark sync "$PIPELARK_PROJECT" "$PIPELARK_GIT_BRANCH"` before
 the first CLI plan. Check the accepted commit with
 `pipelark status "$PIPELARK_PROJECT"`. The migration inventory from
@@ -128,8 +135,12 @@ to `io_config.yaml`, `.env` or both separated by a comma. Keep the files
 untracked and ignored in the dedicated clone. These links refer to the
 live files, so local configuration changes are independent of Git revisions.
 
-Git and the OpenSSH client are installed. For a private SSH remote, use a
-local Compose override to mount a dedicated SSH directory read-only at
+Git sync runs without terminal or askpass prompts. Configure a non-interactive
+credential helper or SSH identity before starting the service. Pipelark
+respects custom SSH commands. Git and the OpenSSH client are installed.
+
+For a private SSH remote, use a local Compose override to mount a dedicated
+SSH directory read-only at
 `/home/pipelark/.ssh`. Provide a repository-scoped read-only deploy key and
 verified `known_hosts` entries readable by the container user. Keep credentials
 outside both repositories. Project code can read files mounted into the service.
@@ -150,3 +161,39 @@ to leave the default port free. Open the exact URL printed on startup and
 append `/mcp` for Code Mode. Studio checks Host and Origin against the
 selected loopback port. The container wildcard bind remains limited to
 `0.0.0.0:7788`. The static client configuration uses the default 7788.
+
+## Publish block edits
+
+Keep the deployment checkout read-only by default. To let trusted editors
+publish changes, use a dedicated clean clone with the branch checked out.
+Configure a Git author name and email and a single write destination for
+`origin` pointing at the same repository you fetch from. Use a dedicated
+identity with access only to that repository. Prefer a development branch
+with review before merging to production.
+
+```sh
+export PIPELARK_GIT_BRANCH=development
+export PIPELARK_GIT_WRITE=1
+pipelark sync "$PIPELARK_GIT_BRANCH"
+pipelark dev
+```
+
+In Pipe Studio, edit an existing block and choose **Commit & push**.
+[CLI and MCP edits](agents.md#edit-a-block) use the same publisher.
+MCP also requires `PIPELARK_MCP_WRITE=1`. Supply these settings in the
+service environment when deploying with containers. Keep publishing
+disabled on untrusted listeners and use [team permissions](teams.md).
+
+Pipelark creates a single-parent commit with a temporary index and updates
+only the configured branch if it still points to the original commit.
+Only tracked, regular block files with unchanged raw contents are eligible.
+New pipelines, metadata changes and files transformed by checkout filters
+must go through the repository. The publisher creates unsigned commits.
+Branch protection may reject direct updates.
+
+The result includes `published` (the pushed commit), `revision` (the commit
+accepted by the follow-up sync, or null), and `synced` (whether they match).
+If sync fails after a push, check origin and retry sync. If the push times
+out, verify the remote before sending another edit. For a conflict, reopen
+the latest revision and reapply the change. To undo a published edit,
+revert the commit through your normal review process.

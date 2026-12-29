@@ -18,7 +18,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 
 enum Transport {
     Stdio { initialized: bool },
-    Code(Option<Access>),
+    Code(Option<Access>, crate::runs::Runs),
 }
 
 async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Option<Value> {
@@ -27,7 +27,7 @@ async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Op
     };
     let studio = !matches!(transport, Transport::Stdio { .. });
     let access = match &*transport {
-        Transport::Code(a) => a.as_ref(),
+        Transport::Code(a, _) => a.as_ref(),
         _ => None,
     };
     if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
@@ -42,6 +42,10 @@ async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Op
         return Some(error(id, -32602, "Expected a params object"));
     }
     let params = &request["params"];
+    let runs = match &*transport {
+        Transport::Code(_, r) => Some(r),
+        _ => None,
+    };
     let result = match request["method"].as_str()? {
         "ping" => json!({}),
         "initialize" => {
@@ -73,7 +77,7 @@ async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Op
             return Some(error(id, -32002, "Server not initialized"));
         }
         "tools/list" => crate::code_mode::tools(),
-        "tools/call" => match crate::code_mode::call(project, access, params).await {
+        "tools/call" => match crate::code_mode::call(project, access, runs, params).await {
             Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
             Err(e) => tool_error(&e.to_string()),
         },
@@ -97,7 +101,7 @@ pub async fn serve(project: Project) -> anyhow::Result<()> {
 
 // Stateless Streamable HTTP. The Studio listener supplies the project and origin checks.
 pub async fn http(
-    State((project, _)): State<(Project, crate::runs::Runs)>,
+    State((project, runs)): State<(Project, crate::runs::Runs)>,
     access: Option<axum::Extension<Access>>,
     headers: HeaderMap,
     body: String,
@@ -122,7 +126,7 @@ pub async fn http(
         return StatusCode::BAD_REQUEST.into_response();
     }
     let access = access.map(|a| a.0);
-    let mut transport = Transport::Code(access);
+    let mut transport = Transport::Code(access, runs);
     match respond(&project, &mut transport, &body).await {
         None => StatusCode::ACCEPTED.into_response(),
         Some(value) if matches!(value["error"]["code"].as_i64(), Some(-32700 | -32600)) => {

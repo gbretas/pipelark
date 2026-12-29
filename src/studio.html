@@ -525,7 +525,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
   <h2 id="agentTitle">Connect an agent</h2>
   <p>Choose Streamable HTTP in your MCP client and paste this local URL. Keep Pipe Studio running.</p>
   <input id="agentUrl" readonly aria-label="MCP server URL" style="width:100%">
-  <p>Read-only access to pipelines, plans, status and history. Code Mode offers search and execute.</p>
+  <p>Code Mode offers search and execute. Block editing requires explicit operator access.</p>
   <div class="row actions"><button id="closeAgent">Done</button><button class="primary" id="copyAgent">Copy URL</button></div>
 </dialog>
 <dialog id="sourceDialog" aria-labelledby="sourceTitle">
@@ -611,7 +611,7 @@ async function api(path, method = 'GET', body, action = 'studio', revision) {
     const reason = await response.text();
     throw Error(reason || (response.status === 409 ? 'The worker is busy or the run has changed.' : 'Request failed (' + response.status + ').'));
   }
-  if (method === 'GET' || path === '/api/check') return response.json();
+  if (method === 'GET' || path === '/api/check' || path.startsWith('/api/block/')) return response.json();
 }
 
 let inventory, current, plan, run, file, timer;
@@ -626,12 +626,14 @@ const changed = () => !!run?.sync?.revision && run.sync.revision !== plan?.revis
 const canLeave = () => !file?.saving && !submitting && !creating &&
   (!dirty() || confirm('Discard unsaved changes to ' + file.uuid + '?'));
 const canWrite = () => !!inventory && !gitMode() && !run?.editing_locked && !busy() && (!current || online);
+const canPublish = () => gitMode() && inventory?.git_write && current?.publish !== false && current?.edit !== false;
+const canEdit = () => canWrite() || (canPublish() && online && !busy() && !run?.editing_locked && plan?.revision && !changed());
 function controls() {
   const locked = submitting || creating || file?.saving;
   const canRun = current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
     (!gitMode() || (run.sync.revision && !changed()));
-  $('new').disabled = $('createFirst').disabled = !canWrite() || locked || inspecting;
-  $('new').title = gitMode() ? 'Git mode is read-only' : 'Create a pipeline';
+  $('new').disabled = $('createFirst').disabled = !canWrite() || inventory?.can_create === false || locked || inspecting;
+  $('new').title = gitMode() ? 'Create new pipelines in the source repository' : 'Create a pipeline';
   $('refresh').disabled = inspecting || locked;
   $('check').hidden = !inventory?.can_check;
   $('check').disabled = inspecting || locked || dirty();
@@ -645,12 +647,14 @@ function controls() {
   $('update').disabled = $('checkSource').disabled = !current || submitting;
   variables.disabled = submitting || running();
   $('reloadCode').disabled = !file || locked;
-  $('save').hidden = gitMode();
-  code.readOnly = current?.edit === false || !file?.loaded || !canWrite() || !!locked;
+  $('save').hidden = gitMode() && !canPublish();
+  $('save').firstChild.textContent = gitMode() ? 'Commit & push ' : 'Save ';
+  $('save').title = gitMode() ? 'Publish this block to origin/' + gitBranch() : 'Save changes';
+  code.readOnly = current?.edit === false || !file?.loaded || !canEdit() || !!locked;
   $('save').disabled = code.readOnly || !dirty();
   $('dirty').hidden = !dirty();
   $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
-    : !file?.loaded ? '' : gitMode() ? 'Read-only · Git' : run?.editing_locked ? 'Read-only during run'
+    : !file?.loaded ? '' : canPublish() ? 'Git · ' + gitBranch() : gitMode() ? 'Read-only · Git' : run?.editing_locked ? 'Read-only during run'
     : !online ? 'Read-only · offline' : file.saved ? 'Saved' : 'Saved on disk';
 }
 function navigation(open) {
@@ -718,7 +722,7 @@ $('search').oninput = listPipelines;
 $('search').onkeydown = event => {
   if (event.key === 'Enter') $('pipelines').querySelector('button')?.click();
 };
-function selectPipeline(p) {
+function selectPipeline(p, selected) {
   clearTimeout(timer);
   ++statusRequest;
   ++historyRequest;
@@ -737,7 +741,7 @@ function selectPipeline(p) {
   $('empty').hidden = !!p;
   expand(false);
   switchTab(false);
-  if (p) loadPlan();
+  if (p) loadPlan(undefined, selected);
   else resetPlan();
   listPipelines();
   showSource();
@@ -1083,7 +1087,8 @@ async function openBlock(uuid) {
 }
 $('reloadCode').onclick = () => { if (file && canLeave()) openBlock(file.uuid); };
 $('save').onclick = async () => {
-  if (!dirty() || code.readOnly || !canWrite()) return;
+  if (!dirty() || code.readOnly || !canEdit()) return;
+  if (gitMode() && !confirm('Commit ' + file.uuid + ' and push to origin/' + gitBranch() + '? This updates the pipeline for everyone on this branch.')) return;
   const target = file;
   const value = code.value;
   const text = file.original.includes('\r\n') ? value.replaceAll('\n', '\r\n') : value;
@@ -1091,10 +1096,14 @@ $('save').onclick = async () => {
   $('editError').textContent = '';
   controls();
   try {
-    await api(target.path, 'PUT', JSON.stringify({ code:text, original:target.original }));
+    const result = await api(target.path, 'PUT', JSON.stringify({ code:text, original:target.original, revision:plan.revision }));
     target.original = text;
     target.value = value;
     target.saved = true;
+    if (target === file && result?.published) {
+      if (result.synced) await loadPlan(result.published, target.uuid);
+      else $('editError').textContent = 'Published ' + short(result.published) + '. Check the active revision before running.';
+    }
   } catch (error) {
     if (target === file) $('editError').textContent = error.message;
   } finally {
@@ -1192,7 +1201,7 @@ function showSource() {
   $('useRevision').title = available || '';
   $('useRevision').disabled = !!busy() || submitting;
   $('sourceText').textContent = git
-    ? 'Git mode is read-only. Runs use a snapshot of the selected commit. Local edits are excluded.'
+    ? canPublish() ? 'Commit & push publishes one block to origin. Runs stay pinned to their starting commit.' : 'Git is read-only. Runs use the selected commit.'
     : 'Runs use saved block files in this workspace. Save your edits before running.';
   $('sourceError').textContent = $('statusError').textContent || warning;
   const runtime = {Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust};

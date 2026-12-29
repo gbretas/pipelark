@@ -15,7 +15,7 @@ Start native Pipe Studio with `pipelark local` or `pipelark serve PROJECT`. Choo
 
 Pipe Studio supports stateless JSON responses through MCP 2025-11-25.
 [Code Mode](#code-mode) offers only `search` and `execute` on both transports.
-Use Pipe Studio or the CLI to run a pipeline or change project state.
+Use Pipe Studio or the CLI to run a pipeline. [Block edits](#edit-a-block) are opt-in.
 With [team access](teams.md), set the client's Authorization header to
 `Bearer <token>`. Never put the token in the URL. Keep the endpoint local. It shares Pipe Studio's trust boundary.
 
@@ -60,7 +60,7 @@ configured database is unavailable.
 
 Open **Connect agent · MCP** or connect to
 `http://127.0.0.1:7788/mcp`. Inspired by [Cloudflare Code Mode](https://blog.cloudflare.com/code-mode-mcp/),
-this endpoint presents two read-only tools.
+this endpoint presents two tools, both read-only by default.
 
 1. Call `search` with `{}` or `{"query":"history"}` to discover available fields.
 2. Call `execute` with a synchronous JavaScript expression. Supply `pipeline`
@@ -83,6 +83,39 @@ error. If history is unavailable, `status.history_available` is false,
 `status.last_event` is null and `history` is empty. Check availability before
 interpreting an empty list as evidence that no runs occurred.
 Use trusted local clients only. A subprocess shares the service OS identity.
+
+## Edit a block
+
+Use a trusted local checkout. The CLI runs with the permissions of your OS
+account. Read a block, keep its original text and revision, and supply the
+complete replacement in `code`. For example, after preparing a new version
+in `../revenue.py` outside the checkout, use `jq` to build the edit.
+
+```sh
+pipelark pipelines show daily_sales revenue |
+  jq --rawfile code ../revenue.py '. + {code: $code}' |
+  pipelark pipelines edit daily_sales revenue
+```
+
+Without Git sync this replaces one saved file locally. With
+[Git publishing](deployment.md#publish-block-edits) this **pushes immediately**.
+Read the result before retrying. Keep the source and any temporary files private.
+
+For MCP, set `PIPELARK_MCP_WRITE=1` on the server and reconnect. In Git mode
+also enable `PIPELARK_GIT_WRITE=1`. The same two Code Mode tools remain.
+The client should ask for approval before submitting an edit. Call `execute`
+with these arguments to read the source.
+
+```json
+{"pipeline":"daily_sales","block":"revenue"}
+```
+
+Send the same arguments with an additional `edit` object containing the
+returned `original` and `revision` unchanged and a new `code` string. The
+revision is null for local files. Do not include a top-level JavaScript
+expression in this request. Source text goes to the MCP client, so grant
+access only to trusted clients. HTTP enforces [team grants](teams.md).
+Stdio runs locally under the owning account. Use one writer per checkout.
 
 ## Query with the Python MCP SDK
 

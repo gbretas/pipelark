@@ -72,13 +72,15 @@ and run both sales pipelines in production and have no staging access.
 | Action | Access |
 | --- | --- |
 | `view` | See the pipeline, its graph, block source, status and history. |
+| `publish` | Push a tracked block to the configured branch. Include `view` and `edit` for every pipeline sharing it. |
 | `edit` | Save changes to a visible pipeline's blocks. Include `view`. |
 | `run` | Start and cancel runs of a visible pipeline. Include `view`. |
 | `schedule` | View the queue and manage schedules and saved defaults. Include `view` and `run`. |
 | `create` | Create a pipeline with an exact ID listed in the group. Include `view` to see it afterward. |
 
 Names and IDs match exactly. There are no wildcards or implicit grants.
-Git sync keeps editing and creation disabled even with a grant. When
+Git sync disables creation. Publishing existing blocks also requires
+`PIPELARK_GIT_WRITE=1` and the `publish` action. When
 multiple groups match a team, environment and pipeline, their actions
 combine. Pipe Studio collects each matching group name and notification
 recipient once. Omit `recipients` for a group with no destinations.
@@ -139,6 +141,8 @@ Start one native Studio instance on macOS or Linux. Give each workspace
 a dedicated, private directory on persistent local storage outside the
 project. Studio locks the directory while running and replaces the schedule
 file atomically. A second scheduler using the same directory cannot start.
+Studio refuses to start if group or other users have any access to the
+directory or the schedule file. Use modes `0700` and `0600`.
 Keep the same path and time zone across restarts.
 
 ```sh
@@ -157,7 +161,8 @@ precedence. Queued starts use the files on disk at dispatch time.
 
 **Pause** waits for any start decision in progress and cancels pending
 starts. Use **Stop run** for an already accepted run. Changing the times,
-weekdays or defaults also clears pending starts. Edits and resumes take
+weekdays or defaults also clears pending starts, including any that came
+due since the last pass. Edits and resumes take
 effect from the next minute. A new active schedule includes the current
 minute. A paused schedule never accumulates work.
 
@@ -189,6 +194,16 @@ the response, it never automatically retries that slot. Check History, the
 worker and downstream writes before starting it manually. An accepted run
 can still fail or be interrupted. The scheduler neither retries failed runs
 nor resumes workers. Use idempotent writes where possible.
+
+- At startup, Studio logs the last unconfirmed start of each pipeline to
+  stderr. The queue keeps only the most recent one, so retain these logs.
+- A worker can outlive a crashed Studio and finish its current block. Studio
+  cannot detect it after a restart and may dispatch the next pending start.
+  Stop leftover local and remote workers before restarting.
+- If the clock moves back, Studio waits until it passes `checked_through`
+  instead of repeating minutes. If the clock had run more than 24 hours
+  ahead, correct it, then pause and resume the schedule. Check History first:
+  minutes already used while the clock was ahead can run again.
 
 ### Inspect a schedule
 

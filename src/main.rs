@@ -8,6 +8,7 @@ mod history;
 mod inventory;
 mod mcp;
 mod plan;
+mod publish;
 mod runs;
 mod schedule;
 mod source;
@@ -220,16 +221,21 @@ impl Project {
                 "Remote project differs or worker unavailable"
             );
         }
-        input.write_all(payload.as_bytes()).await?;
-        input.write_all(b"\n").await?;
-        ensure!(
-            replies.next_line().await?.as_deref() == Some("ready"),
-            "Python worker initialization failed. See terminal for details."
-        );
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            input.write_all(payload.as_bytes()).await?;
+            input.write_all(b"\n").await?;
+            ensure!(
+                replies.next_line().await?.as_deref() == Some("ready"),
+                "Python worker initialization failed. See terminal for details."
+            );
+            Ok::<(), anyhow::Error>(())
+        })
+        .await
+        .context("Worker startup timed out after 60s")??;
         for block in blocks {
             let command = format!("{}\n", serde_json::to_string(&block.uuid)?);
-            input.write_all(command.as_bytes()).await?;
             let wait_for_block = async {
+                input.write_all(command.as_bytes()).await?;
                 loop {
                     let event = replies.next_line().await?.with_context(|| {
                         format!("Block {} failed. See terminal for details.", block.uuid)
@@ -262,7 +268,15 @@ impl Project {
             }
         }
         drop(input);
-        ensure!(worker.wait().await?.success(), "Worker shutdown failed");
+        ensure!(
+            tokio::time::timeout(std::time::Duration::from_secs(30), worker.wait())
+                .await
+                .context(
+                    "Worker shutdown timed out after 30s. Check external writes before retrying."
+                )??
+                .success(),
+            "Worker shutdown failed"
+        );
         Ok(())
     }
 }
@@ -441,6 +455,17 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                 }
                 _ => bail!("PIPELARK_RUNTIME must be native or mage"),
             }
+        }
+        [cmd, _, id, block] if cmd == "show" || cmd == "edit" => {
+            let result = if cmd == "show" {
+                studio::read_source(&project, id, block).await?
+            } else {
+                let edit = serde_json::from_reader(std::io::stdin())
+                    .context("Expected {original,code,revision} JSON on stdin")?;
+                studio::save(&project, id, block, edit, None).await?
+            };
+            println!("{result:#}");
+            Ok(())
         }
         [cmd, _, branch] if cmd == "sync" => {
             println!("{}", source::sync(&project.root, branch).await?);

@@ -1,0 +1,245 @@
+<style>
+#openOverview { margin:0 4px 10px; padding:0 10px; min-height:36px; justify-content:flex-start; gap:9px }
+#openOverview svg:first-child { color:var(--teal) }
+#openOverview svg:last-child { margin-left:auto; width:14px; color:var(--muted) }
+#overviewDialog { width:min(940px,96vw); max-width:96vw; max-height:90vh; max-height:90dvh; padding:0; overflow:hidden }
+#overviewDialog[open] { display:flex; flex-direction:column }
+#overviewDialog header { padding:18px 22px; border-bottom:1px solid var(--edge); flex:none }
+#overviewDialog header .block-symbol { width:36px; height:36px; border-radius:10px }
+#overviewDialog header small { display:block; margin-top:3px }
+#overviewRefresh { margin-left:auto }
+#overviewBody { padding:18px 22px 0; overflow:auto; overscroll-behavior:contain; font-variant-numeric:tabular-nums }
+#overviewStats { display:flex; flex-wrap:wrap; gap:8px }
+#overviewStats button {
+  flex:1; flex-direction:column; align-items:start; gap:5px; padding:12px 14px;
+  border-color:var(--edge); background:var(--surface); border-radius:9px;
+}
+#overviewStats button:hover { border-color:var(--muted) }
+#overviewStats button[aria-pressed=true] { background:var(--green); border-color:var(--teal) }
+#overviewStats strong { color:var(--ink); font-size:23px; font-weight:620; line-height:1.2; letter-spacing:-.04em }
+#overviewStats button:first-child span { font-size:12px; color:var(--ink) }
+#overviewDialog [data-state=started] { color:var(--blue) }
+#overviewDialog .overview-tools { margin:16px 0 12px; flex-wrap:wrap; gap:8px }
+#overviewDialog .search { display:flex; margin:0; flex:1; max-width:360px; min-width:min(100%,225px); font-weight:400 }
+#overviewSummary { margin-left:auto; font-size:12px; color:var(--soft) }
+#overviewDialog .overview-grid {
+  display:grid; grid-template-columns:minmax(0,1.2fr) 94px minmax(0,1fr) 140px 122px 16px;
+  gap:14px; align-items:center; padding:0 12px; text-align:left;
+}
+#overviewDialog .overview-columns {
+  position:sticky; top:0; z-index:1; background:var(--panel); min-height:36px;
+  border-bottom:1px solid var(--line); color:var(--muted); font-size:12px; font-weight:550;
+}
+#overviewDialog .overview-columns span:nth-child(n+4), #overviewDialog time { text-align:right }
+#overviewDialog .overview-columns:has(+ ul:empty) { display:none }
+#overviewList { margin:0 0 10px; padding:0; list-style:none }
+#overviewList li + li { border-top:1px solid var(--edge) }
+#overviewList button {
+  width:100%; min-height:52px; background:transparent; border:0; color:var(--ink); font-weight:550;
+  scroll-margin-top:40px; outline-offset:-2px;
+}
+#overviewList button:hover:not(:disabled) { background:var(--surface) }
+#overviewList button:disabled { opacity:1; color:var(--soft) }
+#overviewList button:hover:not(:disabled) > :first-child, #overviewList button:hover:not(:disabled) svg { color:var(--teal) }
+#overviewList small, #overviewList time { color:var(--soft); font-size:12px; font-weight:400 }
+#overviewList svg { color:var(--muted); width:15px }
+#overviewList .overview-duration { display:flex; align-items:center; gap:10px; justify-content:flex-end; font:12px var(--mono) }
+#overviewList .overview-track { height:5px; border-radius:2px; background:var(--edge); flex:1 }
+#overviewList .overview-track::before { content:""; display:block; width:var(--level); height:100%; border-radius:inherit; background:currentColor }
+#overviewList .overview-duration span { min-width:66px; text-align:right }
+#overviewDialog .center { padding:44px 12px; gap:12px }
+#overviewDialog .center svg { width:30px; height:30px }
+#overviewError { margin:0 0 18px }
+@media (max-width:800px) {
+  #overviewDialog .overview-grid { grid-template-columns:minmax(0,1.1fr) 92px minmax(0,1fr) 78px 114px 14px; gap:8px }
+  #overviewList .overview-track { display:none }
+  #overviewStats button { padding:10px }
+}
+@media (max-width:680px) {
+  #overviewDialog header { padding:14px; gap:7px }
+  #overviewDialog header .block-symbol, #overviewRefresh span, #overviewDialog .overview-columns { display:none }
+  #overviewRefresh { padding:0 8px }
+  #overviewBody { padding:12px 14px 0 }
+  #overviewStats { gap:6px }
+  #overviewStats button { flex:1 0 max(27%,104px); padding:9px; gap:3px }
+  #overviewStats strong { font-size:19px }
+  #overviewDialog .search { flex-basis:100%; max-width:none; height:40px }
+  #overviewDialog .search input { font-size:16px }
+  #overviewDialog .overview-tools { margin:12px 0 4px }
+  #overviewSummary { margin:0 }
+  #overviewDialog .overview-grid {
+    grid-template-columns:minmax(0,1fr) auto 15px; gap:3px 8px; padding:12px 4px;
+    grid-template-areas:"name status arrow" "block duration arrow" "time time arrow";
+  }
+  #overviewList .status { grid-area:status; justify-self:end }
+  #overviewList small { grid-area:block }
+  #overviewList .overview-duration { grid-area:duration }
+  #overviewList time { grid-area:time; text-align:left; color:var(--muted) }
+  #overviewList svg { grid-area:arrow }
+}
+</style>
+<button id="openOverview" type="button" aria-haspopup="dialog" aria-controls="overviewDialog" hidden>
+  <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 20h18M5 16v-5m7 5V4m7 12V8"/></svg>
+  Run overview <svg aria-hidden="true"><use href="#right"/></svg>
+</button>
+<dialog id="overviewDialog" aria-labelledby="overviewTitle">
+  <header class="row">
+    <span class="block-symbol"><svg aria-hidden="true"><use href="#activity"/></svg></span>
+    <div>
+      <h2 id="overviewTitle">Run overview</h2>
+      <small id="overviewScope">Up to 50 recent workspace events</small>
+    </div>
+    <button id="overviewRefresh" type="button" aria-label="Refresh history" title="Refresh history">
+      <svg aria-hidden="true"><use href="#refreshIcon"/></svg><span>Refresh</span>
+    </button>
+    <button id="overviewClose" class="icon" type="button" aria-label="Close run overview" title="Close" autofocus>
+      <svg aria-hidden="true"><use href="#close"/></svg>
+    </button>
+  </header>
+  <div id="overviewBody">
+    <div id="overviewError" class="notice" role="alert"></div>
+    <div id="overviewData" hidden>
+      <div id="overviewStats" role="group" aria-label="Filter runs by status">
+        <button type="button" value=""><span>All runs</span><strong></strong></button>
+        <button type="button" value="completed"><span class="status" data-state="completed">Completed</span><strong></strong></button>
+        <button type="button" value="failed"><span class="status" data-state="failed">Failed</span><strong></strong></button>
+        <button type="button" value="cancelled"><span class="status" data-state="cancelled">Cancelled</span><strong></strong></button>
+        <button type="button" value="started" title="Starts without a result in recent history"><span class="status" data-state="started">Started</span><strong></strong></button>
+      </div>
+      <div class="row overview-tools">
+        <label class="search row"><svg aria-hidden="true"><use href="#searchIcon"/></svg>
+          <input id="overviewSearch" type="search" placeholder="Filter by pipeline or block" aria-label="Filter by pipeline or block" autocomplete="off" spellcheck="false">
+        </label>
+        <span id="overviewSummary" role="status"></span>
+      </div>
+      <div class="overview-grid overview-columns" aria-hidden="true">
+        <span>Pipeline</span><span>Status</span><span>Last block</span><span>Duration</span><span>Last event</span>
+      </div>
+      <ul id="overviewList" aria-label="Recent runs, newest first"></ul>
+    </div>
+    <div id="overviewEmpty" class="center" hidden>
+      <svg aria-hidden="true"><use href="#historyIcon"/></svg>
+      <span id="overviewMessage" role="status"></span>
+      <button type="button" id="overviewClear" hidden>Clear filters</button>
+    </div>
+  </div>
+</dialog>
+<script>
+;(() => {
+  const opener = $('openOverview'), dialog = $('overviewDialog'), refresh = $('overviewRefresh');
+  const search = $('overviewSearch'), filters = $('overviewStats').querySelectorAll('button');
+  const list = $('overviewList'), empty = $('overviewEmpty'), clear = $('overviewClear');
+  let runs = [], filter = '', request = 0;
+  document.querySelector('#sidebar > .search').before(opener);
+  opener.hidden = false;
+
+  function runRow(event, maxDuration) {
+    const item = element('li');
+    const button = element('button', 'overview-grid');
+    const pipeline = () => inventory?.pipelines.find(p => p.uuid === event.pipeline);
+    const name = element('span', 'clip', event.pipeline);
+    const state = element('span', 'status', label(event.state));
+    state.dataset.state = event.state;
+    const block = element('small', 'clip mono', event.block || '—');
+    const elapsed = element('span', 'overview-duration');
+    const date = new Date(event.timestamp_ms);
+    const time = element('time', '', date.toLocaleString('en', {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false}));
+    time.title = date.toLocaleString('en');
+    if (event.duration_ms == null) elapsed.textContent = '—';
+    else {
+      const track = element('i', 'overview-track');
+      track.dataset.state = event.state;
+      track.style.setProperty('--level', Math.max(2, 100 * event.duration_ms / maxDuration) + '%');
+      elapsed.append(track, element('span', '', duration(event.duration_ms)));
+    }
+    button.append(name, state, block, elapsed, time);
+    button.disabled = !pipeline();
+    const action = button.disabled ? event.pipeline + ' is unavailable in this workspace' : 'Open pipeline ' + event.pipeline;
+    button.title = action + (event.block ? ' · Last block ' + event.block : '');
+    if (event.state === 'started') button.title += ' · No result in recent history';
+    button.setAttribute('aria-label', [button.title, state.textContent, elapsed.textContent, time.title].join(', '));
+    if (!button.disabled) button.append(icon('right'));
+    button.onclick = () => {
+      const p = pipeline();
+      const target = event.state === 'failed' ? event.block : null;
+      const switchBlock = p === current && cards.has(target) && file?.uuid !== target;
+      if (!p || ((p !== current || switchBlock) && !canLeave())) return;
+      dialog.close();
+      navigation(false);
+      if (p !== current) selectPipeline(p, target);
+      else if (switchBlock) openBlock(target);
+    };
+    item.append(button);
+    return item;
+  }
+
+  function render() {
+    const term = search.value.trim().toLowerCase();
+    const matches = runs.filter(r => [r.pipeline, r.block || ''].some(s => s.toLowerCase().includes(term)));
+    for (const button of filters) {
+      button.setAttribute('aria-pressed', button.value === filter);
+      button.lastElementChild.textContent = matches.filter(r => !button.value || r.state === button.value).length;
+    }
+    const rows = matches.filter(r => !filter || r.state === filter);
+    const times = rows.filter(r => r.state !== 'started').map(r => r.duration_ms).filter(Number.isFinite).sort((a,b) => a - b);
+    const p95 = times[Math.ceil(times.length * .95) - 1];
+    $('overviewSummary').textContent = rows.length + (rows.length === 1 ? ' run' : ' runs') +
+      (times.length ? ' · P95 duration ' + duration(p95) : '');
+    const max = Math.max(1, ...times);
+    list.replaceChildren(...rows.map(r => runRow(r, max)));
+    $('overviewData').hidden = !runs.length;
+    empty.hidden = !!rows.length;
+    clear.hidden = !runs.length;
+    $('overviewMessage').textContent = rows.length ? '' : runs.length ? 'No runs match these filters.' : 'No recent runs in this workspace.';
+  }
+
+  async function load() {
+    const id = ++request;
+    refresh.disabled = true;
+    $('overviewScope').textContent = 'Up to 50 recent workspace events';
+    $('overviewError').textContent = '';
+    $('overviewData').hidden = clear.hidden = true;
+    empty.hidden = false;
+    $('overviewMessage').textContent = 'Loading run history…';
+    try {
+      const { events } = await api('/api/history');
+      if (request !== id || !dialog.open) return;
+      const seen = new Set();
+      runs = [];
+      // Newest first. A start without a result does not imply the worker is still running.
+      for (const event of events) {
+        const key = JSON.stringify([event.pipeline, event.partition]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        runs.push(event.state === 'running' ? {...event, state:'started', duration_ms:null} : event);
+      }
+      $('overviewScope').textContent = 'Up to 50 recent events · Updated ' + new Date().toLocaleTimeString('en', {hour:'2-digit', minute:'2-digit'});
+      render();
+    } catch (error) {
+      if (request !== id || !dialog.open) return;
+      empty.hidden = true;
+      $('overviewError').textContent = 'Could not load run history. ' + error.message;
+    } finally {
+      if (request === id) refresh.disabled = false;
+    }
+  }
+
+  for (const button of filters) button.onclick = () => {
+    filter = button.value;
+    render();
+  };
+  search.oninput = render;
+  clear.onclick = () => {
+    filter = search.value = '';
+    render();
+    search.focus();
+  };
+  opener.onclick = () => {
+    filter = search.value = '';
+    load();
+    dialog.showModal();
+  };
+  refresh.onclick = load;
+  $('overviewClose').onclick = () => dialog.close();
+})();
+</script>

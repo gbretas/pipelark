@@ -129,7 +129,8 @@ stops with Pipe Studio and reads the same project. No second process is needed.
 
 [Code Mode](docs/agents.md#code-mode) exposes only `search` and `execute`.
 Run `pipelark agent-config` to print the client JSON. Agents can filter
-authorized metadata with JavaScript. Use Pipe Studio or the CLI for writes.
+authorized metadata with JavaScript. Enable [block edits](docs/agents.md#edit-a-block)
+to let trusted agents propose code and publish it through the same Git workflow as Pipe Studio.
 
 > Did the last `daily_sales` run finish? Which blocks feed `summary`?
 
@@ -151,7 +152,9 @@ target/release/pipelark serve "$PROJECT"
 ```
 
 The server checks `origin` every 60 seconds by default and only fast-forwards
-clean checkouts. Pipe Studio makes code read-only. Each plan and run uses a temporary
+clean checkouts. Enable [two-way Git sync](docs/deployment.md#publish-block-edits)
+to commit one block from Pipe Studio, the CLI or MCP. Publishing stops if
+the remote branch has moved. Each plan and run uses a temporary
 snapshot of one accepted commit. **If `main` moves after the loader starts,
 the exporter still runs the loader's revision.**
 
