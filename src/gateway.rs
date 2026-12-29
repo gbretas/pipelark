@@ -39,10 +39,20 @@ async fn authorize(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let action = match req.uri().path().split('/').nth(2) {
+        Some(action @ ("run" | "cancel" | "status")) => action,
+        _ => return StatusCode::FORBIDDEN.into_response(),
+    };
     let mut auth = axum::http::Request::builder()
-        .uri(format!("http://{MAGE}/_pipelark/authorize/{id}"))
+        .uri(format!("http://{MAGE}/_pipelark/authorize/{action}/{id}"))
         .header("x-pipelark-internal", &upstream.token);
-    for h in ["cookie", "authorization", "x-api-key", "x-mage-api-key"] {
+    for h in [
+        "cookie",
+        "authorization",
+        "oauth-token",
+        "x-api-key",
+        "x-mage-api-key",
+    ] {
         if let Some(value) = req.headers().get(h) {
             auth = auth.header(h, value);
         }
@@ -53,7 +63,11 @@ async fn authorize(
         .await
     {
         Ok(r) if r.status() == StatusCode::NO_CONTENT => next.run(req).await,
-        Ok(_) => (StatusCode::FORBIDDEN, "Pipeline edit permission required").into_response(),
+        Ok(_) => (
+            StatusCode::FORBIDDEN,
+            "Pipeline edit and run permissions required",
+        )
+            .into_response(),
         Err(_) => StatusCode::BAD_GATEWAY.into_response(),
     }
 }
@@ -171,6 +185,8 @@ async fn proxy(State(client): State<Proxy>, mut req: Request) -> Result<Response
         .parse()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     let page = req.method() == "GET"
+        && !req.headers().contains_key(header::UPGRADE)
+        && !req.uri().path().starts_with("/api/")
         && req
             .headers()
             .get(header::ACCEPT)
@@ -197,6 +213,7 @@ async fn proxy(State(client): State<Proxy>, mut req: Request) -> Result<Response
     }
     if page
         && res.status() == StatusCode::OK
+        && !res.headers().contains_key(header::CONTENT_DISPOSITION)
         && !res.headers().contains_key(header::CONTENT_ENCODING)
         && res
             .headers()

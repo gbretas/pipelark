@@ -56,8 +56,9 @@ def main():
     from mage_ai.cli import main as cli
     from mage_ai.server import server
     from mage_ai.api.middleware import OAuthMiddleware
-    from mage_ai.api.operations.constants import UPDATE
+    from mage_ai.api.operations.constants import CREATE, DETAIL, UPDATE
     from mage_ai.api.policies.PipelinePolicy import PipelinePolicy
+    from mage_ai.api.policies.PipelineRunPolicy import PipelineRunPolicy
     from mage_ai.api.resources.PipelineResource import PipelineResource
     from mage_ai.data_preparation.models.pipeline import Pipeline
     from mage_ai.server.api.constants import HEADER_API_KEY
@@ -82,7 +83,7 @@ def main():
             except Exception:
                 raise HTTPError(403) from None
 
-        async def get(self, pipeline_uuid):
+        async def get(self, action, pipeline_uuid):
             user = self.request.current_user
             if (
                 self.request.error
@@ -95,6 +96,9 @@ def main():
                 pipeline = await Pipeline.get_async(pipeline_uuid, repo_path=project)
                 resource = PipelineResource(pipeline, user)
                 await PipelinePolicy(resource, user).authorize_action(UPDATE)
+                operation = {"run": CREATE, "cancel": UPDATE, "status": DETAIL}[action]
+                policy = PipelineRunPolicy(None, user, query={"pipeline_uuid": [pipeline_uuid]})
+                await policy.authorize_action(operation)
             except Exception:
                 raise HTTPError(403) from None
             self.set_status(204)
@@ -108,7 +112,7 @@ def main():
             r".*",
             [
                 (UntrustedRequest(), ErrorHandler, {"status_code": 403}),
-                (r"/_pipelark/authorize/([a-zA-Z0-9_-]+)", AuthorizeHandler),
+                (r"/_pipelark/authorize/(run|cancel|status)/([a-zA-Z0-9_-]+)", AuthorizeHandler),
             ],
         )
         listen = app.listen

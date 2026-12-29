@@ -58,6 +58,12 @@ run in memory and lets you stop the worker. Stopping cannot undo writes.
 The native Mage controls keep their existing execution path. The Mage
 scheduler and native Git sync are off at startup.
 
+The panel requires pipeline edit access. It also checks Mage's pipeline
+run permissions for the selected pipeline. Starting a run requires create,
+stopping requires update and viewing progress requires detail access.
+The gateway leaves WebSocket upgrades, API responses and file downloads
+outside the editor script injection path.
+
 For an external scheduler or a terminal, use `pipelark run "$PROJECT" my_pipeline`.
 Set `PIPELARK_VARIABLES` to a JSON object for non-secret parameter overrides.
 
