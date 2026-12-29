@@ -104,8 +104,15 @@ separate accounts and controllers for projects that do not trust each other.
 - Worker initialization has a 60-second deadline after the optional remote
   fingerprint check. Shutdown has a separate 30-second deadline. A shutdown
   failure can occur after all blocks completed.
-- A disconnect, timeout or cancellation can leave remote work running.
-  Check the worker and any external writes before retrying.
+- With matching supervisor builds, **Stop run** sends an explicit stop
+  request over the existing SSH connection. On Unix the executor signals
+  the private process group and waits for the Python process to exit.
+  The controller requires an acknowledgement and a clean SSH exit within
+  eight seconds before recording cancellation. A missing acknowledgement
+  produces a failed run. Inspect the executor and destination before retrying.
+- A disconnect or timeout may leave work running. Detached processes, remote
+  queries and committed writes can survive a stop. Stopping a process does
+  not roll back a transaction that already committed.
 
 ## One controller and three worker services
 
@@ -162,8 +169,14 @@ has its own concurrency limit. The controllers lock a pipeline during a
 run and take a shared workspace lock to prevent concurrent Studio edits.
 Use one controller per role. Stop both before switching to combined mode.
 
-A scheduled run belongs to the scheduler process. Inspect its events in
-History. Web process controls for live progress and cancellation apply to
-manual runs only. Pausing prevents future starts. It cannot undo a write.
+The scheduler owns scheduled runs. In builds after Beta 2, Studio displays
+their progress and can request cancellation using the same **Stop run**
+button as a manual run. The controllers store one private status snapshot
+and a partition-specific stop request per pipeline beside the schedule.
+The scheduler polls for a matching request every 350 ms. The shared
+filesystem can add latency. A stale request cannot stop a newer partition.
+If a controller disappears, check History and the destination before
+restarting a job with an unknown result. Pausing prevents future starts.
+It cannot undo a write.
 Do not enable embedded Git sync in split mode. Stage a consistent project
 while both controllers are stopped or use combined mode for managed Git.

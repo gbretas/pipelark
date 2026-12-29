@@ -40,7 +40,7 @@ def exercise(template):
     def call(path, method='GET', payload=None, expected=200):
         c = http.client.HTTPConnection('127.0.0.1', 7788, timeout=3)
         c.request(method, path, json.dumps(payload) if payload is not None else None,
-                  {'X-Pipelark': 'run' if method == 'POST' else 'studio', 'Content-Type': 'application/json'})
+                  {'X-Pipelark': 'stop' if '/cancel/' in path else 'run' if method == 'POST' else 'studio', 'Content-Type': 'application/json'})
         r = c.getresponse()
         data = r.read()
         c.close()
@@ -96,6 +96,37 @@ def exercise(template):
         assert events[0]['scheduled_minute'] is None and events[0]['state'] == 'completed'
         assert events[2:] == first and web.poll() is None
         print('SSH execution, web pause, stale edit rejection and manual execution passed', flush=True)
+        # A scheduled SSH block and its subprocess would both write after a false cancellation.
+        probe = workspace / 'project/pipelines/cancel_probe'
+        probe.mkdir()
+        (probe / 'metadata.yaml').write_text(
+            'uuid: cancel_probe\nblocks: [{uuid: slow, type: data_loader, language: python}]\n')
+        (workspace / 'project/data_loaders/slow.py').write_text('''@data_loader
+def slow(**kwargs):
+    import subprocess, sys, time
+    from pathlib import Path
+    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3); open("/tmp/late-child","w").close()'])
+    Path('/tmp/started').write_text(str(__import__('os').getpid()))
+    time.sleep(3)
+    Path('/tmp/late-parent').touch()
+''')
+        status = '/_pipelark/status/cancel_probe'
+        stop = '/_pipelark/cancel/cancel_probe/'
+        config['times'] = [time.strftime('%H:%M', time.gmtime())]
+        call('/api/schedule/cancel_probe', 'PUT', config, 204)
+        wait(Path('/tmp/started').exists)
+        active = call(status)
+        assert active['state'] == 'running' and active['attempts'] == [1], active
+        call(stop + 'old_partition', 'POST', {}, 409)
+        call(stop + active['partition'], 'POST', {}, 202)
+        wait(lambda: call(status)['state'] == 'cancelled')
+        assert not Path('/proc', Path('/tmp/started').read_text()).exists()
+        call(stop + active['partition'], 'POST', {}, 409)
+        time.sleep(3.2)
+        assert not Path('/tmp/late-parent').exists() and not Path('/tmp/late-child').exists()
+        events = call('/api/history')['events']
+        assert events[0]['state'] == 'cancelled' and events[0]['partition'] == active['partition']
+        print('Scheduled SSH cancellation confirmed, stale request rejected, no late writes', flush=True)
         web.terminate()
         web.wait(timeout=4)
         assert start('combined').wait(timeout=4) != 0
@@ -106,7 +137,7 @@ def exercise(template):
         wait(lambda: call('/api/inspect')['role'] == 'combined')
         assert not call(route)['settings']['enabled']
         call(run, 'POST', {}, 202)
-        wait(lambda: len(call('/api/history')['events']) == 6)
+        wait(lambda: len(call('/api/history')['events']) == 8)
         after = call('/api/history')['events']
         assert after[0]['state'] == 'completed' and after[2:] == events
         print('Combined startup, exclusive topology and preserved history passed')

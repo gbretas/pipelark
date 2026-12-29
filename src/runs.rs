@@ -8,6 +8,8 @@ use axum::{
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::{fs, path::PathBuf};
+use tempfile::NamedTempFile;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
 
 #[derive(Default, Serialize)]
@@ -22,6 +24,64 @@ struct Run {
     message: String,
     #[serde(skip)]
     stop: Option<oneshot::Sender<()>>,
+}
+
+// The two controllers share one latest snapshot per pipeline. Only the
+// holder of the run lock publishes status. Stop requests carry the partition.
+struct Live(PathBuf);
+
+impl Live {
+    fn write(path: &std::path::Path, value: &impl Serialize) -> anyhow::Result<()> {
+        let file = NamedTempFile::new_in(path.parent().unwrap())?;
+        serde_json::to_writer(file.as_file(), value)?;
+        file.persist(path)?;
+        Ok(())
+    }
+    fn publish(&self, run: &Run) {
+        if let Err(error) = Self::write(&self.0, run) {
+            eprintln!("Cannot share run progress: {error}");
+        }
+    }
+    fn read(
+        &self,
+        store: &crate::schedule::Store,
+        id: &str,
+    ) -> anyhow::Result<Option<serde_json::Value>> {
+        if !self.0.try_exists()? {
+            return Ok(None);
+        }
+        let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&self.0)?)?;
+        anyhow::ensure!(data["pipeline"] == id, "Unexpected shared pipeline");
+        if matches!(data["state"].as_str(), Some("running" | "stopping"))
+            && store.run_lock(id).is_ok()
+        {
+            data["state"] = serde_json::json!("unknown");
+            data["message"] = serde_json::json!(
+                "Controller disconnected. Check the worker and destination before retrying."
+            );
+        } else if data["state"] == "running"
+            && let Ok(bytes) = fs::read(self.stop_path())
+            && serde_json::from_slice::<String>(&bytes).is_ok_and(|p| data["partition"] == p)
+        {
+            data["state"] = serde_json::json!("stopping");
+            data["message"] = serde_json::json!("Waiting for the executor to confirm shutdown");
+        }
+        Ok(Some(data))
+    }
+    fn stop_path(&self) -> PathBuf {
+        self.0.with_extension("stop")
+    }
+    async fn stopped(&self, partition: &str) {
+        let path = self.stop_path();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            if let Ok(contents) = tokio::fs::read(&path).await
+                && serde_json::from_slice::<String>(&contents).is_ok_and(|s| s == partition)
+            {
+                return;
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -46,6 +106,9 @@ impl Runs {
             permits: Arc::new(Semaphore::new(limit as usize)),
             limit,
         }
+    }
+    fn live(&self, id: &str) -> Option<Live> {
+        self.schedule.as_ref()?.live_path(id).map(Live)
     }
     pub fn can_start(&self, id: &str) -> bool {
         self.permits.available_permits() > 0
@@ -174,6 +237,17 @@ pub fn admit(
             stop: Some(stop),
         },
     );
+    let live = runs.live(&id);
+    if let Some(ref shared) = live {
+        if Live::write(&shared.0, &latest[&id]).is_err() {
+            latest.remove(&id);
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Cannot share live progress",
+            )
+                .into_response();
+        }
+    }
     drop(latest);
     tokio::spawn(async move {
         let _permit = permit;
@@ -194,14 +268,34 @@ pub fn admit(
                     run.message = format!("Completed {block}");
                 }
             }
-        };
-        let outcome = tokio::select! {
-            biased;
-            _ = cancel => ("cancelled",format!("Stopped {id}")),
-            result = project.execute(&id,blocks,&partition,scheduled_minute,overrides,progress) => match result {
-                Ok(())=>("completed",format!("Completed {id}")),
-                Err(e)=>("failed",format!("{id} · {e:#}")),
+            if let Some(ref shared) = live {
+                shared.publish(run);
             }
+        };
+        let outcome = match project
+            .execute(
+                &id,
+                blocks,
+                &partition,
+                scheduled_minute,
+                overrides,
+                async {
+                    if let Some(ref shared) = live {
+                        tokio::select! {
+                            _=cancel=>{},
+                            _=shared.stopped(&partition)=>{},
+                        }
+                    } else {
+                        let _ = cancel.await;
+                    }
+                },
+                progress,
+            )
+            .await
+        {
+            Ok(crate::Outcome::Completed) => ("completed", format!("Completed {id}")),
+            Ok(crate::Outcome::Cancelled) => ("cancelled", format!("Stopped {id}")),
+            Err(e) => ("failed", format!("{id} · {e:#}")),
         };
         let state = outcome.0;
         {
@@ -209,6 +303,9 @@ pub fn admit(
             let run = latest.get_mut(&id).unwrap();
             run.stop = None;
             (run.state, run.message) = outcome;
+            if let Some(ref shared) = live {
+                shared.publish(run);
+            }
         }
         drop(_locks);
         drop(_permit);
@@ -234,8 +331,25 @@ pub async fn cancel(
     {
         run.state = "stopping";
         run.message = format!("Stopping {}", run.pipeline);
+        if let Some(shared) = runs.live(&id) {
+            shared.publish(run);
+        }
         let _ = stop.send(());
         return StatusCode::ACCEPTED;
+    }
+    drop(latest);
+    if let (Some(shared), Some(store)) = (runs.live(&id), &runs.schedule) {
+        match shared.read(store, &id) {
+            Ok(Some(data)) if data["partition"] == partition && data["state"] == "running" => {
+                return if Live::write(&shared.stop_path(), &partition).is_ok() {
+                    StatusCode::ACCEPTED
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                };
+            }
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE,
+            _ => {}
+        }
     }
     StatusCode::CONFLICT
 }
@@ -244,14 +358,19 @@ pub async fn status(
     State((project, runs)): State<(Project, Runs)>,
     Path(id): Path<String>,
 ) -> Response {
-    let latest = runs.latest.lock().unwrap();
-    let current = latest.get(&id);
-    let mut data = serde_json::json!(current.unwrap_or(&Run::default()));
+    let mut data = if let (Some(shared), Some(store)) = (runs.live(&id), &runs.schedule) {
+        match shared.read(store, &id) {
+            Ok(data) => data.unwrap_or_else(|| serde_json::json!(Run::default())),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    } else {
+        let latest = runs.latest.lock().unwrap();
+        serde_json::json!(latest.get(&id).unwrap_or(&Run::default()))
+    };
     let available = runs.permits.available_permits();
-    data["editing_locked"] = serde_json::json!(available < runs.limit as usize);
-    data["busy"] = serde_json::json!(
-        available == 0 && !current.is_some_and(|r| matches!(r.state, "running" | "stopping"))
-    );
+    let active = matches!(data["state"].as_str(), Some("running" | "stopping"));
+    data["editing_locked"] = serde_json::json!(active || available < runs.limit as usize);
+    data["busy"] = serde_json::json!(available == 0 && !active);
     data["sync"] = serde_json::json!(&*project.sync.lock().unwrap());
     data["git_branch"] = serde_json::json!(std::env::var("PIPELARK_GIT_BRANCH").ok());
 

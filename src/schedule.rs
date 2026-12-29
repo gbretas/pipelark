@@ -255,6 +255,12 @@ impl Store {
             shared,
         )?))
     }
+    pub fn live_path(&self, id: &str) -> Option<PathBuf> {
+        (self.split
+            && !id.is_empty()
+            && id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)))
+        .then(|| self.path.with_file_name(format!(".pipelark-status-{id}")))
+    }
     pub fn run_lock(&self, id: &str) -> Result<Option<fs::File>> {
         if !self.split {
             return Ok(None);

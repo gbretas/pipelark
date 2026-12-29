@@ -46,6 +46,11 @@ fn partition() -> String {
     format!("pipelark_{}_{nanos}", std::process::id())
 }
 
+enum Outcome {
+    Completed,
+    Cancelled,
+}
+
 enum BlockEvent {
     Attempt(u64),
     Completed,
@@ -111,8 +116,9 @@ impl Project {
         partition: &str,
         scheduled_minute: Option<i64>,
         overrides: serde_json::Map<String, serde_json::Value>,
+        cancel: impl Future<Output = ()>,
         mut progress: impl FnMut(&str, BlockEvent),
-    ) -> Result<()> {
+    ) -> Result<Outcome> {
         let mut trace = Trace {
             project: self,
             pipeline: id,
@@ -126,7 +132,7 @@ impl Project {
         };
         trace.emit("running");
         let result = self
-            .dispatch(id, blocks, partition, overrides, |block, event| {
+            .dispatch(id, blocks, partition, overrides, cancel, |block, event| {
                 trace.block = Some(block.to_owned());
                 match event {
                     BlockEvent::Attempt(_) => trace.attempts += 1,
@@ -135,10 +141,10 @@ impl Project {
                 progress(block, event);
             })
             .await;
-        trace.state = if result.is_ok() {
-            "completed"
-        } else {
-            "failed"
+        trace.state = match result {
+            Ok(Outcome::Completed) => "completed",
+            Ok(Outcome::Cancelled) => "cancelled",
+            Err(_) => "failed",
         };
         result
     }
@@ -149,8 +155,9 @@ impl Project {
         blocks: Vec<plan::Block>,
         partition: &str,
         overrides: serde_json::Map<String, serde_json::Value>,
+        cancel: impl Future<Output = ()>,
         mut progress: impl FnMut(&str, BlockEvent),
-    ) -> Result<()> {
+    ) -> Result<Outcome> {
         eprintln!("Running {id} in {partition}");
         let native = match self.runtime.as_str() {
             "native" => true,
@@ -214,61 +221,94 @@ impl Project {
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
         let mut replies =
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();
-        if remote.is_some() {
-            let expected = plan::fingerprint(&self.root, id, &blocks)?;
-            let digest =
-                tokio::time::timeout(std::time::Duration::from_secs(30), replies.next_line())
-                    .await??;
-            ensure!(
-                digest.as_deref() == Some(&expected),
-                "Remote project differs or worker unavailable"
-            );
-        }
-        tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            input.write_all(payload.as_bytes()).await?;
-            input.write_all(b"\n").await?;
-            ensure!(
-                replies.next_line().await?.as_deref() == Some("ready"),
-                "Python worker initialization failed. See terminal for details."
-            );
-            Ok::<(), anyhow::Error>(())
-        })
-        .await
-        .context("Worker startup timed out after 60s")??;
-        for block in blocks {
-            let command = format!("{}\n", serde_json::to_string(&block.uuid)?);
-            let wait_for_block = async {
-                input.write_all(command.as_bytes()).await?;
-                loop {
-                    let event = replies.next_line().await?.with_context(|| {
-                        format!("Block {} failed. See terminal for details.", block.uuid)
-                    })?;
-                    if event == "done" {
-                        progress(&block.uuid, BlockEvent::Completed);
-                        return Ok::<(), anyhow::Error>(());
-                    }
-                    progress(
-                        &block.uuid,
-                        BlockEvent::Attempt(event.parse().context("Invalid worker event")?),
-                    );
-                }
-            };
-            if let Some(seconds) = block
-                .timeout
-                .into_iter()
-                .chain(self.block_limit)
-                .filter(|s| *s > 0)
-                .min()
-            {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(seconds.into()),
-                    wait_for_block,
-                )
-                .await
-                .with_context(|| format!("Block {} timed out after {seconds}s", block.uuid))??;
-            } else {
-                wait_for_block.await?;
+        let protocol = async {
+            if remote.is_some() {
+                let expected = plan::fingerprint(&self.root, id, &blocks)?;
+                let digest =
+                    tokio::time::timeout(std::time::Duration::from_secs(30), replies.next_line())
+                        .await??;
+                ensure!(
+                    digest.as_deref() == Some(&expected),
+                    "Remote project differs or worker unavailable"
+                );
             }
+            tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                input.write_all(payload.as_bytes()).await?;
+                input.write_all(b"\n").await?;
+                ensure!(
+                    replies.next_line().await?.as_deref() == Some("ready"),
+                    "Python worker initialization failed. See terminal for details."
+                );
+                Ok::<(), anyhow::Error>(())
+            })
+            .await
+            .context("Worker startup timed out after 60s")??;
+            for block in blocks {
+                let command = format!("{}\n", serde_json::to_string(&block.uuid)?);
+                let wait_for_block = async {
+                    input.write_all(command.as_bytes()).await?;
+                    loop {
+                        let event = replies.next_line().await?.with_context(|| {
+                            format!("Block {} failed. See terminal for details.", block.uuid)
+                        })?;
+                        if event == "done" {
+                            progress(&block.uuid, BlockEvent::Completed);
+                            return Ok::<(), anyhow::Error>(());
+                        }
+                        progress(
+                            &block.uuid,
+                            BlockEvent::Attempt(event.parse().context("Invalid worker event")?),
+                        );
+                    }
+                };
+                if let Some(seconds) = block
+                    .timeout
+                    .into_iter()
+                    .chain(self.block_limit)
+                    .filter(|s| *s > 0)
+                    .min()
+                {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(seconds.into()),
+                        wait_for_block,
+                    )
+                    .await
+                    .with_context(|| {
+                        format!("Block {} timed out after {seconds}s", block.uuid)
+                    })??;
+                } else {
+                    wait_for_block.await?;
+                }
+            }
+            Ok::<(), anyhow::Error>(())
+        };
+        tokio::select! {
+            biased;
+            _ = cancel => {
+                if remote.is_some() {
+                    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                        input.write_all(b"!stop\n").await?;
+                        while let Some(line) = replies.next_line().await? {
+                            if line=="stopped" {
+                                ensure!(worker.wait().await?.success(),"Executor shutdown failed");
+                                return Ok::<(),anyhow::Error>(());
+                            }
+                        }
+                        bail!("Missing executor acknowledgement")
+                    }).await.context("Stop unconfirmed. Check the remote worker and destination.")?
+                    .context("Stop unconfirmed. Check the remote worker and destination.")?;
+                } else {
+                    #[cfg(unix)]
+                    drop(_group);
+                    worker.kill().await?;
+                }
+                return Ok(Outcome::Cancelled);
+            }
+            result = protocol => result?,
+        }
+        if remote.is_some() {
+            // Older workers may already have closed stdin after the final result.
+            let _ = input.write_all(b"!finish\n").await;
         }
         drop(input);
         ensure!(
@@ -280,7 +320,7 @@ impl Project {
                 .success(),
             "Worker shutdown failed"
         );
-        Ok(())
+        Ok(Outcome::Completed)
     }
 }
 
@@ -292,13 +332,11 @@ const NATIVE: &str = concat!(
     include_str!("../native.py")
 );
 
-fn remote_worker(root: &str, id: &str, partition: &str) -> Result<()> {
+async fn remote_worker(root: &str, id: &str, partition: &str) -> Result<()> {
     let path = PathBuf::from(root).canonicalize()?;
     let blocks = plan::load(&path, id)?;
     println!("{}", plan::fingerprint(&path, id, &blocks)?);
-    let mut cmd = std::process::Command::new(
-        env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()),
-    );
+    let mut cmd = Command::new(env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()));
     cmd.args(["-u", "-c", NATIVE])
         .arg(path)
         .args([id, partition])
@@ -307,14 +345,55 @@ fn remote_worker(root: &str, id: &str, partition: &str) -> Result<()> {
         .env_remove("PIPELARK_INTERNAL_TOKEN")
         .env_remove("DEFAULT_OWNER_PASSWORD");
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        Err(cmd.exec().into())
-    }
-    #[cfg(not(unix))]
-    {
-        ensure!(cmd.status()?.success(), "Remote worker failed");
-        Ok(())
+    cmd.process_group(0);
+    let mut worker = cmd.stdin(Stdio::piped()).kill_on_drop(true).spawn()?;
+    #[cfg(unix)]
+    let group = worker.id().map(|pid| WorkerGroup(pid as i32));
+    let mut pipe = worker.stdin.take().context("Missing worker input")?;
+    // A blocking stdin task in the Tokio pool would hold up shutdown on worker failure.
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if tx.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
+    loop {
+        tokio::select! {
+            status = worker.wait() => {
+                ensure!(status?.success(), "Remote worker failed");
+                return Ok(());
+            }
+            command = rx.recv() => match command.as_deref() {
+                Some("!finish") => {
+                    drop(pipe);
+                    let status=tokio::time::timeout(std::time::Duration::from_secs(30),worker.wait())
+                        .await.context("Remote shutdown timed out")??;
+                    ensure!(status.success(),"Remote worker failed");
+                    return Ok(());
+                }
+                Some("!stop") => {
+                    #[cfg(unix)]
+                    drop(group);
+                    worker.kill().await?;
+                    println!("stopped");
+                    return Ok(());
+                }
+                Some(line) => {
+                    pipe.write_all(line.as_bytes()).await?;
+                    pipe.write_all(b"\n").await?;
+                }
+                None => {
+                    drop(pipe);
+                    let status = tokio::time::timeout(std::time::Duration::from_secs(2), worker.wait()).await
+                        .context("Lost controller connection")??;
+                    ensure!(status.success(), "Remote worker failed");
+                    return Ok(());
+                }
+            }
+        }
     }
 }
 
@@ -331,7 +410,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     if let [cmd, root, id, partition] = args.as_slice()
         && cmd == "worker"
     {
-        return remote_worker(root, id, partition);
+        return remote_worker(root, id, partition).await;
     }
     if args.first().is_some_and(|s| s == "workspace") {
         if args.len() == 1 || matches!(args[1].as_str(), "--help" | "-h") {
@@ -504,6 +583,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     &partition(),
                     None,
                     Default::default(),
+                    std::future::pending(),
                     |b, event| match event {
                         BlockEvent::Attempt(attempt) => {
                             eprintln!("Running {b} · attempt {attempt}")
@@ -512,6 +592,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     },
                 )
                 .await
+                .map(|_| ())
         }
         _ => bail!(usage),
     }

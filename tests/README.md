@@ -118,7 +118,9 @@ Build an executor image locally and run the template commands in a single
 offline container. The test uses temporary SSH identities, separate web,
 scheduler and SSH server processes, and a synthetic project. It checks
 leader exclusion, duplicate run prevention, pause, stale edits and the
-transition to a combined controller. It does not contact AWS or mount EFS.
+transition to a combined controller. It also stops a scheduled SSH worker,
+rejects a stale partition and checks for delayed writes from both Python
+and a subprocess. It does not contact AWS or mount EFS.
 
 ```sh
 docker build --target executor -t pipelark:executor .
