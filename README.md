@@ -192,6 +192,10 @@ Keep Pipe Studio on one machine. Run blocks locally or select an
 in the project and override them in a pipeline. Use local files, a mounted
 volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
+**Upgrading SSH workers from Beta 8?** Deploy workers before controllers.
+The current controller checks for [heartbeat support](docs/executors.md#lost-controller-connection)
+before starting the first remote block. Beta 8 binaries lack this protection.
+
 | Setup | Best fit | Cost to consider |
 | --- | --- | --- |
 | Local files and one process group | Development and small private jobs | Blocks share the service account |

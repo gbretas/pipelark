@@ -499,3 +499,34 @@ shared one physical host. No cloud warehouse, live destination, EFS recovery
 or production service objective was verified. Recovery requires an operator
 to reconcile committed deliveries. Keep unsupported [Mage workloads](../README.md#coming-from-mage)
 on their existing runtime until the per-pipeline gates are satisfied.
+
+### Remote connection loss after Beta 8
+
+[01a3b20](https://github.com/gbretas/pipelark/commit/01a3b20f625a319d91fadc263b353f7bcb6a6564)
+adds [controller heartbeats](executors.md#lost-controller-connection) and passed
+[CI](https://github.com/gbretas/pipelark/actions/runs/52585693412).
+The [split recovery exercise](../tests/stress_split_recovery.py) disconnected
+the executor network immediately after a SQLite commit. The container
+stayed alive. The same Python block attempted another insert 20 seconds
+after its first. A second scheduler dispatch was never required to produce
+a duplicate.
+
+| Build | Run state after 22 seconds | Committed rows for the first partition |
+| --- | --- | ---: |
+| Beta 8 | Running | 2 |
+| SSH keepalive checks alone | Failed | 2 |
+| SSH checks and worker heartbeat supervision | Failed | 1 |
+
+With supervision, three trials showed the held minute after 11.55, 11.72
+and 11.72 seconds. Manual starts were denied and the following minute
+remained queued. After reconnecting the same worker, a stale acknowledgment
+failed. Confirming the actual held minute released the next partition.
+A healthy block stayed quiet for 14 seconds and finished successfully.
+Each sink ended with two different partitions, one row each.
+
+Twenty offline SSH cases and the Git-enabled split bootstrap passed. The
+new controller rejected a Beta 8 worker before the first block. A Beta 8
+controller could run and cancel on the new worker without activating
+heartbeat protection. Upgrade workers before controllers. These observations
+used Docker on one host with `hold_on_failure` enabled. They do not establish
+a deadline for frozen machines or protect external work already submitted.
