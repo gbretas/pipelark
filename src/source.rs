@@ -59,7 +59,7 @@ async fn check_tree(root: &Path, sha: &str) -> Result<()> {
         ensure!(
             !path.split('/').any(|part| matches!(
                 part,
-                ".env" | "secrets" | "id_rsa" | "id_ed25519" | "mage-ai.db"
+                ".env" | ".pipelark" | "secrets" | "id_rsa" | "id_ed25519" | "mage-ai.db"
             )),
             "Remove tracked secret or local state files from the deployment revision before synchronizing"
         );

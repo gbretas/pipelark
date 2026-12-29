@@ -2,8 +2,39 @@
 
 import hmac
 import os
+import secrets
+import stat
 import sys
+from pathlib import Path
 from types import SimpleNamespace
+
+
+def bootstrap_owner(project):
+    if os.environ.get("DEFAULT_OWNER_PASSWORD"):
+        return
+    data = Path(os.environ.get("MAGE_DATA_DIR") or "~/.mage_data").expanduser().resolve()
+    folder = data / ".pipelark"
+    if folder.is_symlink() or folder.is_relative_to(project):
+        raise SystemExit("Choose a private MAGE_DATA_DIR outside the project")
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = folder.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise SystemExit("The Pipelark bootstrap directory must be private")
+    path = folder / f"{project.name}.initial-password"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise SystemExit("Expected a private owner password file")
+    else:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(secrets.token_urlsafe(24) + "\n")
+    password = path.read_text(encoding="utf-8").strip()
+    if not password:
+        raise SystemExit("Empty owner password file")
+    os.environ["DEFAULT_OWNER_PASSWORD"] = password
+    print(f"Initial password file for a new Mage owner: {path}", file=sys.stderr)
 
 
 def main():
@@ -14,6 +45,7 @@ def main():
     os.environ["INSTANCE_TYPE"] = "web_server"
     os.environ["DISABLE_AUTORELOAD"] = "True"
 
+    bootstrap_owner(Path(sys.argv[2]).resolve())
     from mage_ai.settings.repo import set_repo_path
 
     # Match Mage's start command before importing the server and its database.

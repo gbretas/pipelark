@@ -5,3 +5,7 @@
 __pycache__/
 .DS_Store
 /.local/
+!.env.example
+.pipelark/
+*.initial-password
+compose.override.yaml

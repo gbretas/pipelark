@@ -83,3 +83,19 @@ set `PIPELARK_PYTHON` for that invocation.
 PIPELARK_PYTHON=/absolute/path/to/venv/bin/python \
   MAGE_DATA_DIR="$PWD/.local/evaluation-data" ./.local/bin/pipelark serve ../my-mage-project
 ```
+
+## Owner login
+
+For a new password-based installation, sign in as `admin@admin.com` unless
+you configured `DEFAULT_OWNER_EMAIL`. Before importing Mage, `serve` creates
+a random initial password in
+`$MAGE_DATA_DIR/.pipelark/<project-name>.initial-password`. The default
+data root is `~/.mage_data`. Keep it outside the project. The startup log
+shows the path. Open the file privately, then change the password in Mage.
+The separate `local` workspace uses the file described above.
+
+To supply a bootstrap password from a secret provider, map
+`DEFAULT_OWNER_PASSWORD` through `PIPELARK_SECRET_FILES` before first launch.
+An explicit password skips file generation. An existing database keeps
+its users and passwords, even if a new bootstrap file is generated.
+Rotate any previous default password through Mage before allowing access.

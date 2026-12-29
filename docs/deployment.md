@@ -16,6 +16,9 @@ default deployment needs no external Docker network or database service.
    export PIPELARK_PROJECT_NAME="$(basename "$PIPELARK_PROJECT")"
    ```
 
+   Alternatively, copy [.env.example](../.env.example) to a private `.env`
+   and edit the paths and Compose project name there.
+
 2. Build and start the service.
 
    ```sh
@@ -25,6 +28,18 @@ default deployment needs no external Docker network or database service.
 
 3. Once Mage is ready, open [http://127.0.0.1:6789](http://127.0.0.1:6789).
    Use that exact address for the gateway's host and origin checks.
+   On a fresh volume, sign in as `admin@admin.com`. Read the generated
+   password in a private terminal and change it in Mage. This command
+   displays the secret. Keep it out of logs and shared sessions.
+
+   ```sh
+   docker compose exec pipelark cat /home/pipelark/.mage_data/.pipelark/my_project.initial-password
+   ```
+
+   Replace `my_project` with your project name or use the exact file path
+   printed in the startup log.
+   Existing users keep their passwords. See [owner login](install.md#owner-login)
+   for explicit password mounts.
 
 Compose preserves the package name through `PIPELARK_PROJECT_NAME` (default
 `project`). The image runs `pipelark serve /workspace/<name>` with

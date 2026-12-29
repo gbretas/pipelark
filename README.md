@@ -49,7 +49,9 @@ pipelark serve "$PROJECT"
 ```
 
 Open [127.0.0.1:6789](http://127.0.0.1:6789), sign in through Mage and open
-a pipeline editor. **Run with Pipelark** opens the local execution panel.
+a pipeline editor. For a new owner, use `admin@admin.com` and the initial
+password file reported at startup. [Existing users](docs/install.md#owner-login)
+keep their passwords. **Run with Pipelark** opens the local execution panel.
 It shows progress and lets you stop the worker. Stopping cannot undo writes.
 The native Mage controls keep their existing execution path. The Mage
 scheduler and native Git sync are off at startup.
@@ -80,7 +82,7 @@ The server fetches every 60 seconds by default. Set `PIPELARK_SYNC_SECONDS`
 to change the interval (minimum 10). Review tracked files for embedded
 secrets before enabling sync. Pipelark checks tracked paths before accepting a
 revision, even when the clone already matches the remote. It rejects
-`.env`, `secrets/`, `id_rsa`, `id_ed25519` and `mage-ai.db` at any depth.
+`.env`, `.pipelark/`, `secrets/`, `id_rsa`, `id_ed25519` and `mage-ai.db` at any depth.
 This check reads filenames only. Only clean fast-forwards are applied.
 The editor panel shows the last check time, branch, accepted commit and
 any sync error. Select **Refresh** to reload that status without fetching from Git. The run button names the
