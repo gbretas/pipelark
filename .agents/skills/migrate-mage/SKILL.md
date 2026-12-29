@@ -34,7 +34,10 @@ to change schedules, deploy, run blocks or write to external destinations.
    only. Confirm project-wide retries and the runtime's `DEFAULT_EXECUTOR_TYPE`
    in the original environment. Reconstruct each trigger's `execution_date`,
    `ds`, event payload, trigger name and scheduling overrides explicitly.
-   Keep the original runner if the replacement cannot reproduce them.
+   Use **Run variables** for non-secret per-run JSON overrides or
+   `PIPELARK_VARIABLES` for a CLI process. JSON date strings do not become
+   Python datetime objects automatically. Keep the original runner if the
+   replacement cannot reproduce the expected types and values.
 
 ## Stage the move
 

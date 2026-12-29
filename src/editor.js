@@ -14,6 +14,14 @@
       #toggle { float:right }
       #toggle::before { content:'▶'; color:#79e8be; margin-right:9px }
       section { padding:16px; width:min(310px,75vw); margin-bottom:8px; overflow-wrap:anywhere }
+      section { max-height:calc(100vh - 145px); overflow:auto }
+      details { margin-bottom:12px }
+      summary { cursor:pointer }
+      textarea { box-sizing:border-box; width:100%; min-height:72px; resize:vertical; margin:8px 0 2px;
+        background:#10141c; border:1px solid #414857; border-radius:6px; color:inherit;
+        padding:8px; font:12px/1.5 ui-monospace,monospace }
+      textarea:focus-visible { outline:2px solid #9cd9ff }
+      details small { color:#b1bbca }
       header { display:flex; align-items:center; justify-content:space-between; gap:8px }
       strong { font-size:15px }
       p { margin:10px 0; color:#c4cbda }
@@ -37,6 +45,12 @@
         <div id="warning" role="status"></div>
       </div>
       <p>Runs saved Python blocks locally. Save edits first. Exporters can write to external systems.</p>
+      <details id="options">
+        <summary>Run variables</summary>
+        <textarea aria-label="Run variables as JSON" aria-describedby="hint" spellcheck="false"
+          autocomplete="off" placeholder='{"ds":"2026-01-31"}'></textarea>
+        <small id="hint">Optional JSON object for this run only. Keep credentials out.</small>
+      </details>
       <progress hidden aria-label="Blocks completed"></progress>
       <output aria-live="polite"></output>
       <button id="start">Run saved pipeline</button>
@@ -46,6 +60,7 @@
   const el = selector => shadow.querySelector(selector);
   const toggle = el('#toggle'), details = el('#details'), start = el('#start'), stop = el('#stop');
   const output = el('output'), progress = el('progress');
+  const variables = el('textarea');
   const pipeline = () => location.pathname.match(/^\/pipelines\/([^/]+)\/edit\/?$/)?.[1];
   let current, timer, partition, revision, sequence = 0;
 
@@ -61,6 +76,8 @@
     if (id !== current) {
       current = id;
       revision = undefined;
+      variables.value = '';
+      el('#options').open = false;
       el('#source').hidden = true;
       ++sequence;
       clearTimeout(timer);
@@ -90,11 +107,19 @@
     try {
       let notice = '';
       if (action) {
+        variables.disabled = true;
         const headers = { ...authHeaders(), 'X-Pipelark': action };
         if (action === 'run' && revision) headers['X-Pipelark-Revision'] = revision;
+        const body = action === 'run' ? variables.value.trim() || '{}' : undefined;
+        if (body) headers['Content-Type'] = 'application/json';
         const result = await fetch('/_pipelark/' + path, {
-          method: 'POST', headers,
+          method: 'POST', headers, body,
         });
+        if (request !== sequence) return;
+        if (result.ok && action === 'run') {
+          variables.value = '';
+          el('#options').open = false;
+        }
         if (result.status === 412) notice = await result.text();
         else if (!result.ok && result.status !== 409) throw Error(await result.text());
         if (request !== sequence) return;
@@ -105,6 +130,7 @@
       if (request !== sequence) return;
       const active = ['running', 'stopping'].includes(run.state);
       const own = run.pipeline === decodeURIComponent(current);
+      el('#options').hidden = active;
       partition = run.partition;
       stop.hidden = !active || !own;
       stop.disabled = run.state !== 'running';
@@ -142,14 +168,30 @@
       start.hidden = false;
       start.disabled = true;
     } finally {
-      if (request === sequence) el('#refresh').disabled = false;
+      if (request === sequence) variables.disabled = el('#refresh').disabled = false;
     }
   }
 
   el('#refresh').onclick = () => follow();
   toggle.onclick = () => expand(details.hidden);
   el('#close').onclick = () => { expand(false); toggle.focus(); };
-  start.onclick = () => { if (current && current === pipeline()) follow('run', 'run/' + current); };
+  start.onclick = () => {
+    if (!current || current !== pipeline()) return;
+    try {
+      const values = JSON.parse(variables.value.trim() || '{}');
+      if (!values || typeof values !== 'object' || Array.isArray(values)) throw Error();
+      if ('execution_partition' in values || 'retry' in values) {
+        output.textContent = 'Remove execution_partition and retry. Pipelark assigns these fields.';
+        return;
+      }
+    } catch {
+      output.textContent = 'Enter a JSON object or clear the field.';
+      el('#options').open = true;
+      variables.focus();
+      return;
+    }
+    follow('run', 'run/' + current);
+  };
   stop.onclick = () => {
     if (confirm('Stop the current worker? Previous writes cannot be undone.')) follow('stop', 'cancel/' + current + '/' + partition);
   };

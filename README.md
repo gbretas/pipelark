@@ -57,6 +57,14 @@ scheduler and native Git sync are off at startup.
 For an external scheduler or a terminal, use `pipelark run "$PROJECT" my_pipeline`.
 Set `PIPELARK_VARIABLES` to a JSON object for non-secret parameter overrides.
 
+In the editor, expand **Run variables** to override individual keys for one
+run, for example `{"ds":"2026-01-31","batch_size":500}`. Values entered here
+take precedence over `PIPELARK_VARIABLES`, which overrides the project's
+defaults. The form clears when the server accepts the run or when you
+switch pipelines. Pipelark assigns `execution_partition` and `retry`.
+Use [credential references](.agents/skills/migrate-mage/references/credentials.md)
+for secrets. Blocks can print any parameter they receive.
+
 ## Ship pipeline changes independently
 
 Use a dedicated clone of the pipeline repository with the branch checked out,

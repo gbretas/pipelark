@@ -43,6 +43,7 @@ impl Project {
         id: &str,
         blocks: Vec<plan::Block>,
         partition: &str,
+        overrides: serde_json::Map<String, serde_json::Value>,
         mut progress: impl FnMut(&str, u64),
     ) -> Result<()> {
         eprintln!("Running {id} in {partition}");
@@ -65,6 +66,8 @@ impl Project {
             .spawn()
             .context("Could not start Python. Set PIPELARK_PYTHON to your project interpreter")?;
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
+        let parameters = format!("{}\n", serde_json::to_string(&overrides)?);
+        input.write_all(parameters.as_bytes()).await?;
         let mut replies =
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();
         ensure!(
@@ -154,9 +157,13 @@ async fn main() -> Result<()> {
                 return Ok(());
             }
             project
-                .execute(id, blocks, &partition(), |b, attempt| {
-                    eprintln!("Running {b} · attempt {attempt}")
-                })
+                .execute(
+                    id,
+                    blocks,
+                    &partition(),
+                    Default::default(),
+                    |b, attempt| eprintln!("Running {b} · attempt {attempt}"),
+                )
                 .await
         }
         _ => bail!(usage),

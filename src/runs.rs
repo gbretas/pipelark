@@ -29,9 +29,18 @@ pub async fn start(
     State((project, runs)): State<(Project, Runs)>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    values: Option<Json<serde_json::Map<String, serde_json::Value>>>,
 ) -> Response {
     if !headers.get("x-pipelark").is_some_and(|v| v == "run") {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    let overrides = values.map(|Json(values)| values).unwrap_or_default();
+    if overrides.contains_key("execution_partition") || overrides.contains_key("retry") {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "execution_partition and retry are assigned by the runtime",
+        )
+            .into_response();
     }
     let Ok(permit) = runs.1.clone().try_lock_owned() else {
         return (StatusCode::CONFLICT, "Another run is active").into_response();
@@ -76,7 +85,7 @@ pub async fn start(
         let outcome = tokio::select! {
             biased;
             _ = cancel => ("cancelled",format!("Stopped {id}")),
-            result = project.execute(&id,blocks,&partition,|block,attempt| {
+            result = project.execute(&id,blocks,&partition,overrides,|block,attempt| {
                 let mut run=runs.0.lock().unwrap();
                 if attempt==1 {run.position+=1;}
                 run.message=format!("Running {id} · {block} · attempt {attempt}");

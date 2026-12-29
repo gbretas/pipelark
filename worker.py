@@ -22,6 +22,11 @@ def main(project, pipeline_uuid, partition):
     if not isinstance(variables, dict):
         raise SystemExit("PIPELARK_VARIABLES must be a JSON object")
 
+    overrides = json.loads(commands.readline())
+    if not isinstance(overrides, dict):
+        raise SystemExit("Run variables must be a JSON object")
+    variables.update(overrides)
+
     project = os.path.abspath(project)
     os.chdir(project)
     sys.path.insert(0, project)
