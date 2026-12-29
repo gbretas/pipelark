@@ -21,8 +21,9 @@ read-only MCP access.
 
 > **Developer Preview** · Start with the included demo or a disposable project.
 > Native [schedules](docs/teams.md#manage-a-local-schedule) require a single Studio
-> process. Missed starts are not replayed. Keep production schedules on their
-> existing runner while validating migrations.
+> process. The development branch queues busy starts for up to 24 hours.
+> The published preview skips missed starts. Keep production schedules on
+> their existing runner while validating migrations.
 
 ## One graph, six languages
 
@@ -32,7 +33,9 @@ or define a [mixed pipeline](docs/languages.md) in Git. The worker needs
 Python and the tools for the languages you select.
 
 - **Databases.** Use [named connections](docs/connections.md) for SQLite,
-  PostgreSQL, MySQL or a SQLAlchemy dialect. Keep credentials out of SQL.
+  PostgreSQL, MySQL or a SQLAlchemy dialect. The experimental
+  [BigQuery adapter](docs/connections.md#bigquery) requires a billing cap
+  per query and uses the worker identity. Keep credentials out of SQL.
 - **Secrets.** Point to [AWS Secrets Manager or mounted files](docs/secrets.md).
   An encrypted local vault with a separate key is optional.
 - **Teams.** Group pipelines, grant access by environment and route

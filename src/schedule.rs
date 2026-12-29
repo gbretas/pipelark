@@ -3,7 +3,7 @@ use crate::{
     access::Access,
     runs::{self, Runs},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json,
     extract::{Path, State},
@@ -13,13 +13,40 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     env, fs,
+    io::Write,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
+
+const WINDOW_MINUTES: i64 = 24 * 60;
+const PER_PIPELINE: usize = 24;
+const MAX_PENDING: usize = 1024;
+const MAX_ATTEMPTS_PER_TICK: usize = 64;
+
+fn now_seconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct Queue {
+    checked_through: Option<i64>,
+    pending: VecDeque<i64>,
+    last_attempt_at: Option<i64>,
+    last_status: Option<u16>,
+    last_accepted: Option<i64>,
+    last_rejected: Option<i64>,
+    last_uncertain: Option<i64>,
+    dropped: u64,
+    cancelled: u64,
+}
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -32,12 +59,60 @@ pub struct Schedule {
     revision: u64,
     #[serde(default)]
     last: Option<i64>,
+    #[serde(default)]
+    queue: Queue,
+}
+
+#[cfg(unix)]
+impl Schedule {
+    fn scan(&mut self, now: i64, available: &mut usize) -> Result<()> {
+        let q = &mut self.queue;
+        // Legacy schedules have no cursor. Start at this minute on upgrade.
+        let first = q
+            .checked_through
+            .map_or(now, |m| m + 1)
+            .max(now - WINDOW_MINUTES + 1);
+        for minute in first..=now {
+            if self.last.is_some_and(|last| minute <= last) {
+                continue;
+            }
+            let stamp = (minute * 60) as libc::time_t;
+            let mut local = unsafe { std::mem::zeroed::<libc::tm>() };
+            ensure!(
+                !unsafe { libc::localtime_r(&stamp, &mut local) }.is_null(),
+                "Cannot read local time"
+            );
+            if !self.days.contains(&local.tm_wday)
+                || !self
+                    .times
+                    .contains(&format!("{:02}:{:02}", local.tm_hour, local.tm_min))
+            {
+                continue;
+            }
+            self.last = Some(minute);
+            if q.pending.len() < PER_PIPELINE && *available > 0 {
+                q.pending.push_back(minute);
+                *available -= 1;
+            } else {
+                q.dropped += 1;
+            }
+        }
+        q.checked_through = Some(now);
+        Ok(())
+    }
+}
+
+struct ScheduleState {
+    entries: BTreeMap<String, Schedule>,
+    unsaved: bool,
 }
 
 #[derive(Clone)]
 pub struct Store {
     path: PathBuf,
-    entries: Arc<Mutex<BTreeMap<String, Schedule>>>,
+    directory: Arc<fs::File>,
+    state: Arc<Mutex<ScheduleState>>,
+    dispatch: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Store {
@@ -49,89 +124,177 @@ impl Store {
             cfg!(unix) && env::var_os("PIPELARK_GIT_BRANCH").is_none(),
             "Schedules require a local Unix workspace"
         );
+        let parent = path.parent().context("Expected a schedule file")?;
         ensure!(
             path.is_absolute()
                 && !path.is_symlink()
-                && !path
-                    .parent()
-                    .unwrap()
-                    .canonicalize()?
-                    .starts_with(&project.root),
+                && !parent.canonicalize()?.starts_with(&project.root),
             "Keep schedules outside the project"
         );
+        // The schedule inode changes on every atomic replacement.
+        let directory = fs::File::open(parent)?;
+        directory
+            .try_lock()
+            .context("Cannot lock the schedule directory. Use one Studio per directory")?;
         let entries: BTreeMap<String, Schedule> = if path.try_exists()? {
             serde_json::from_slice(&fs::read(&path)?)?
         } else {
             BTreeMap::new()
         };
+        let mut count = 0;
+        for s in entries.values() {
+            let pending = &s.queue.pending;
+            count += pending.len();
+            ensure!(
+                pending.len() <= PER_PIPELINE
+                    && count <= MAX_PENDING
+                    && (s.enabled || pending.is_empty())
+                    && pending.iter().is_sorted_by(|a, b| a < b)
+                    && pending
+                        .back()
+                        .is_none_or(|&m| Some(m) <= s.last && Some(m) <= s.queue.checked_through),
+                "Invalid schedule queue"
+            );
+        }
         Ok(Some(Self {
             path,
-            entries: Arc::new(Mutex::new(entries)),
+            directory: Arc::new(directory),
+            state: Arc::new(Mutex::new(ScheduleState {
+                entries,
+                unsaved: false,
+            })),
+            dispatch: Default::default(),
         }))
     }
-    fn save(&self, entries: &BTreeMap<String, Schedule>) -> Result<()> {
+    fn save(&self, state: &mut ScheduleState) -> Result<()> {
+        state.unsaved = true;
         let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
-        serde_json::to_writer_pretty(&mut file, entries)?;
+        file.write_all(&serde_json::to_vec_pretty(&state.entries)?)?;
         file.as_file().sync_all()?;
         file.persist(&self.path)?;
+        self.directory.sync_all()?;
+        state.unsaved = false;
         Ok(())
     }
     pub fn defaults(&self, id: &str) -> Map<String, Value> {
-        self.entries
+        self.state
             .lock()
             .unwrap()
+            .entries
             .get(id)
             .map(|s| s.parameters.clone())
             .unwrap_or_default()
     }
     #[cfg(unix)]
+    fn ready(&self, runs: &Runs) -> Result<Vec<String>> {
+        let now = now_seconds() / 60;
+        let mut state = self.state.lock().unwrap();
+        let mut available = MAX_PENDING;
+        let mut changed = state.unsaved;
+        for s in state.entries.values_mut() {
+            let q = &mut s.queue;
+            while q
+                .pending
+                .front()
+                .is_some_and(|&m| m <= now - WINDOW_MINUTES)
+            {
+                q.pending.pop_front();
+                q.dropped += 1;
+                changed = true;
+            }
+            available -= q.pending.len();
+        }
+        let mut ready = Vec::new();
+        for (id, s) in &mut state.entries {
+            if !s.enabled {
+                continue;
+            }
+            if s.queue.checked_through.is_none_or(|m| m < now) {
+                s.scan(now, &mut available)?;
+                changed = true;
+            }
+            if let Some(&minute) = s.queue.pending.front()
+                && minute <= now
+            {
+                ready.push((s.queue.last_attempt_at, minute, id.clone()));
+            }
+        }
+        if changed {
+            self.save(&mut state)?;
+        }
+        ready.sort_unstable();
+        Ok(ready
+            .into_iter()
+            .filter(|(_, _, id)| runs.can_start(id))
+            .take(MAX_ATTEMPTS_PER_TICK)
+            .map(|(_, _, id)| id)
+            .collect())
+    }
+
+    #[cfg(unix)]
+    async fn dispatch_one(&self, project: &Project, runs: &Runs, id: &str) -> Result<()> {
+        if !runs.can_start(id) {
+            return Ok(());
+        }
+        let app = State((project.clone(), runs.clone()));
+        // Serialize edits with admission. start() reads defaults under the state lock.
+        let _guard = self.dispatch.lock().await;
+        let (minute, previous) = {
+            let mut state = self.state.lock().unwrap();
+            let s = state.entries.get_mut(id).unwrap();
+            let q = &mut s.queue;
+            let Some(&minute) = q.pending.front().filter(|_| s.enabled) else {
+                return Ok(());
+            };
+            let now = now_seconds();
+            if minute <= now / 60 - WINDOW_MINUTES || minute > now / 60 {
+                return Ok(());
+            }
+            let before = q.clone();
+            q.pending.pop_front();
+            q.last_attempt_at = Some(now);
+            q.last_status = None;
+            // A crash after this write cannot safely distinguish a start from a rejection.
+            q.last_uncertain = Some(minute);
+            if let Err(error) = self.save(&mut state) {
+                state.entries.get_mut(id).unwrap().queue = before;
+                return Err(error);
+            }
+            (minute, before.last_uncertain)
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("x-pipelark", "run".parse().unwrap());
+        let status = runs::start(app, Path(id.to_owned()), headers, None, None)
+            .await
+            .status();
+        let mut state = self.state.lock().unwrap();
+        let q = &mut state.entries.get_mut(id).unwrap().queue;
+        q.last_uncertain = previous;
+        q.last_status = Some(status.as_u16());
+        match status {
+            StatusCode::CONFLICT => q.pending.push_front(minute),
+            StatusCode::ACCEPTED => q.last_accepted = Some(minute),
+            _ => {
+                q.last_rejected = Some(minute);
+                eprintln!("Schedule rejected for {id} at minute {minute} ({status})");
+            }
+        }
+        self.save(&mut state)
+    }
+
+    #[cfg(unix)]
     pub async fn watch(self, project: Project, runs: Runs) {
         loop {
-            let stamp = unsafe { libc::time(std::ptr::null_mut()) };
-            let local = {
-                let mut now = unsafe { std::mem::zeroed::<libc::tm>() };
-                if !unsafe { libc::localtime_r(&stamp, &mut now) }.is_null() {
-                    Some((now.tm_wday, format!("{:02}:{:02}", now.tm_hour, now.tm_min)))
-                } else {
-                    None
-                }
-            };
-            if let Some((day, clock)) = local {
-                let minute = stamp as i64 / 60;
-                let due = {
-                    let mut entries = self.entries.lock().unwrap();
-                    let mut ids = vec![];
-                    for (id, s) in entries.iter_mut() {
-                        if s.enabled
-                            && s.days.contains(&day)
-                            && s.times.contains(&clock)
-                            && s.last != Some(minute)
-                        {
-                            s.last = Some(minute);
-                            ids.push(id.clone());
+            match self.ready(&runs) {
+                Ok(ids) => {
+                    for id in ids {
+                        if let Err(error) = self.dispatch_one(&project, &runs, &id).await {
+                            eprintln!("Cannot persist scheduled start for {id}: {error}");
+                            break;
                         }
                     }
-                    if !ids.is_empty() && self.save(&entries).is_err() {
-                        eprintln!("Cannot persist schedule claims. Skipping dispatch.");
-                        ids.clear();
-                    }
-                    ids
-                };
-                for id in due {
-                    let mut headers = HeaderMap::new();
-                    headers.insert("x-pipelark", "run".parse().unwrap());
-                    let response = runs::start(
-                        State((project.clone(), runs.clone())),
-                        Path(id.clone()),
-                        headers,
-                        None,
-                        None,
-                    )
-                    .await;
-                    if !response.status().is_success() {
-                        eprintln!("Scheduled run skipped for {id} ({})", response.status());
-                    }
                 }
+                Err(error) => eprintln!("Cannot update schedule queue: {error}"),
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -154,8 +317,9 @@ pub async fn settings(
     if access.is_some_and(|a| !a.allows(&id, "run") || !a.allows(&id, "schedule")) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let mut entries = store.entries.lock().unwrap();
-    let current = entries.get(&id).cloned().unwrap_or_default();
+    let _guard = store.dispatch.lock().await;
+    let mut state = store.state.lock().unwrap();
+    let current = state.entries.get(&id).cloned().unwrap_or_default();
     if let Some(Json(mut s)) = update {
         if s.revision != current.revision {
             return (StatusCode::CONFLICT, "Schedule changed. Reopen settings.").into_response();
@@ -192,18 +356,46 @@ pub async fn settings(
                 .into_response();
         }
         s.last = current.last;
+        s.queue = current.queue;
+        if !s.enabled
+            || !current.enabled
+            || s.times != current.times
+            || s.days != current.days
+            || s.parameters != current.parameters
+        {
+            s.queue.cancelled += s.queue.pending.len() as u64;
+            s.queue.pending.clear();
+            let now = now_seconds() / 60;
+            s.queue.checked_through = Some(if s.enabled && !state.entries.contains_key(&id) {
+                now - 1
+            } else {
+                now
+            });
+        }
         s.revision += 1;
-        let mut next = entries.clone();
-        next.insert(id, s);
-        if store.save(&next).is_err() {
+        let old = state.entries.insert(id.clone(), s);
+        if store.save(&mut state).is_err() {
+            if let Some(old) = old {
+                state.entries.insert(id, old);
+            } else {
+                state.entries.remove(&id);
+            }
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Could not save schedule.",
             )
                 .into_response();
         }
-        *entries = next;
         return StatusCode::NO_CONTENT.into_response();
     }
-    Json(json!({"settings":current,"zone":env::var("TZ").unwrap_or_else(|_|"Server local time".to_owned())})).into_response()
+    let mut settings = json!(current);
+    let mut queue = settings.as_object_mut().unwrap().remove("queue").unwrap();
+    queue["depth"] = json!(current.queue.pending.len());
+    queue["unsaved"] = json!(state.unsaved);
+    Json(json!({
+        "settings": settings,
+        "zone": env::var("TZ").unwrap_or_else(|_| "Server local time".to_owned()),
+        "queue": queue,
+    }))
+    .into_response()
 }

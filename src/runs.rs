@@ -47,6 +47,16 @@ impl Runs {
             limit,
         }
     }
+    pub fn can_start(&self, id: &str) -> bool {
+        self.permits.available_permits() > 0
+            && !self
+                .latest
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|run| matches!(run.state, "running" | "stopping"))
+    }
+
     pub fn edit(&self) -> Result<OwnedSemaphorePermit, TryAcquireError> {
         self.permits.clone().try_acquire_many_owned(self.limit)
     }

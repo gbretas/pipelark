@@ -112,7 +112,9 @@ The sample sets `PIPELARK_MAX_RUNS=3`, so three different pipelines can
 run concurrently. The default is one, with a supported range of 1 to 64.
 Each pipeline can have one live run per controller. File edits are locked
 until all runs finish. When all slots are busy the controller returns a
-conflict. It does not queue work or reserve one slot per SSH host.
+conflict for manual runs. [Local schedules](teams.md#queue-limits-and-recovery)
+keep starts pending until capacity returns or the queue window expires.
+The controller does not reserve one slot per SSH host.
 Use independent pipelines with disjoint output paths and database writes.
 
 1. Use a dedicated project readable by UID 1000. Set `pipelark_executor: pool`

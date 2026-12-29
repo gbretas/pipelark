@@ -226,6 +226,16 @@ summary { cursor:pointer; overflow-wrap:anywhere }
 #variables { font:12px/1.65 var(--mono); min-height:84px; height:100px; resize:vertical; display:block }
 .options small { display:block; line-height:1.55; margin-top:8px }
 #history { padding-top:5px }
+.run-health { padding:12px 0 14px; border-bottom:1px solid var(--line) }
+.run-health strong { display:block; font-size:17px; font-variant-numeric:tabular-nums }
+.run-health small { display:block; color:var(--muted); font-size:11px }
+.run-strip { display:flex; align-items:end; gap:3px; height:42px; margin:10px 0 5px }
+.run-strip button { flex:1; padding:0; border:0; min-height:100%; max-width:24px; align-items:end; background:transparent }
+.run-strip button::after { content:""; width:100%; height:var(--height); background:currentColor; border-radius:2px; opacity:.85 }
+.run-strip button:hover::after { opacity:1; outline:1px solid white }
+.run-strip [data-state=completed] { color:var(--teal) }
+.run-strip [data-state=failed] { color:var(--red) }
+.run-strip [data-state=cancelled] { color:var(--amber) }
 .event { border-bottom:1px solid var(--edge); padding:13px 0; color:var(--soft) }
 .event summary { list-style:none }
 .event summary::-webkit-details-marker { display:none }
@@ -457,6 +467,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
           <div id="scheduleBox" hidden>
             <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
             <small id="scheduleSummary"></small>
+            <small id="queueSummary" hidden></small>
             <div class="row spread"><button id="scheduleEdit">Edit schedule</button><button id="scheduleToggle"></button></div>
           </div>
           <div class="options">
@@ -1325,15 +1336,16 @@ $('start').onclick = () => submit('run');
 $('stop').onclick = () => submit('stop');
 variables.oninput = () => { $('variableError').textContent = ''; };
 
-let schedule, zone;
+let schedule, zone, scheduleRequest = 0, queueDepth = 0;
 const weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const settingsPath = p => '/api/schedule/' + segment(p.uuid);
-async function loadSchedule(p) {
-  $('scheduleBox').hidden = true;
+async function loadSchedule(p, refresh = false) {
+  const request = ++scheduleRequest;
+  if (!refresh) $('scheduleBox').hidden = true;
   if (!p || !inventory?.scheduling || p.schedule === false) return;
   try {
     const result = await api(settingsPath(p));
-    if (p !== current) return;
+    if (p !== current || request !== scheduleRequest || (refresh && $('scheduleDialog').open)) return;
     schedule = result.settings;
     zone = result.zone;
     $('scheduleBox').hidden = false;
@@ -1341,6 +1353,19 @@ async function loadSchedule(p) {
     $('scheduleState').dataset.state = schedule.enabled ? 'completed' : 'waiting';
     const days = schedule.days.length === 7 ? 'Daily' : schedule.days.map(i => weekdays[i]).join(' ');
     $('scheduleSummary').textContent = (schedule.times.length ? days + ' · ' + schedule.times.join(', ') : 'No start times') + ' · ' + zone;
+    const queue = result.queue || schedule.queue;
+    const line = $('queueSummary');
+    line.hidden = !queue;
+    if (queue) {
+      const count = queueDepth = queue.depth ?? queue.pending?.length ?? 0;
+      const parts = [count + ' queued'];
+      if (queue.unsaved) parts.push('Queue changes not persisted');
+      if (queue.dropped) parts.push(queue.dropped + ' dropped');
+      if (queue.cancelled) parts.push(queue.cancelled + ' cancelled');
+      if (queue.last_uncertain != null) parts.push('Check dispatch at ' + new Date(queue.last_uncertain * 60000).toLocaleString());
+      if (queue.last_rejected != null) parts.push('Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString());
+      line.textContent = parts.join(' · ');
+    }
     $('scheduleToggle').hidden = !schedule.times.length;
     $('scheduleToggle').textContent = schedule.enabled ? 'Pause' : 'Resume';
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
@@ -1358,6 +1383,7 @@ function addTime(value) {
 }
 $('addTime').onclick = () => addTime('');
 $('closeSchedule').onclick = () => $('scheduleDialog').close();
+$('scheduleDialog').onclose = () => loadSchedule(current, true);
 $('scheduleEdit').onclick = () => {
   $('scheduleInfo').textContent = current.uuid + ' · ' + zone;
   $('enabled').checked = schedule.enabled;
@@ -1376,18 +1402,21 @@ $('scheduleEdit').onclick = () => {
   $('scheduleDialog').showModal();
 };
 async function saveSchedule(next) {
+  if (queueDepth && !confirm('Changing or pausing this schedule clears pending starts (' + queueDepth + ' at last refresh). Active runs continue. Proceed?')) return;
   const p = current;
   const error = $('scheduleDialog').open ? $('scheduleError') : $('actionError');
   error.textContent = '';
   $('saveSchedule').disabled = $('scheduleToggle').disabled = true;
   try {
-    await api(settingsPath(p),'PUT',JSON.stringify(next));
+    ++scheduleRequest;
+    const {enabled, times, days, parameters, revision} = next;
+    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, parameters, revision}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);
   } catch (e) {
     error.textContent = e.message;
-    if (current === p) await loadSchedule(p);
+    if (current === p && !$('scheduleDialog').open) await loadSchedule(p);
   } finally { $('saveSchedule').disabled = $('scheduleToggle').disabled = false; }
 }
 $('scheduleToggle').onclick = () => saveSchedule({...schedule,enabled:!schedule.enabled});
@@ -1416,10 +1445,44 @@ function switchTab(history) {
 }
 $('runTab').onclick = () => switchTab(false);
 $('historyTab').onclick = () => switchTab(true);
-$('update').onclick = () => $('history').hidden ? status() : loadHistory();
+$('update').onclick = () => {
+  if (!$('history').hidden) return loadHistory();
+  status();
+  loadSchedule(current, true);
+};
 function duration(ms) {
   if (ms < 1000) return ms + ' ms';
   return ms < 60000 ? (ms / 1000).toFixed(2) + ' s' : Math.floor(ms / 60000) + 'm ' + Math.floor(ms % 60000 / 1000) + 's';
+}
+function runHealth(rows) {
+  const box = element('section', 'run-health');
+  const stats = element('div', 'row spread');
+  const times = rows.map(r => r.event.duration_ms).sort((a,b) => a-b);
+  const done = rows.filter(r => r.event.state === 'completed').length;
+  const failed = rows.filter(r => r.event.state === 'failed').length;
+  const p95 = times[Math.ceil(times.length * .95) - 1];
+  for (const [label, value] of [['Completed', done + '/' + rows.length], ['Failed', failed], ['P95', duration(p95)]]) {
+    const cell = element('div');
+    cell.append(element('strong', '', value), element('small', '', label));
+    stats.append(cell);
+  }
+  const strip = element('div', 'run-strip');
+  const max = Math.max(1, times.at(-1));
+  for (const {event, entry, time} of rows.slice().reverse()) {
+    const bar = element('button');
+    bar.dataset.state = event.state;
+    bar.style.setProperty('--height', Math.max(10, event.duration_ms * 100 / max) + '%');
+    bar.title = time + ' · ' + event.state + ' · ' + duration(event.duration_ms);
+    bar.setAttribute('aria-label', bar.title);
+    bar.onclick = () => {
+      entry.open = true;
+      entry.querySelector('summary').focus();
+      entry.scrollIntoView({block:'nearest'});
+    };
+    strip.append(bar);
+  }
+  box.append(stats, strip, element('small', '', 'Recent finished runs · oldest to newest'));
+  return box;
 }
 async function loadHistory() {
   const request = ++historyRequest;
@@ -1429,6 +1492,7 @@ async function loadHistory() {
     const { events } = await api('/api/history');
     if (request !== historyRequest) return;
     panel.replaceChildren();
+    const finished = [];
     const seen = new Set();
     // Storage returns newest events first. A lone start does not prove a worker is still active.
     for (const event of events) {
@@ -1452,7 +1516,11 @@ async function loadHistory() {
         Revision:event.revision, Partition:event.partition });
       entry.append(summary, info);
       panel.append(entry);
+      if (['completed','failed','cancelled'].includes(event.state) && Number.isFinite(event.duration_ms)) {
+        finished.push({event, entry, time});
+      }
     }
+    if (finished.length) panel.prepend(runHealth(finished));
     if (!seen.size) panel.append(element('p', 'center', 'No recent runs for this pipeline.'));
   } catch (error) {
     if (request === historyRequest) panel.replaceChildren(element('p', 'notice', error.message));

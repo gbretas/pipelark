@@ -74,6 +74,7 @@ and run both sales pipelines in production and have no staging access.
 | `view` | See the pipeline, its graph, block source, status and history. |
 | `edit` | Save changes to a visible pipeline's blocks. Include `view`. |
 | `run` | Start and cancel runs of a visible pipeline. Include `view`. |
+| `schedule` | View the queue and manage schedules and saved defaults. Include `view` and `run`. |
 | `create` | Create a pipeline with an exact ID listed in the group. Include `view` to see it afterward. |
 
 Names and IDs match exactly. There are no wildcards or implicit grants.
@@ -134,9 +135,11 @@ there are no recipients or no executable is configured.
 
 ## Manage a local schedule
 
-Start a single native Studio instance on macOS or Linux with a dedicated
-private state directory outside the project. Use one schedule file per
-workspace. Choose the server time zone before starting Studio.
+Start one native Studio instance on macOS or Linux. Give each workspace
+a dedicated, private directory on persistent local storage outside the
+project. Studio locks the directory while running and replaces the schedule
+file atomically. A second scheduler using the same directory cannot start.
+Keep the same path and time zone across restarts.
 
 ```sh
 mkdir -p "$HOME/.local/state/pipelark/sales"
@@ -150,12 +153,61 @@ With team access enabled, grant `view`, `run` and `schedule` together.
 Use **Run → Set schedule** to choose weekdays, up to 24 daily start times
 and a JSON object of non-secret defaults. Saved values are stored as plain
 JSON and apply to scheduled and manual Studio runs. One-run variables take
-precedence. Pausing disables automatic starts. Use **Stop run** to cancel
-work already in progress.
+precedence. Queued starts use the files on disk at dispatch time.
 
-Studio must stay running. A slot is claimed before dispatch. Busy, missed
-and failed starts are not queued or replayed. Schedule files are managed
-by the operator and persist independently of the user who saved them.
-Pause schedules before revoking a team grant. Scheduled starts do not
-inherit individual team notification recipients. Git sync and Mage
-compatibility mode do not support this scheduler.
+**Pause** waits for any start decision in progress and cancels pending
+starts. Use **Stop run** for an already accepted run. Changing the times,
+weekdays or defaults also clears pending starts. Edits and resumes take
+effect from the next minute. A new active schedule includes the current
+minute. A paused schedule never accumulates work.
+
+Schedules outlive the operator who saved them. Pause before revoking a team
+grant. Scheduled runs do not inherit individual notification recipients.
+Git sync and Mage compatibility mode do not support this scheduler.
+
+### Queue limits and recovery
+
+- Studio checks again five seconds after each pass. It persists the last
+  minute checked and the waiting starts together. On restart it scans
+  unprocessed minutes within the last 24 hours, including the current
+  minute. Older files without a cursor start at the current minute.
+- Studio matches server-local weekdays and times. Each Unix minute is a
+  distinct slot. A skipped local time has no slot and a repeated time
+  during a daylight saving transition can run twice.
+- Each pipeline holds up to 24 starts, oldest first. The workspace holds
+  up to 1,024. Waiting starts expire at 24 hours. When full, Studio drops
+  new arrivals. It considers one start per pipeline and up to 64 pipelines
+  per pass, prioritizing those least recently attempted.
+- Scheduled and manual runs share [run slots](executors.md#one-controller-and-three-worker-services).
+  A busy slot or a running pipeline leaves the start pending. If capacity
+  changes during dispatch, only a `409` conflict returns the start to the
+  queue. Manual requests still return conflicts directly.
+
+**A crash can lose a start.** Before handing off a slot, Studio removes it
+from the queue and saves it as uncertain. If Studio stops before recording
+the response, it never automatically retries that slot. Check History, the
+worker and downstream writes before starting it manually. An accepted run
+can still fail or be interrupted. The scheduler neither retries failed runs
+nor resumes workers. Use idempotent writes where possible.
+
+### Inspect a schedule
+
+Send `GET /api/schedule/{id}` with `X-Pipelark: 1` and the same team
+credentials as Studio. The response includes `settings`, `zone` and a
+read-only `queue`. For updates, send only `settings` with its current
+`revision` to the same URL using `PUT` and `Content-Type: application/json`.
+Queue activity leaves the settings revision unchanged. `settings.last`
+tracks the last matching minute, even when the queue was full.
+
+| Queue fields | Meaning |
+| --- | --- |
+| `depth`, `pending`, `checked_through` | Count, waiting Unix minutes and last minute scanned. |
+| `last_attempt_at`, `last_status` | Most recent dispatch time in Unix **seconds** and HTTP response code. A missing response leaves the code null. |
+| `last_accepted`, `last_rejected`, `last_uncertain` | Most recent scheduled Unix minute for each outcome, or null. A `202` confirms admission only. |
+| `dropped`, `cancelled` | Cumulative expired or overflowed starts, and starts cleared by a pause or edit. Minutes outside the recovery window are never scanned or counted. |
+| `unsaved` | The workspace has a pending storage write. Studio stops dispatching until a save succeeds. Check stderr, permissions and free space. |
+
+The file contains both configuration and live queue state. Back it up
+with Studio stopped before upgrading. Older versions that reject unknown
+fields cannot read the new queue. Restoring an older copy can replay slots
+already processed. Reconcile external writes before restoring or downgrading.
