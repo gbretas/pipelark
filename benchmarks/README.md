@@ -233,3 +233,44 @@ with `getrusage(RUSAGE_SELF).ru_maxrss`. Convert bytes on macOS and KiB
 on Linux to MiB. Each number is the median of six process peaks, including
 imports, input generation, transformations and serialization. This is
 neither aggregate host memory nor a measure of remote database writes.
+
+## Running Studio to SQLite
+
+Run from the repository root with a release binary, Python 3.11 and
+pandas 2.3.3. No Mage installation, credentials or existing server is needed.
+
+```sh
+PIPELARK_BIN=/path/to/pipelark python3 -B benchmarks/studio.py
+```
+
+The [recorded run](studio-results.txt) used the published Beta 8 Apple
+Silicon binary on an M4 Pro and Python 3.11.18. One Studio process listened
+on an ephemeral loopback port. The script generated a million orders once
+and reused the [CSV to SQLite](#csv-to-sqlite) blocks. Each run started
+a Python worker, imported pandas, loaded the CSV, grouped sales and missing
+regions in two branches and wrote a fresh SQLite report. After each run
+the script compared every field for all 10,000 customers with independent
+integer totals, then removed the temporary report outside the timed interval.
+
+Each row measures elapsed milliseconds from immediately before submitting
+`runs.start`. The three columns are cumulative. Do not add them.
+
+| Client | Statistic | Accepted | Database closed | Terminal history visible |
+| --- | --- | ---: | ---: | ---: |
+| Studio CLI | Median | 4.21 | 370.52 | 404.67 |
+| Studio CLI | P95 | 4.52 | 398.84 | 439.35 |
+| HTTP MCP | Median | 0.46 | 374.37 | 409.16 |
+| HTTP MCP | P95 | 0.50 | 402.13 | 435.52 |
+
+The CLI column includes starting a client process. MCP sends one direct
+HTTP tool call using a new connection. It excludes agent inference, SDK
+initialization and discovery. The exporter records the database close
+time after commit. Both clients observe completion through HTTP MCP
+`runs.history` with a 10 ms sleep between queries, matching the returned
+partition. This includes worker shutdown, history recording and polling delay.
+
+Client order alternates each round. Round zero warms each path. Each P95
+is the 19th sorted value from 20 serial measurements, so it is sensitive
+to individual samples. The input may be cached. This measures local latency,
+not concurrent throughput, networked storage or a comparison to a live Mage
+server.

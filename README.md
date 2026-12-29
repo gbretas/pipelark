@@ -130,6 +130,22 @@ On one million rows, CSV read through database close took 129 ms and
 inside the loader. Mage loaded it before entering the block.
 [Method](benchmarks/README.md#csv-to-sqlite) · [Raw timings](benchmarks/orders-results.txt)
 
+### How fast can an agent start a run?
+
+With Pipe Studio already running, the Beta 8 HTTP MCP endpoint returned a
+partition ID in **0.46 ms** on the same Mac. Processing one million CSV
+orders and committing the SQLite report took **374 ms** from submission.
+
+| Client | Start accepted | Database closed | Completion visible in history |
+| --- | ---: | ---: | ---: |
+| Studio CLI | 4.21 ms | 371 ms | 405 ms |
+| HTTP MCP | 0.46 ms | 374 ms | 409 ms |
+
+Medians of 20 local runs per client after warm-up. Each column starts at
+submission. Both paths verified all 10,000 customer rows. MCP timings
+exclude model inference and tool discovery.
+[Method and P95](benchmarks/README.md#running-studio-to-sqlite) · [Raw samples](benchmarks/studio-results.txt)
+
 ### What does reusing a database session save?
 
 In Beta 4, optional [session reuse](docs/connections.md) keeps one connection open
