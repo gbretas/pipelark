@@ -421,3 +421,19 @@ locked the displayed source, Save and Run. After CLI sync and explicit
 review, the editor showed the new source and enabled Run. The branch had
 exactly one new commit. These checks do not cover hosted GitHub protection
 rules or independent hosts.
+
+### Offline controller recovery
+
+The [Studio fix](https://github.com/gbretas/pipelark/commit/a3e1fdf3c538765a910646141960385607b44ef9)
+passed [CI](https://github.com/gbretas/pipelark/actions/runs/52580571938).
+Five local [restore exercises](../tests/stress_offline_restore.py) against
+that release-mode binary each preserved six of six events, an edited loader,
+schedule settings and parameters. A fourth manual partition completed and
+the schedule stayed paused. Copying the snapshot back, starting Studio and
+checking restored state took 14–15 ms on the same machine with warm caches.
+At a different canonical project path the schedule appeared but file history
+was empty. See [restore steps](deployment.md#restore-a-stopped-studio).
+
+The measured interval excludes taking the backup, provisioning a host,
+restoring external systems and checking downstream writes. No writes occurred
+between shutdown and snapshot. This does not establish a recovery objective.

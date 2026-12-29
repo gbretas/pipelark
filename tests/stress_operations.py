@@ -14,12 +14,13 @@ BIN = Path(os.environ.get('PIPELARK_BIN', 'target/debug/pipelark')).resolve()
 
 
 @contextmanager
-def server(home, mode):
+def server(home, mode, *, restore=False):
     env = dict(PATH=os.environ['PATH'], HOME=str(home), PIPELARK_BIND='127.0.0.1:0',
                PIPELARK_SCHEDULE_FILE=str(home / 'settings/schedules.json'))
     if mode != 'default':
         env.update(PIPELARK_MCP_OPERATE='1', PIPELARK_MCP_WRITE='1', PIPELARK_MCP_ADMIN='1')
-    (home / 'settings').mkdir(mode=0o700)
+    if not restore:
+        (home / 'settings').mkdir(mode=0o700)
     if mode == 'team':
         token = secrets.token_hex(32)
         (home / 'token').write_text(token)
@@ -35,7 +36,8 @@ def server(home, mode):
         env['PIPELARK_CONNECTIONS'] = json.dumps({'internal':dict(driver='postgresql',env='MISSING_DSN',reuse=True)})
         env.update(PIPELARK_SSH_HOME=str(home / 'keys'), PIPELARK_ALERTS_FILE=str(home / 'alerts'))
     root = home / 'project'
-    subprocess.run([BIN, 'init', root], env=env, check=True, capture_output=True)
+    if not restore:
+        subprocess.run([BIN, 'init', root], env=env, check=True, capture_output=True)
     with subprocess.Popen([BIN, 'serve', root], env=env, stderr=subprocess.PIPE, text=True) as proc:
         try:
             line = proc.stderr.readline()

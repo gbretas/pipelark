@@ -272,3 +272,24 @@ verified. For a binary rollback, restore the previous verified executable
 and matching Python environment before restarting the unit. Back up edits
 or push them to Git before replacing the VM. Only the state directory is
 on the persistent disk in this example.
+
+## Restore a stopped Studio
+
+For a single controller using local files, record the canonical project
+path and volume mounts before moving a deployment. Local history uses the
+resolved project path as its key. If the schedule appears but history is
+empty, check the mount path before starting another run. A symlink to a
+different directory resolves to the new location. For PostgreSQL, preserve
+the original `PIPELARK_PROJECT_ID` or the original project path if unset.
+
+1. Pause schedules, drain active runs and stop the controller. Record the
+   accepted revision and last committed destination watermark separately.
+2. Preserve the project, private schedule directory and history directory
+   under `PIPELARK_STATE_DIR` (default `~/.local/state/pipelark`). Keep
+   ownership and permissions. Protect backups like the original data.
+3. Restore to the same canonical project path on an isolated replacement
+   with the original controller stopped. Restore secret references through
+   the configured provider. Keep schedules paused.
+4. Check `pipelark studio runs.history`, `pipelark studio schedules.get PIPELINE`
+   and the active source against the snapshot. Reconcile the destination
+   watermark and any interrupted writes before resuming one scheduler.

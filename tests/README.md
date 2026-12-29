@@ -99,6 +99,14 @@ key. The exercise covers read-only access, revocation, rotation, a failed
 fetch after a successful push, MCP recovery and a revert. No host directories
 are mounted and no ports are published.
 
+### Offline Studio restore
+
+Run `python3 -B -S tests/stress_offline_restore.py` after a debug build.
+The exercise stops a temporary controller, copies its private home and
+checks what is visible at a different project path before restoring at
+the original path. It uses the CLI, HTTP MCP and stdio bridge. See the
+[restore steps](../docs/deployment.md#restore-a-stopped-studio).
+
 ### PostgreSQL history recovery
 
 With a locally built Studio image and a cached `postgres:17-alpine`, run
