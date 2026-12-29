@@ -14,6 +14,7 @@ pub struct SyncStatus {
     revision: Option<String>,
     error: Option<String>,
     checked_at: Option<u64>,
+    checking: bool,
 }
 
 pub type SyncState = Arc<Mutex<SyncStatus>>;
@@ -167,6 +168,10 @@ pub async fn sync(root: &Path, branch: &str) -> Result<String> {
     } else {
         check_tree(root, &sha).await?;
     }
+    ensure!(
+        branch_head(root, branch).await? == sha,
+        "Checkout changed before the fetched revision could be accepted"
+    );
     output(
         git(root).args(["update-ref", &format!("refs/pipelark-ready/{branch}"), &sha]),
         "record accepted revision",
@@ -230,17 +235,23 @@ async fn accepted(root: &Path, branch: &str) -> Result<String> {
     Ok(sha)
 }
 
+async fn usable_revision(root: &Path, branch: &str) -> Option<String> {
+    let sha = accepted(root, branch).await.ok()?;
+    check_tree(root, &sha).await.ok()?;
+    Some(sha)
+}
+
 pub async fn watch(project: Project, branch: String, seconds: u64) {
+    let previous = usable_revision(&project.root, &branch).await;
+    project.sync.lock().unwrap().revision = previous;
     loop {
+        project.sync.lock().unwrap().checking = true;
         let (revision, error) = match sync(&project.root, &branch).await {
             Ok(sha) => (Some(sha), None),
             Err(e) => {
                 eprintln!("Git sync: {e:#}");
                 (
-                    match accepted(&project.root, &branch).await {
-                        Ok(sha) if check_tree(&project.root, &sha).await.is_ok() => Some(sha),
-                        _ => None,
-                    },
+                    usable_revision(&project.root, &branch).await,
                     Some(e.to_string()),
                 )
             }
@@ -248,6 +259,7 @@ pub async fn watch(project: Project, branch: String, seconds: u64) {
         *project.sync.lock().unwrap() = SyncStatus {
             revision,
             error,
+            checking: false,
             checked_at: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .ok()

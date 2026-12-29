@@ -28,6 +28,7 @@
       #source { padding:10px; background:#10141c; border-radius:6px; margin-top:12px }
       #refresh { float:right; padding:3px 7px; font-size:11px; box-shadow:none }
       #branch { font:12px/1.5 ui-monospace,monospace; color:#79e8be }
+      #pinned { color:#9cd9ff; font:12px/1.5 ui-monospace,monospace }
       #checked { display:block; color:#b1bbca; margin-top:3px }
       #warning { color:#ffce84; margin-top:5px }
       #warning:empty { display:none }
@@ -49,6 +50,7 @@
       <div id="source" hidden>
         <button id="refresh" title="Reload the latest sync status">Refresh</button>
         <div id="branch"></div><small id="checked"></small>
+        <div id="pinned"></div>
         <div id="warning" role="status"></div>
       </div>
       <p>Runs saved Python blocks locally. Save edits first. Exporters can write to external systems.</p>
@@ -161,7 +163,10 @@
         if (request !== sequence) return;
       }
       const response = await fetch('/_pipelark/status/' + current, { headers: authHeaders() });
-      if (!response.ok) throw Error(await response.text());
+      if (!response.ok) {
+        if (response.status >= 500 && !details.hidden) timer = setTimeout(follow, 5000);
+        throw Error(await response.text() || 'Cannot read run status.');
+      }
       const run = await response.json();
       if (request !== sequence) return;
       const active = ['running', 'stopping'].includes(run.state);
@@ -171,19 +176,27 @@
       stop.hidden = !active || !own;
       stop.disabled = run.state !== 'running';
       start.hidden = !stop.hidden;
-      revision = run.sync.revision;
+      const available = run.sync.revision;
+      if (!revision) revision = available;
+      const changed = available && revision && available !== revision;
       el('#source').hidden = !run.git_branch;
       if (run.git_branch) {
-        el('#branch').textContent = run.git_branch + (revision ? ' · ' + revision.slice(0, 9) : '');
-        el('#branch').title = revision || '';
-        el('#checked').textContent = run.sync.checked_at
+        el('#branch').textContent = run.git_branch + (available ? ' · ' + available.slice(0, 9) : '');
+        el('#branch').title = available || '';
+        el('#pinned').textContent = run.revision
+          ? (active ? 'Running ' : 'Last run ') + run.revision.slice(0, 9) : '';
+        el('#pinned').title = run.revision || '';
+        el('#checked').textContent = run.sync.checking ? 'Checking origin…' : run.sync.checked_at
           ? 'Checked ' + new Date(run.sync.checked_at * 1000).toLocaleTimeString()
           : 'Waiting for first sync…';
-        el('#warning').textContent = run.sync.error || '';
+        el('#refresh').textContent = changed ? 'Use ' + available.slice(0, 9) : 'Refresh';
+        el('#refresh').title = changed ? 'Select this revision for the next run' : 'Refresh status';
+        el('#warning').textContent = [run.sync.error, changed && 'Review the new commit before running.']
+          .filter(Boolean).join(' ');
       }
-      start.disabled = active || run.busy || (run.git_branch && !revision);
+      start.disabled = active || run.busy || !!changed || (run.git_branch && !available);
       start.textContent = run.git_branch
-        ? (revision ? 'Run ' + revision.slice(0, 9) : 'No synchronized commit')
+        ? (changed ? 'Revision changed' : available ? 'Run ' + available.slice(0, 9) : 'No synchronized commit')
         : 'Run saved pipeline';
       el('p').textContent = run.git_branch
         ? 'Runs the last synchronized commit. Uncommitted edits are excluded. Exporters can write to external systems.'
@@ -193,14 +206,18 @@
       progress.value = run.completed;
       showSteps(run, active);
       output.textContent = run.busy ? 'Another pipeline is running.' : run.message;
-      if (run.revision) output.textContent += ' · ' + run.revision.slice(0, 9);
       if (notice) output.textContent = notice;
       toggle.textContent = active && own ? 'Pipelark · ' + run.completed + '/' + run.blocks.length : 'Run with Pipelark';
       if (active || run.busy) timer = setTimeout(follow, 1000);
-      else if (!details.hidden && run.git_branch && !revision) timer = setTimeout(follow, 5000);
+      else if (!details.hidden && run.git_branch) timer = setTimeout(follow, 5000);
     } catch (error) {
       if (request !== sequence) return;
-      output.textContent = error.message || 'Connection lost. Check the terminal before retrying.';
+      if (error instanceof TypeError && !details.hidden) {
+        output.textContent = 'Connection lost. Checking status again in 5 seconds.';
+        timer = setTimeout(follow, 5000);
+      } else {
+        output.textContent = error.message || 'Cannot read run status. Reopen the panel to refresh.';
+      }
       stop.hidden = true;
       start.hidden = false;
       start.disabled = true;
@@ -209,7 +226,11 @@
     }
   }
 
-  el('#refresh').onclick = () => follow();
+  el('#refresh').onclick = () => {
+    const shown = el('#branch').title;
+    if (shown) revision = shown;
+    follow();
+  };
   toggle.onclick = () => expand(details.hidden);
   el('#close').onclick = () => { expand(false); toggle.focus(); };
   start.onclick = () => {

@@ -153,10 +153,17 @@ secrets before enabling sync. Pipelark checks tracked paths before accepting a
 revision, even when the clone already matches the remote. It rejects
 `.env`, `.pipelark/`, `secrets/`, `id_rsa`, `id_ed25519` and `mage-ai.db` at any depth.
 This check reads filenames only. Only clean fast-forwards are applied.
-The editor panel shows the last check time, branch, accepted commit and
-any sync error. Select **Refresh** to reload that status without fetching from Git. The run button names the
-commit it will execute. If a sync changes that revision after you opened the
-panel, Pipelark asks you to review the new commit before starting.
+At startup, the server checks the last accepted local revision before
+contacting the remote. If it passes the path checks and matches the
+checked-out branch and HEAD, it is available during the first fetch.
+
+The open panel refreshes status every five seconds while idle and every
+second during a run. It shows the branch revision separately from the
+commit pinned to the current or last run. **Refresh** reads status without
+fetching. When the branch advances, review the change and select **Use**
+with the displayed commit before starting the next run. If the connection
+drops, the panel retries status reads only. It never resubmits a run.
+
 On a conflict, check the service log and resolve it in the clone. A failed
 fetch keeps the last synchronized commit available only while it matches
 the checked-out revision. A divergent local commit cannot run in Git mode. Refresh the editor after
