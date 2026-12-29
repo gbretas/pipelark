@@ -1,0 +1,8 @@
+Pipelark
+Copyright 2026 Pipelark contributors
+
+Pipelark is an independent project. It integrates Mage OSS by Mage AI, Inc.
+and the Mage contributors (https://github.com/mage-ai/mage-ai), distributed
+under the Apache License, Version 2.0. Mage provides the editor, server,
+Python block execution and variable storage through the mage-ai package.
+The project is not an official release of Mage and is not endorsed by Mage AI.
