@@ -88,6 +88,27 @@ Python and the tools for the languages you select.
 
 ## CLI benchmarks
 
+### PostgreSQL to MySQL with late corrections
+
+Both engines read the same PostgreSQL source and wrote to separate MySQL
+instances. We checked every order after every run, including refunds, nulls
+and out-of-order revisions. Replaying the changes left all 55,000 orders
+intact. The sample uses a version-aware upsert.
+
+| Batch | Pipelark native | Mage AI 0.9.78 | Mage time ÷ Pipelark time |
+| --- | ---: | ---: | ---: |
+| 50,000 initial orders | 702 ms | 1,603 ms | 2.28× |
+| 20,000 changes | 550 ms | 1,457 ms | 2.65× |
+| Same changes again | 535 ms | 1,443 ms | 2.70× |
+| Empty partition | 477 ms | 1,373 ms | 2.88× |
+
+These are median **fresh CLI** times over six runs after warm-up. Most
+of the gap was outside the database work. From opening the source through
+closing the destination, the initial load took **249 ms vs 261 ms**.
+On the empty batch Mage was slightly faster in that interval, 28 ms vs
+30 ms. Both databases used memory-backed storage on one Docker host.
+[Method and phase timings](benchmarks/README.md#postgresql-to-mysql) · [Raw samples](benchmarks/transfer-results.txt)
+
 ### From CSV to a committed database report
 
 One million orders, two pandas branches and a SQLite transaction.

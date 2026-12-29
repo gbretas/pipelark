@@ -340,3 +340,19 @@ recovery target for ECS, multiple hosts, network partitions or EFS locks.
 The [CI run](https://github.com/gbretas/pipelark/actions/runs/52575191234)
 and [commit check](https://github.com/gbretas/pipelark/actions/runs/52575191304)
 are separate from the local recovery and browser exercises.
+
+## Database migration rehearsal after Beta 6
+
+At [f7606b1](https://github.com/gbretas/pipelark/commit/f7606b1bbb2fd8ea7d9e9b0b5f86572697518895),
+Pipelark native and Mage AI 0.9.78 ran a
+[PostgreSQL to MySQL comparison](../benchmarks/README.md#postgresql-to-mysql).
+All 56 processes across seven cycles produced the expected order IDs,
+revision numbers, signed amounts, nullable regions and audit counts.
+The destination contained 50,000 orders after loading and 55,000 after
+corrections, replay and an empty batch. Two separate MySQL instances
+isolated the engines. The sample's conditional upsert protected business
+rows. Its audit table intentionally received a row on every invocation.
+
+This exercise used generated data, independent Python drivers and a shared
+schema definition. It does not verify DDL migration, production data,
+durable storage recovery or exactly-once delivery of external effects.

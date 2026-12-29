@@ -112,6 +112,63 @@ the join and database commit and close. Shutdown includes the end marker
 and remaining bookkeeping. The full wall clock includes all phases.
 Clock markers add a small amount of file I/O.
 
+## PostgreSQL to MySQL
+
+[transfer.py](transfer.py) runs fresh CLI processes against one PostgreSQL
+source and a separate MySQL destination per engine. Build the comparison
+image from the repository root. Keep the database images available locally.
+Only the benchmark image needs Mage and both drivers.
+
+```sh
+docker build --target compatibility -t pipelark:compare .
+docker build -f benchmarks/transfer.Dockerfile -t pipelark:transfer benchmarks
+docker pull postgres:16-alpine
+docker pull mysql:8.0
+python3 benchmarks/transfer.py pipelark:transfer
+```
+
+The [recorded run](transfer-results.txt) used the source at
+[`f7606b1`](https://github.com/gbretas/pipelark/commit/f7606b1bbb2fd8ea7d9e9b0b5f86572697518895)
+on Linux ARM64 Docker on an Apple M4 Pro. Both engines ran the same four
+Python blocks under CPython 3.11.18 with pandas 2.3.3, psycopg 3.3.3
+and PyMySQL 1.1.2. Mage AI 0.9.78 had single-process execution and
+in-memory caching enabled. Pipelark used its native worker.
+
+1. Load 50,000 revision-two orders with refunds, Unicode and nullable regions.
+2. Send 20,000 changes. One branch keeps the highest revision per key and
+   another counts inputs. Of 10,000 stale versions, 5,000 overlap corrections
+   in the batch and 5,000 must be rejected by the destination update rule.
+   The remaining 5,000 records are new orders. The destination now has 55,000 keys.
+3. Resend the same changes and then an empty partition. Each transaction
+   appends an audit record. Both leave the business rows unchanged.
+
+After every process exits, the harness reads every destination row in key
+order and compares IDs, revisions, integer cents and nullable regions with
+an independent expected sequence. It also checks every audit count.
+The sample transform and conditional MySQL upsert implement deduplication.
+Replaying an arbitrary exporter can still repeat side effects.
+
+Trial zero warms each engine. Six measured cycles alternate which engine
+goes first. Each cycle starts with empty destination tables. Each phase
+has a fresh project and CLI. Total wall time includes startup through
+process exit. The inner interval starts after imports in the loader,
+before connecting to PostgreSQL, and ends after MySQL commit and close.
+It includes both connections, pandas, driver work in the exporter and
+intermediate data handling. Each column has its own median.
+
+| Phase | Pipelark read to close | Mage read to close | Pipelark total | Mage total |
+| --- | ---: | ---: | ---: | ---: |
+| Initial load | 249.22 ms | 261.20 ms | 701.79 ms | 1,602.50 ms |
+| Changes | 103.88 ms | 111.19 ms | 550.00 ms | 1,456.77 ms |
+| Replay | 88.95 ms | 97.44 ms | 534.73 ms | 1,442.55 ms |
+| Empty partition | 29.86 ms | 27.59 ms | 476.50 ms | 1,373.05 ms |
+
+The databases use tmpfs on one internal Docker network without published
+ports. Setup, table resets and independent verification are outside the
+timers. These numbers exclude durable disk latency, WAN traffic and
+long-running services. Both pipelines open their own driver connections.
+This comparison does not measure Pipelark's optional SQL session reuse.
+
 ## Database session reuse
 
 [sessions.py](sessions.py) compares two Pipelark configurations on the
