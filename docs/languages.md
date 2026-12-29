@@ -177,6 +177,29 @@ project named `demo`, import a helper as `from helpers import clean` or
 run so Python reuses one module instance. Keep Mage decorators in block
 files, since ordinary helper modules use Python's standard import process.
 
+### Move Mage queries to native SQL blocks
+
+Run `pipelark pipelines check --cwd ./project --json` or choose **Check sources**
+in Pipe Studio. For each affected Python block, the check groups recognized
+Mage imports in one finding, even when the block uses import aliases. It
+reads the block's syntax tree without running imports or opening `io_config.yaml`.
+
+If a query uses `ConfigFileLoader`, map its connection profile to a
+[named connection](connections.md#configure-a-connection) in
+`PIPELARK_CONNECTIONS` on the worker. Choose the driver for the imported client.
+
+| Mage client | Pipelark driver |
+| --- | --- |
+| `BigQuery` | [`bigquery`](connections.md#bigquery) with a per-query billing cap |
+| `MySQL` | `mysql` |
+| `Postgres` | `postgresql` |
+
+Move each statement to a `.sql` file, set `language: sql` on its block and
+put the alias in `configuration.connection`. Keep Python transformations in
+a downstream block. Review [parameter binding and result types](connections.md#bind-values)
+before switching runtimes. The check does not rewrite blocks or verify aliases
+against the worker environment.
+
 ## Data and execution
 
 Rust, Go, TypeScript and shell run as local processes in the project root.

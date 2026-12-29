@@ -29,6 +29,13 @@ MAGE_HELPERS = {
     'mage_ai.data_preparation.shared.secrets': ('get_secret_value', '__pipelark_secret_value'),
 }
 
+MAGE_SQL_IMPORTS = {
+    'mage_ai.io.config': ('ConfigFileLoader', None),
+    'mage_ai.io.bigquery': ('BigQuery', 'bigquery'),
+    'mage_ai.io.mysql': ('MySQL', 'mysql'),
+    'mage_ai.io.postgres': ('Postgres', 'postgresql'),
+}
+
 
 def get_secret_value(name):
     # Only the embedded worker receives the loader's resolved references.
@@ -58,9 +65,12 @@ def register(collection):
     return decorator
 
 
-def prepare_python(path, block, parents, root):
+def parse_python(path):
+    return ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
+
+
+def compile_python(path, block, tree):
     kind, uuid = block['type'], block['uuid']
-    tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
 
     class BindMageImports(ast.NodeTransformer):
         def visit_Import(self, node):
@@ -93,7 +103,11 @@ def prepare_python(path, block, parents, root):
                     aliases.append(ast.fix_missing_locations(ast.copy_location(binding, node)))
             return aliases or ast.copy_location(ast.Pass(), node)
 
-    code = compile(ast.fix_missing_locations(BindMageImports().visit(tree)), str(path), 'exec')
+    return compile(ast.fix_missing_locations(BindMageImports().visit(tree)), str(path), 'exec')
+
+
+def prepare_python(path, block, parents, root):
+    code = compile_python(path, block, parse_python(path))
     return partial(execute_python, block, path, code, parents, root)
 
 
@@ -213,6 +227,30 @@ def prepare_block(root, block, toolchains, parents):
     return partial(execute_external, root, path, language, tool)
 
 
+def check_python(path, block):
+    tree = parse_python(path)
+    try:
+        compile_python(path, block, tree)
+        return None
+    except ValueError:
+        # The binder stops at the first rejection. Look for all known connectors.
+        imports = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports.update(a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                imports.update(f'{node.module}.{a.name}' for a in node.names)
+        dependencies = [
+            f'{name} (driver {driver})' if driver else name
+            for module, (name, driver) in MAGE_SQL_IMPORTS.items()
+            if module in imports or f'{module}.{name}' in imports
+        ]
+        if not dependencies:
+            raise
+        return (f'Mage {", ".join(dependencies)}. Move queries to Pipelark SQL blocks. '
+                'Set configuration.connection to an alias in PIPELARK_CONNECTIONS.')
+
+
 def check_sources(project):
     """Inspect local files only. Neither imports nor decorators in blocks are evaluated."""
     root = Path(project)
@@ -227,8 +265,9 @@ def check_sources(project):
                 if '/' in key or '\\' in key or path.resolve() != path or not path.is_file():
                     reason = 'Expected a regular local source file'
                 elif language == 'python':
-                    prepare_python(path, block, [], root)
-                    continue
+                    reason = check_python(path, block)
+                    if not reason:
+                        continue
                 elif language == 'sql' and not block['connection']:
                     reason = 'Map the SQL connection to a Pipelark alias'
                 else:
