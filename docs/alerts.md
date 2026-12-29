@@ -78,10 +78,34 @@ the file or its directory. The SMTP host receives the SMTP credentials.
 As with other [secrets](secrets.md), use trusted blocks and separate OS
 identities where workloads must be isolated.
 
-Delivery is best effort. Studio starts both channels independently, with
-a five-second socket timeout and a twelve-second overall deadline. There
-is no retry queue. A provider accepting a request does not guarantee receipt.
-The sender reports failures by exit code only. Code 1 means SMTP failed,
+## Delivery and recovery
+
+Studio queues failed and stalled alerts in a private `*.alerts.json` file
+under the [history directory](history.md), even with PostgreSQL history.
+Mount persistent state on every sender. Split processes sharing the same
+queue need working file locks, atomic replacement, the same canonical
+workspace path and matching delivery settings. Recovery mode does not send.
+The queue holds event identifiers, a destination fingerprint and retry state.
+It contains no recipient addresses, passwords, tokens or block output.
+
+The sender attempts delivery up to five times. The earliest retry times
+are 15 seconds, one minute, five minutes and 15 minutes after the preceding
+attempt started. A confirmed success removes that channel from retries.
+If a controller dies after sending but before recording the result, a
+recipient may receive a duplicate. A timeout also leaves delivery uncertain.
+Check the partition before taking action. Changing channel settings blocks
+old messages from going to a new destination. The retry budget still applies.
+
+Check **Delivery queue** in Studio or `alerts.get` through the authorized
+CLI or MCP client. Monitor stderr independently for disk and queue failures.
+At 1,000 entries, including exhausted ones, new alerts are rejected and
+logged. To clear exhausted entries, stop all senders, back up the private
+queue, investigate undelivered events and remove only records with
+`attempts >= 5` from the JSON array. Preserve mode 0600 and restart.
+A restored backup can contain old alerts. Check the queue before resuming.
+
+Provider acceptance does not guarantee receipt. The Python sender uses a
+five-second socket timeout and a twelve-second controller deadline. Code 1 means SMTP failed,
 2 means SMS failed, 3 means both failed and 4 means invalid input.
 
 For an offline check from the source checkout, run

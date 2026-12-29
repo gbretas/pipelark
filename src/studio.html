@@ -1766,7 +1766,8 @@ async function loadDelivery() {
     $('emailTo').value = smtp?.to || '';
     $('smsTo').value = sms?.to || '';
     const state = (channel, secret) => !channel ? 'Off' : secret ? 'Configured' : 'Missing secret reference';
-    details($('channels'), {'SMTP':state(smtp,data.smtp_secret),'Twilio SMS':state(sms,data.sms_secret)});
+    details($('channels'), {'SMTP':state(smtp,data.smtp_secret),'Twilio SMS':state(sms,data.sms_secret),
+      'Delivery queue':data.queue ? data.queue.pending + ' pending · ' + data.queue.failed + ' exhausted' : 'Unavailable'});
     form.hidden = $('channels').hidden = false;
     $('deliveryState').textContent = 'Workspace-wide';
   } catch(e) { hint.textContent = e.message; }

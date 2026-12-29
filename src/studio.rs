@@ -522,6 +522,7 @@ pub async fn serve(project: Project) -> Result<()> {
     #[cfg(unix)]
     if role == "scheduler" {
         let store = runs.schedule.clone().context("Missing schedule")?;
+        crate::outbox::start(&project)?;
         eprintln!("Scheduler ready without HTTP");
         store.watch(project, runs).await;
         return Ok(());
@@ -535,6 +536,7 @@ pub async fn serve(project: Project) -> Result<()> {
         }
     } else {
         crate::source::start_watch(&project)?;
+        crate::outbox::start(&project)?;
     }
     #[cfg(unix)]
     if role == "combined"

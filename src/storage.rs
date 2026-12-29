@@ -4,31 +4,90 @@ use std::{env, path::Path, process::Stdio, time::Duration};
 
 use tokio::{io::AsyncWriteExt, process::Command};
 
+const DEFAULT_LIMIT: usize = 50;
+
+fn event_limit(name: &str) -> Result<Option<usize>> {
+    env::var_os(name)
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|n| (1..=100_000).contains(n))
+                .with_context(|| format!("{name} must be 1 to 100000"))
+        })
+        .transpose()
+}
+
+pub fn validate_retention() -> Result<()> {
+    let name = if env::var_os("PIPELARK_PG_SERVICE").is_some() {
+        "PIPELARK_PG_HISTORY_MAX_EVENTS"
+    } else {
+        "PIPELARK_HISTORY_MAX_EVENTS"
+    };
+    event_limit(name)?;
+    Ok(())
+}
+
 pub fn record(root: &Path, event: Value) -> Result<()> {
     if env::var_os("PIPELARK_PG_SERVICE").is_none() {
-        return crate::history::record(root, event);
+        let max_events = event_limit("PIPELARK_HISTORY_MAX_EVENTS")?.unwrap_or(1000);
+        return crate::history::record(root, event, max_events);
+    }
+    let mut sql = String::from(
+        "INSERT INTO public.pipelark_events(project,event) VALUES (:'project',:'event'::jsonb);",
+    );
+    if let Some(max_events) = event_limit("PIPELARK_PG_HISTORY_MAX_EVENTS")? {
+        // Commit the event first. Serialize cleanup per project so concurrent writers see it.
+        sql.push_str(&format!(
+            "
+            BEGIN;
+            SELECT pg_advisory_xact_lock(hashtextextended(:'project', 0));
+            DELETE FROM public.pipelark_events
+            WHERE project=:'project' AND id <= (
+                SELECT id FROM public.pipelark_events
+                WHERE project=:'project' ORDER BY id DESC LIMIT 1 OFFSET {max_events}
+            );
+            COMMIT;"
+        ));
     }
     // Trace also records the terminal event synchronously from Drop.
     tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(query(root, Some(event)))
+        tokio::runtime::Handle::current().block_on(query(root, &sql, Some(&event)))
     })
     .map(|_| ())
 }
 
 pub async fn recent(root: &Path) -> Result<Value> {
-    if env::var_os("PIPELARK_PG_SERVICE").is_none() {
-        return crate::history::recent(root);
-    }
-    Ok(serde_json::json!({"events":query(root,None).await?}))
+    read(root, DEFAULT_LIMIT).await
 }
 
-async fn query(root: &Path, event: Option<Value>) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(7), query_postgres(root, event))
+pub async fn cli_history(root: &Path) -> Result<Value> {
+    let limit = event_limit("PIPELARK_HISTORY_LIMIT")?.unwrap_or(DEFAULT_LIMIT);
+    read(root, limit).await
+}
+
+async fn read(root: &Path, limit: usize) -> Result<Value> {
+    if env::var_os("PIPELARK_PG_SERVICE").is_none() {
+        return crate::history::recent(root, limit);
+    }
+    let sql = format!(
+        "SELECT coalesce(jsonb_agg(event ORDER BY id DESC),'[]'::jsonb) FROM (
+            SELECT event,id FROM public.pipelark_events
+            WHERE project=:'project' ORDER BY id DESC LIMIT {limit}
+        ) AS recent;"
+    );
+    let mut result = serde_json::json!({});
+    result["events"] = query(root, &sql, None).await?;
+    Ok(result)
+}
+
+async fn query(root: &Path, sql: &str, event: Option<&Value>) -> Result<Value> {
+    tokio::time::timeout(Duration::from_secs(7), query_postgres(root, sql, event))
         .await
         .context("PostgreSQL history operation timed out after 7s")?
 }
 
-async fn query_postgres(root: &Path, event: Option<Value>) -> Result<Value> {
+async fn query_postgres(root: &Path, sql: &str, event: Option<&Value>) -> Result<Value> {
     let service = env::var("PIPELARK_PG_SERVICE")?;
     ensure!(!service.is_empty(), "Missing PostgreSQL service name");
     let project = env::var("PIPELARK_PROJECT_ID").unwrap_or_else(|_| root.display().to_string());
@@ -51,13 +110,9 @@ async fn query_postgres(root: &Path, event: Option<Value>) -> Result<Value> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let sql = if let Some(value) = event {
+    if let Some(value) = event {
         cmd.args(["-v", &format!("event={value}")]);
-        "INSERT INTO public.pipelark_events(project,event) VALUES (:'project',:'event'::jsonb);"
-    } else {
-        "SELECT coalesce(jsonb_agg(event ORDER BY id DESC),'[]'::jsonb) FROM
-        (SELECT event,id FROM public.pipelark_events WHERE project=:'project' ORDER BY id DESC LIMIT 50) AS recent;"
-    };
+    }
     let mut child = cmd.spawn().context("Install the PostgreSQL psql client")?;
     child
         .stdin
@@ -70,7 +125,7 @@ async fn query_postgres(root: &Path, event: Option<Value>) -> Result<Value> {
         output.status.success(),
         "Check PostgreSQL service, schema and permissions"
     );
-    if output.stdout.is_empty() {
+    if event.is_some() {
         Ok(Value::Null)
     } else {
         Ok(serde_json::from_slice(&output.stdout)?)

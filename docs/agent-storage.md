@@ -102,9 +102,9 @@ path. Set the same `PIPELARK_PROJECT_ID` on each writer and reader to share
 history across different paths. The key filters queries. Anyone with the
 database login can read events across projects.
 
-`history` returns the latest 50 **events** by descending ID. Start and
+By default `history` returns the latest 50 **events** by descending ID. Start and
 terminal events for one run share a partition. PostgreSQL keeps older rows
-until you remove them. Plan retention and backups separately.
+unless you enable [per-project cleanup](history.md). Back up the table separately.
 
 ## Optional services
 
