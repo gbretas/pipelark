@@ -101,3 +101,28 @@ A single queued minute and a two-event backup do not establish exactly-once
 delivery or recovery objectives. A controller crash may leave a worker alive.
 Reconcile the destination before starting a replacement. No hosted warehouse,
 live identity rotation, production snapshot or fleet failover was tested.
+
+## Shipping a release
+
+1. Set the same version in Cargo.toml and Cargo.lock. Run the candidate
+   checks above on a clean checkout and record the full commit ID.
+2. From a maintainer account, publish a GitHub release or prerelease with
+   a tag matching the binary version (for example `v0.1.0-beta.1`).
+   Point it at the verified commit. A tag push alone does not publish assets.
+3. Follow [Build release binaries](https://github.com/gbretas/pipelark/actions/workflows/binaries.yml).
+   The published release event builds the release commit on Ubuntu 24.04
+   x86-64, Ubuntu 24.04 ARM64 and macOS Apple Silicon. Each runner starts
+   an isolated Studio, verifies CLI, Studio and MCP versions, and checks
+   missing secret handling. Only the final job can write release assets.
+4. Check the three archives, three SHA-256 files and `install-binary.sh`.
+   The installer is generated from the verified archives. Download it from
+   that release and test in an empty `PIPELARK_BIN_DIR`. Assets may take
+   several minutes to appear. Keep the previous release available.
+5. On failure, inspect the jobs and rerun the failed jobs on the release
+   event. Identical assets are skipped. A digest mismatch stops publication.
+   Use a new version for changed binaries. The manual workflow builds
+   inspection artifacts only and never changes an existing release.
+
+Use a maintainer session to publish. A release created by another workflow's
+default GitHub token does not start downstream workflows. See the
+[GitHub event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release).

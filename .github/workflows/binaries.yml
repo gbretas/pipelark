@@ -1,9 +1,11 @@
 name: Build release binaries
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag
+        description: Existing tag to build for inspection (no publication)
         required: true
         type: string
 
@@ -12,7 +14,7 @@ permissions:
 
 jobs:
   package:
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'release' || github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +28,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
-      TAG: ${{ inputs.tag }}
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
       PLATFORM: ${{ matrix.platform }}
     steps:
       - name: Validate tag
@@ -34,7 +36,7 @@ jobs:
         run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-a-z0-9.]+)?$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: ${{ github.event_name == 'release' && github.sha || format('refs/tags/{0}', inputs.tag) }}
           persist-credentials: false
       - name: Build and verify the tagged binary
         shell: bash
@@ -45,6 +47,9 @@ jobs:
           target/release/pipelark --help > /dev/null
           mkdir dist
           cp target/release/pipelark LICENSE NOTICE dist/
+          if [[ "$GITHUB_EVENT_NAME" == release || -f tests/release_smoke.py ]]; then
+            python3 -B tests/release_smoke.py dist/pipelark "${TAG#v}"
+          fi
           cd dist
           archive="pipelark-$TAG-$PLATFORM.tar.gz"
           tar -czf "$archive" pipelark LICENSE NOTICE
@@ -55,3 +60,45 @@ jobs:
           path: dist/*.tar.gz*
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    if: github.event_name == 'release' && github.repository == 'gbretas/pipelark'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: deploy
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pipelark-*
+          path: dist
+          merge-multiple: true
+      - name: Verify all three archives and generate the pinned installer
+        run: |
+          python3 deploy/release.py "$TAG" dist
+          sh -n dist/install-binary.sh
+      - name: Attach verified assets without replacing published files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .id)" = "$RELEASE_ID"
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release view "$TAG" --json assets --jq '.assets[] | [.name,.digest] | @tsv' > existing.tsv
+          for asset in dist/*.tar.gz dist/*.sha256 dist/install-binary.sh; do
+            digest=$(awk -F '\t' -v file="$(basename "$asset")" '$1==file {print $2}' existing.tsv)
+            if [[ -n "$digest" ]]; then
+              test "sha256:$(sha256sum "$asset" | cut -d' ' -f1)" = "$digest"
+            else
+              gh release upload "$TAG" "$asset"
+            fi
+          done
