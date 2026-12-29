@@ -1,0 +1,22 @@
+name: Bug report
+description: Report unexpected behavior in Pipelark.
+body:
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the command or editor steps. Use dummy data and remove credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: What did you expect? What happened instead? Include any relevant error message.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the Pipelark version or commit, OS and relevant Python and Mage versions.

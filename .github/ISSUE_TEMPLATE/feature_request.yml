@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to Pipelark.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe where the current workflow falls short. Use fictional examples.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to change?
+      description: Show how the command or editor would work for your example.
+    validations:
+      required: true

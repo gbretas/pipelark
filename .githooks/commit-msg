@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+
+subject=$(head -n 1 "$1")
+pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-zA-Z0-9._/-]+\))?!?: [^[:space:]].*$'
+
+if ! printf '%s\n' "$subject" | grep -Eq "$pattern"; then
+    echo 'Expected a Conventional Commit title, e.g. "fix(planner): reject missing dependencies".' >&2
+    echo 'See CONTRIBUTING.md for the accepted types and format.' >&2
+    exit 1
+fi

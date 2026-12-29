@@ -1,0 +1,48 @@
+name: Conventional Commits
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch the validator from the PR base or pushed revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          gh auth setup-git
+          git init --quiet
+          git fetch --quiet --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$REVISION"
+          git show FETCH_HEAD:.githooks/commit-msg > commit-msg
+
+      - name: Check the pull request title
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$TITLE" > message
+          sh commit-msg message
+
+      - name: Check new commits on main
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            BEFORE=cd6eb586395fc85c6763130b236177c8a8548ba2
+          fi
+          git rev-list "$BEFORE..$GITHUB_SHA" | while read -r sha; do
+            echo "Checking $sha"
+            git show -s --format=%B "$sha" > message
+            sh commit-msg message
+          done
