@@ -124,25 +124,46 @@ impl Store {
             cfg!(unix) && env::var_os("PIPELARK_GIT_BRANCH").is_none(),
             "Schedules require a local Unix workspace"
         );
-        let parent = path.parent().context("Expected a schedule file")?;
+        let name = path.file_name().context("Expected a schedule file")?;
+        // Keep the lock and every later write on the same resolved directory.
+        let parent = path
+            .parent()
+            .context("Expected a schedule file")?
+            .canonicalize()?;
         ensure!(
-            path.is_absolute()
-                && !path.is_symlink()
-                && !parent.canonicalize()?.starts_with(&project.root),
+            path.is_absolute() && !path.is_symlink() && !parent.starts_with(&project.root),
             "Keep schedules outside the project"
         );
+        let path = parent.join(name);
         // The schedule inode changes on every atomic replacement.
-        let directory = fs::File::open(parent)?;
+        let directory = fs::File::open(&parent)?;
         directory
             .try_lock()
             .context("Cannot lock the schedule directory. Use one Studio per directory")?;
-        let entries: BTreeMap<String, Schedule> = if path.try_exists()? {
+        let exists = path.try_exists()?;
+        ensure!(
+            !exists || path.is_file(),
+            "Expected a regular schedule file"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            ensure!(
+                directory.metadata()?.permissions().mode() & 0o077 == 0,
+                "The schedule directory must be private. Set its mode to 0700"
+            );
+            ensure!(
+                !exists || path.metadata()?.permissions().mode() & 0o077 == 0,
+                "The schedule file must be private. Set its mode to 0600"
+            );
+        }
+        let entries: BTreeMap<String, Schedule> = if exists {
             serde_json::from_slice(&fs::read(&path)?)?
         } else {
             BTreeMap::new()
         };
         let mut count = 0;
-        for s in entries.values() {
+        for (id, s) in &entries {
             let pending = &s.queue.pending;
             count += pending.len();
             ensure!(
@@ -155,6 +176,10 @@ impl Store {
                         .is_none_or(|&m| Some(m) <= s.last && Some(m) <= s.queue.checked_through),
                 "Invalid schedule queue"
             );
+            // The next handoff overwrites this marker, so leave a trace in the log.
+            if let Some(minute) = s.queue.last_uncertain {
+                eprintln!("Unconfirmed scheduled start for {id} at minute {minute}. Check History");
+            }
         }
         Ok(Some(Self {
             path,
@@ -319,7 +344,7 @@ pub async fn settings(
     }
     let _guard = store.dispatch.lock().await;
     let mut state = store.state.lock().unwrap();
-    let current = state.entries.get(&id).cloned().unwrap_or_default();
+    let mut current = state.entries.get(&id).cloned().unwrap_or_default();
     if let Some(Json(mut s)) = update {
         if s.revision != current.revision {
             return (StatusCode::CONFLICT, "Schedule changed. Reopen settings.").into_response();
@@ -355,17 +380,29 @@ pub async fn settings(
             )
                 .into_response();
         }
-        s.last = current.last;
-        s.queue = current.queue;
-        if !s.enabled
+        let now = now_seconds() / 60;
+        let reset = !s.enabled
             || !current.enabled
             || s.times != current.times
             || s.days != current.days
-            || s.parameters != current.parameters
-        {
+            || s.parameters != current.parameters;
+        // Count starts that came due since the last pass before cancelling them.
+        #[cfg(unix)]
+        if reset && current.enabled && current.queue.checked_through.is_none_or(|m| m < now) {
+            let mut available = PER_PIPELINE;
+            if current.scan(now, &mut available).is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+        }
+        s.last = current.last;
+        s.queue = current.queue;
+        if reset {
             s.queue.cancelled += s.queue.pending.len() as u64;
             s.queue.pending.clear();
-            let now = now_seconds() / 60;
+            // Recover from a clock that ran far ahead. Smaller steps keep the replay guard.
+            if s.last.is_some_and(|m| m > now + WINDOW_MINUTES) {
+                s.last = Some(now);
+            }
             s.queue.checked_through = Some(if s.enabled && !state.entries.contains_key(&id) {
                 now - 1
             } else {
