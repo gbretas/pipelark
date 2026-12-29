@@ -597,7 +597,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         root.join("metadata.yaml").is_file() && root.join("pipelines").is_dir(),
         "Expected a project with metadata.yaml and pipelines/"
     );
-    if matches!(args[0].as_str(), "run" | "serve" | "worker") {
+    if matches!(args[0].as_str(), "run" | "serve") {
         storage::validate_retention()?;
     }
     let project = Project {

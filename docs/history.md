@@ -12,7 +12,7 @@ timings. Parameters, outputs and logs stay out of history.
 | `PIPELARK_HISTORY_LIMIT` | Direct CLI reads from either backend | Return up to 50 events |
 
 Use integers from 1 to 100000. Leave a variable unset for its default.
-Invalid retention settings stop startup for serve, run and worker. An invalid read limit fails the CLI query. History write errors
+Invalid retention settings stop `serve` and `run` before dispatch. A remote worker leaves history to its controller. An invalid read limit fails the CLI query. History write errors
 go to stderr and do not stop a pipeline.
 
 ## Read more events
