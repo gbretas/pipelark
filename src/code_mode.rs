@@ -127,14 +127,12 @@ pub async fn call(
         .context("Code Mode queue timed out")??;
     let root = project.root.clone();
     let native = project.runtime == "native";
-    let (report, mut events) = tokio::task::spawn_blocking(move || {
-        (
-            inventory::inventory(&root, native),
-            storage::recent(&root).ok(),
-        )
-    })
-    .await?;
-    let mut report = report?;
+    let (report, events) = tokio::join!(
+        tokio::task::spawn_blocking(move || inventory::inventory(&root, native)),
+        storage::recent(&project.root)
+    );
+    let mut report = report??;
+    let mut events = events.ok();
     if let Some(a) = access {
         studio::scope(&mut report, a);
         if let Some(history) = &mut events {

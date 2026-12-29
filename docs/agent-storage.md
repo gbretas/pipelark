@@ -89,6 +89,11 @@ A successful read reports `history_backend` as
 returns `{"events":[]}`. A failed write logs a warning and the pipeline
 continues. There is no automatic fallback to local history.
 
+Each PostgreSQL operation has a seven-second client deadline, including
+connection setup. If a server stops responding after accepting a write,
+check the partition in history before retrying. The insert may have committed
+before the connection stalled.
+
 ## Share and retain events
 
 Each row stores a project key (`project text`), run metadata (`event jsonb`)

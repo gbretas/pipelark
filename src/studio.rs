@@ -357,7 +357,7 @@ async fn check(access: Option<Extension<Access>>, State((project, _)): State<App
 }
 
 async fn history(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
-    respond(storage::recent(&project.root).map(|mut data| {
+    respond(storage::recent(&project.root).await.map(|mut data| {
         if let Some(Extension(a)) = access {
             scope(&mut data, &a);
         }

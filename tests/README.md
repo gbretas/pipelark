@@ -90,3 +90,12 @@ and Studio HTTP edits, remote divergence and stale saves. Studio uses an
 ephemeral loopback port. The final step schedules the synthetic pipeline and
 checks that history records the published revision even with local edits.
 No user Git configuration or cloud account is needed.
+
+### PostgreSQL history recovery
+
+With a locally built Studio image and a cached `postgres:17-alpine`, run
+`python3 tests/stress_recovery.py pipelark:local`. The test starts its own
+temporary PostgreSQL server on an isolated loopback network. It revokes
+write access, pauses the server before and during a query, restores a dump
+to a separate database and verifies both histories. It needs Docker pause
+support. No host database or project is mounted.

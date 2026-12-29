@@ -6,8 +6,10 @@ use std::env;
 pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
     match name {
         "inspect" => return inventory::report(&project.root),
-        "history" => return storage::recent(&project.root),
-        "status" => return Ok(status(project, storage::recent(&project.root).ok().as_ref()).await),
+        "history" => return storage::recent(&project.root).await,
+        "status" => {
+            return Ok(status(project, storage::recent(&project.root).await.ok().as_ref()).await);
+        }
         "plan" => (),
         _ => bail!("Unknown operation"),
     }
