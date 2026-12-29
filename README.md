@@ -82,7 +82,7 @@ background Git operation runs. Avoid editing those files during execution.
 | Area | Current behavior |
 | --- | --- |
 | Graph | Static Python loaders, transformers, custom blocks and exporters run sequentially in dependency order. |
-| Data | One Python process per run. Mage stores outputs under a shared execution partition. |
+| Data | One Python process per run. Mage stores outputs under a shared execution partition by default. With both `run_pipeline_in_one_process` and `cache_block_output_in_memory` enabled, downstream blocks receive cached Python objects. These outputs stay in memory until the worker exits. |
 | Editor | HTTP, WebSocket and terminal traffic use the local gateway. The Pipelark panel tracks one run at a time in memory. Logs go to the terminal. |
 | Advanced workloads | Keep streaming, dynamic fan-out, sensors, callbacks, SQL, R, remote executors and unsupported retry policies on Mage. |
 | Migration | Existing schedules, users, credentials and historical runs are not imported automatically. |

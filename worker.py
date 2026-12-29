@@ -42,6 +42,7 @@ def main(project, pipeline_uuid, partition):
             repo_path=project,
             variables_dir=pipeline.variables_dir,
         )
+        cache = {} if pipeline.cache_block_output_in_memory else None
         for command in commands:
             block_uuid = json.loads(command)
             block = pipeline.get_block(block_uuid)
@@ -50,16 +51,21 @@ def main(project, pipeline_uuid, partition):
                     f"Block {block_uuid!r} not found in pipeline {pipeline_uuid!r}"
                 )
 
-            block.execute_sync(
+            result = block.execute_sync(
                 # execute_sync uses the partition for storage but doesn't add it to kwargs.
                 global_vars={**defaults, **variables, "execution_partition": partition},
                 execution_partition=partition,
-                store_variables=True,
+                block_run_outputs_cache=cache,
+                store_variables=cache is None,
                 # Pipelark tracks dependencies and status for this run.
                 run_all_blocks=True,
                 update_status=False,
             )
-            block.aggregate_summary_info(execution_partition=partition)
+            if cache is None:
+                block.aggregate_summary_info(execution_partition=partition)
+            else:
+                cache[block_uuid] = result.get("output", [])
+            del result
             print("done", file=replies, flush=True)
     finally:
         db_connection.close_session()

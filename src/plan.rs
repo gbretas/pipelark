@@ -51,12 +51,24 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
     );
     validate_execution(&doc, id)?;
     for key in [
+        "cache_block_output_in_memory",
+        "run_pipeline_in_one_process",
+    ] {
+        ensure!(
+            doc[key].is_null() || doc[key].is_bool(),
+            "Expected a boolean for {key}"
+        );
+    }
+    ensure!(
+        !enabled(&doc["cache_block_output_in_memory"])
+            || enabled(&doc["run_pipeline_in_one_process"]),
+        "In-memory outputs require run_pipeline_in_one_process"
+    );
+    for key in [
         "callbacks",
         "conditionals",
         "execution_framework",
         "data_integration",
-        "cache_block_output_in_memory",
-        "run_pipeline_in_one_process",
     ] {
         ensure!(!enabled(&doc[key]), "Use Mage for pipelines with {key}");
     }
