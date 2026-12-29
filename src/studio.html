@@ -105,7 +105,7 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 [data-state=completed], [data-state=ready] { color:var(--teal) }
 [data-state=running] { color:var(--blue) }
 [data-state=failed], [data-state=offline] { color:var(--red) }
-[data-state=unknown], [data-state=cancelled], [data-state=stopping], [data-state=busy] { color:var(--amber) }
+[data-state=recovery], [data-state=unknown], [data-state=cancelled], [data-state=stopping], [data-state=busy] { color:var(--amber) }
 [data-state=waiting], [data-state=skipped] { color:var(--muted) }
 .status[data-state=running]::before { border-radius:0; clip-path:polygon(0 0,100% 50%,0 100%) }
 .status[data-state=waiting]::before, .status[data-state=skipped]::before { border:1px solid currentColor; box-sizing:border-box; background:none }
@@ -1022,7 +1022,8 @@ function controls() {
   $('stop').hidden = !running() || current?.run === false;
   $('stop').disabled = current?.run === false || locked || run?.state !== 'running' || !online;
   $('update').disabled = $('checkSource').disabled = !current || submitting;
-  variables.disabled = $('runFields').disabled = submitting || running();
+  variables.closest('.options').hidden = recovering();
+  variables.disabled = $('runFields').disabled = recovering() || submitting || running();
   $('reloadCode').disabled = !file || locked;
   $('save').hidden = gitMode() && !canPublish();
   $('save').firstChild.textContent = gitMode() ? 'Commit & push ' : 'Save ';
@@ -1924,13 +1925,13 @@ function showProgress() {
   const names = own ? run.blocks : plan?.blocks.map(b => b.uuid) || [];
   const match = own && plan && run.revision === plan.revision && names.length === plan.blocks.length &&
     plan.blocks.every((b, i) => b.uuid === names[i]);
-  const state = run?.busy ? 'busy' : own ? run.state : !online ? 'checking'
+  const state = recovering() ? 'recovery' : run?.busy ? 'busy' : own ? run.state : !online ? 'checking'
     : plan && gitMode() && (!run.sync.revision || changed()) ? 'waiting' : plan ? 'ready' : 'idle';
   badge($('state'), state);
   badge($('jumpRun'), state);
-  const progress = names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
+  const progress = !recovering() && names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
   if ($('progress').textContent !== progress) $('progress').textContent = progress;
-  const message = run?.busy ? 'All execution slots are busy.' : own ? run.message
+  const message = recovering() ? 'Compare queued starts with committed deliveries before pausing. Pause cancels all queued starts.' : run?.busy ? 'All execution slots are busy.' : own ? run.message
     : plan ? 'Runs saved blocks. Exporters can write to external systems.' : '';
   if ($('message').textContent !== message) $('message').textContent = message;
   $('message').dataset.state = state;
@@ -1943,7 +1944,7 @@ function showProgress() {
   $('pinned').hidden = !own || !run.revision;
   $('pinned').textContent = run?.revision ? (running() ? 'Running ' : 'Last run ') + short(run.revision) : '';
   $('pinned').title = run?.revision || '';
-  $('parts').hidden = names.length === 0;
+  $('parts').hidden = recovering() || names.length === 0;
   $('parts').replaceChildren();
   $('runSteps').hidden = !own || !names.length;
   $('runSteps').querySelector('summary').textContent = own && plan && !match ? 'Previous plan’s run order' : 'Run order';
