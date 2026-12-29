@@ -57,6 +57,10 @@ impl Runs {
                 .is_some_and(|run| matches!(run.state, "running" | "stopping"))
     }
 
+    pub fn reserve(&self) -> Result<OwnedSemaphorePermit, TryAcquireError> {
+        self.permits.clone().try_acquire_owned()
+    }
+
     pub fn edit(&self) -> Result<OwnedSemaphorePermit, TryAcquireError> {
         self.permits.clone().try_acquire_many_owned(self.limit)
     }
@@ -72,22 +76,7 @@ pub async fn start(
     if !headers.get("x-pipelark").is_some_and(|v| v == "run") {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let mut overrides = runs
-        .schedule
-        .as_ref()
-        .map(|s| s.defaults(&id))
-        .unwrap_or_default();
-    if let Some(Json(values)) = values {
-        overrides.extend(values);
-    }
-    if overrides.contains_key("execution_partition") || overrides.contains_key("retry") {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "execution_partition and retry are assigned by the runtime",
-        )
-            .into_response();
-    }
-    let Ok(permit) = runs.permits.clone().try_acquire_owned() else {
+    let Ok(permit) = runs.reserve() else {
         return (StatusCode::CONFLICT, "All run slots are busy").into_response();
     };
     let revision = match project.revision().await {
@@ -102,6 +91,32 @@ pub async fn start(
         return (
             StatusCode::PRECONDITION_FAILED,
             "The selected revision changed. Review the new commit before starting.",
+        )
+            .into_response();
+    }
+    admit(runs, id, revision, permit, access, values)
+}
+
+pub fn admit(
+    runs: Runs,
+    id: String,
+    revision: crate::source::Revision,
+    permit: OwnedSemaphorePermit,
+    access: Option<axum::Extension<crate::access::Access>>,
+    values: Option<Json<serde_json::Map<String, serde_json::Value>>>,
+) -> Response {
+    let mut overrides = runs
+        .schedule
+        .as_ref()
+        .map(|s| s.defaults(&id))
+        .unwrap_or_default();
+    if let Some(Json(values)) = values {
+        overrides.extend(values);
+    }
+    if overrides.contains_key("execution_partition") || overrides.contains_key("retry") {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "execution_partition and retry are assigned by the runtime",
         )
             .into_response();
     }

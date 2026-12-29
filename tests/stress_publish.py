@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import time
 from tempfile import TemporaryDirectory
 
@@ -79,6 +80,10 @@ def exercise(home):
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     env['PIPELARK_BIND'] = f'127.0.0.1:{port}'
+    state = home / 'schedule'
+    state.mkdir(mode=0o700)
+    env.update(PIPELARK_SCHEDULE_FILE=str(state / 'state.json'),
+               PIPELARK_PYTHON=sys.executable, TZ='UTC')
     server = subprocess.Popen([BIN, 'dev'], cwd=a, env=env)
     try:
         path = '/api/block/' + '/'.join(block)
@@ -86,8 +91,10 @@ def exercise(home):
         def request(method, body=None, expected=200):
             conn = HTTPConnection('127.0.0.1', port, timeout=10)
             try:
-                conn.request(method, path, json.dumps(body) if body else None,
-                             {'X-Pipelark': 'studio', 'Content-Type': 'application/json'})
+                headers = {'X-Pipelark': 'studio'}
+                if body is not None:
+                    headers['Content-Type'] = 'application/json'
+                conn.request(method, path, json.dumps(body) if body is not None else None, headers)
                 response = conn.getresponse()
                 raw = response.read()
                 assert response.status == expected, (response.status, raw)
@@ -113,6 +120,28 @@ def exercise(home):
         assert run(BIN, 'sync', 'dev', cwd=b) == result['published']
         assert json.loads(run(*show, cwd=b))['original'] == update['code']
         print('Studio published via HTTP and rejected stale editor state')
+        path = '/api/inspect'
+        version = request('GET')['version']
+        assert version == json.loads(replies[0])['result']['serverInfo']['version']
+        assert version == run(BIN, '--version').split()[-1]
+        # A scheduled run must use the committed snapshot, never the dirty workspace.
+        (a / 'transformers/revenue.py').write_text('raise RuntimeError("dirty")')
+        path = '/api/schedule/daily_sales'
+        schedule = dict(enabled=True, times=[time.strftime('%H:%M', time.gmtime(time.time() + n)) for n in (0, 60)],
+                        days=list(range(7)), parameters={}, revision=0)
+        request('PUT', schedule, 204)
+        path = '/api/history'
+        for _ in range(100):
+            events = request('GET')['events']
+            if events and events[0]['state'] != 'running':
+                break
+            time.sleep(0.1)
+        assert events and events[0]['state'] == 'completed', events
+        assert events[0]['revision'] == result['published']
+        path = '/api/schedule/daily_sales'
+        settings = request('GET')['settings']
+        request('PUT', dict(settings, enabled=False), 204)
+        print('Scheduled run used the published SHA despite a dirty checkout')
     finally:
         server.terminate()
         server.wait(timeout=5)

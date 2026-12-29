@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
@@ -120,10 +120,7 @@ impl Store {
         let Some(path) = env::var_os("PIPELARK_SCHEDULE_FILE").map(PathBuf::from) else {
             return Ok(None);
         };
-        ensure!(
-            cfg!(unix) && env::var_os("PIPELARK_GIT_BRANCH").is_none(),
-            "Schedules require a local Unix workspace"
-        );
+        ensure!(cfg!(unix), "Schedules require Unix");
         let name = path.file_name().context("Expected a schedule file")?;
         // Keep the lock and every later write on the same resolved directory.
         let parent = path
@@ -261,8 +258,12 @@ impl Store {
         if !runs.can_start(id) {
             return Ok(());
         }
-        let app = State((project.clone(), runs.clone()));
-        // Serialize edits with admission. start() reads defaults under the state lock.
+        let Ok(permit) = runs.reserve() else {
+            return Ok(());
+        };
+        // Snapshot before consuming the slot. A missing accepted revision leaves it pending.
+        let revision = project.revision().await?;
+        // Serialize edits with admission. admit() reads defaults under the state lock.
         let _guard = self.dispatch.lock().await;
         let (minute, previous) = {
             let mut state = self.state.lock().unwrap();
@@ -287,11 +288,8 @@ impl Store {
             }
             (minute, before.last_uncertain)
         };
-        let mut headers = HeaderMap::new();
-        headers.insert("x-pipelark", "run".parse().unwrap());
-        let status = runs::start(app, Path(id.to_owned()), headers, None, None)
-            .await
-            .status();
+        let status =
+            runs::admit(runs.clone(), id.to_owned(), revision, permit, None, None).status();
         let mut state = self.state.lock().unwrap();
         let q = &mut state.entries.get_mut(id).unwrap().queue;
         q.last_uncertain = previous;
@@ -314,7 +312,7 @@ impl Store {
                 Ok(ids) => {
                     for id in ids {
                         if let Err(error) = self.dispatch_one(&project, &runs, &id).await {
-                            eprintln!("Cannot persist scheduled start for {id}: {error}");
+                            eprintln!("Cannot dispatch scheduled start for {id}: {error}");
                             break;
                         }
                     }
@@ -342,6 +340,22 @@ pub async fn settings(
     if access.is_some_and(|a| !a.allows(&id, "run") || !a.allows(&id, "schedule")) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if update.as_ref().is_some_and(|s| s.enabled) {
+        let Ok(revision) = project.revision().await else {
+            return (
+                StatusCode::CONFLICT,
+                "Sync a revision before enabling this schedule.",
+            )
+                .into_response();
+        };
+        if crate::plan::load(&revision.project.root, &id).is_err() {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Review the pipeline plan before scheduling.",
+            )
+                .into_response();
+        }
+    }
     let _guard = store.dispatch.lock().await;
     let mut state = store.state.lock().unwrap();
     let mut current = state.entries.get(&id).cloned().unwrap_or_default();
@@ -353,10 +367,7 @@ pub async fn settings(
         s.times.dedup();
         s.days.sort();
         s.days.dedup();
-        if (s.enabled
-            && (s.times.is_empty()
-                || s.days.is_empty()
-                || crate::plan::load(&project.root, &id).is_err()))
+        if (s.enabled && (s.times.is_empty() || s.days.is_empty()))
             || s.days.iter().any(|d| !(0..=6).contains(d))
             || s.times.len() > 24
             || s.times.iter().any(|t| {

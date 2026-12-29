@@ -311,6 +311,7 @@ pub fn scope(data: &mut serde_json::Value, access: &Access) {
 async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
     respond(
         inventory::inventory(&project.root, project.runtime == "native").map(|mut data| {
+            data["version"] = json!(env!("CARGO_PKG_VERSION"));
             data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(
                 access.is_none()

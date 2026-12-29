@@ -87,4 +87,6 @@ python3 -B tests/stress_databases.py "$drivers"
 Run `python3 -B -S tests/stress_publish.py` after a release build. It creates
 two disposable clones and a file-only origin. It checks CLI, stdio Code Mode
 and Studio HTTP edits, remote divergence and stale saves. Studio uses an
-ephemeral loopback port. No user Git configuration or cloud account is needed.
+ephemeral loopback port. The final step schedules the synthetic pipeline and
+checks that history records the published revision even with local edits.
+No user Git configuration or cloud account is needed.

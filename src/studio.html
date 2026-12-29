@@ -1204,7 +1204,7 @@ function showSource() {
     ? canPublish() ? 'Commit & push publishes one block to origin. Runs stay pinned to their starting commit.' : 'Git is read-only. Runs use the selected commit.'
     : 'Runs use saved block files in this workspace. Save your edits before running.';
   $('sourceError').textContent = $('statusError').textContent || warning;
-  const runtime = {Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust};
+  const runtime = {Pipelark:inventory?.version, Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust};
   details($('sourceInfo'), git ? {
     ...runtime,
     Branch:branch, 'Plan revision':plan?.revision || '—', 'Synced revision':available || '—',

@@ -157,7 +157,13 @@ With team access enabled, grant `view`, `run` and `schedule` together.
 Use **Run → Set schedule** to choose weekdays, up to 24 daily start times
 and a JSON object of non-secret defaults. Saved values are stored as plain
 JSON and apply to scheduled and manual Studio runs. One-run variables take
-precedence. Queued starts use the files on disk at dispatch time.
+precedence. In a local workspace, queued starts use the files on disk at dispatch time.
+With Git sync enabled, each start takes an isolated snapshot of the accepted
+commit when a worker slot is available. Local edits are excluded. If no
+accepted snapshot is available, the start stays queued until recovery or
+expiry. A failed fetch may leave the previous accepted commit available.
+Check the revision in History before reconciling output. Use a dedicated
+schedule file for each workspace and branch.
 
 **Pause** waits for any start decision in progress and cancels pending
 starts. Use **Stop run** for an already accepted run. Changing the times,
@@ -168,7 +174,7 @@ minute. A paused schedule never accumulates work.
 
 Schedules outlive the operator who saved them. Pause before revoking a team
 grant. Scheduled runs do not inherit individual notification recipients.
-Git sync and Mage compatibility mode do not support this scheduler.
+The scheduler requires native Pipe Studio on macOS or Linux.
 
 ### Queue limits and recovery
 
