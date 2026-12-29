@@ -114,6 +114,12 @@ impl Drop for WorkerGroup {
     }
 }
 
+struct RunInput<'a> {
+    partition: &'a str,
+    scheduled_minute: Option<i64>,
+    overrides: serde_json::Map<String, serde_json::Value>,
+}
+
 impl Project {
     fn python(&self) -> Command {
         let mut cmd = Command::new(&self.python);
@@ -125,12 +131,15 @@ impl Project {
         &self,
         id: &str,
         blocks: Vec<plan::Block>,
-        partition: &str,
-        scheduled_minute: Option<i64>,
-        overrides: serde_json::Map<String, serde_json::Value>,
+        input: RunInput<'_>,
         cancel: impl Future<Output = ()>,
         mut progress: impl FnMut(&str, BlockEvent, Option<u64>),
     ) -> Result<Outcome> {
+        let RunInput {
+            partition,
+            scheduled_minute,
+            overrides,
+        } = input;
         let mut trace = Trace {
             project: self,
             pipeline: id,
@@ -388,8 +397,8 @@ async fn remote_worker(
         None => None,
     };
     let path = snapshot.as_ref().map_or(&path, |(_, root)| root);
-    let blocks = plan::load(&path, id)?;
-    println!("{}", plan::fingerprint(&path, id, &blocks)?);
+    let blocks = plan::load(path, id)?;
+    println!("{}", plan::fingerprint(path, id, &blocks)?);
     let mut cmd = Command::new(env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()));
     cmd.args(["-u", "-c", NATIVE])
         .arg(path)
@@ -471,6 +480,9 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         && revision.len() <= 1
     {
         return remote_worker(root, id, partition, revision.first().map(String::as_str)).await;
+    }
+    if args.as_slice() == ["mcp", "--studio"] {
+        return mcp::serve(None).await;
     }
     if args.first().is_some_and(|s| s == "studio") {
         return studio_client::run(&args[1..]).await;
@@ -580,7 +592,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             println!("{:#}", inventory::check(&project).await?);
             Ok(())
         }
-        [cmd, _] if cmd == "mcp" => mcp::serve(project).await,
+        [cmd, _] if cmd == "mcp" => mcp::serve(Some(project)).await,
         [cmd, _] if matches!(cmd.as_str(), "status" | "history") => {
             println!(
                 "{:#}",
@@ -650,9 +662,11 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                 .execute(
                     id,
                     blocks,
-                    &partition(),
-                    None,
-                    Default::default(),
+                    RunInput {
+                        partition: &partition(),
+                        scheduled_minute: None,
+                        overrides: Default::default(),
+                    },
                     std::future::pending(),
                     |b, event, _| match event {
                         BlockEvent::Attempt(attempt) => {

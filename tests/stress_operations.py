@@ -42,11 +42,12 @@ def server(home, mode):
             assert 'Pipe Studio ready' in line, line
             port = int(line.rsplit(':', 1)[1])
 
+            client = dict(PATH=env['PATH'], HOME=str(home), PIPELARK_STUDIO_PORT=str(port))
+            if mode == 'team':
+                client['PIPELARK_TOKEN_FILE'] = str(home / 'token')
+
             def cli(action, pipeline=None, fail=False, **kwargs):
                 args = [BIN, 'studio', action] + ([pipeline] if pipeline else [])
-                client = dict(PATH=env['PATH'], HOME=str(home), PIPELARK_STUDIO_PORT=str(port))
-                if mode == 'team':
-                    client['PIPELARK_TOKEN_FILE'] = str(home / 'token')
                 if kwargs:
                     args.append('--input')
                 result = subprocess.run(args, input=json.dumps(kwargs), text=True, timeout=10,
@@ -68,7 +69,28 @@ def server(home, mode):
                 conn.close()
                 assert result.get('isError', False) == fail, (action, result)
                 return None if fail else json.loads(result['content'][0]['text'])
-            yield cli, mcp
+            def bridge(action, pipeline=None, fail=False, **kwargs):
+                if pipeline:
+                    kwargs['pipeline'] = pipeline
+                call = dict(jsonrpc='2.0', method='tools/call',
+                            params=dict(name='execute', arguments=dict(action=action, **kwargs)))
+                requests = [dict(call, id=0),
+                            dict(jsonrpc='2.0', id=1, method='initialize',
+                                 params=dict(protocolVersion='2025-11-25')),
+                            dict(jsonrpc='2.0', method='notifications/initialized'),
+                            dict(jsonrpc='2.0', id=2, method='tools/list'), call, dict(call, id='run')]
+                lines = ''.join(json.dumps(r) + '\n' for r in requests)
+                out = subprocess.run([BIN, 'mcp', '--studio'], input=lines, env=client, cwd=home,
+                                     capture_output=True, text=True, check=True, timeout=10)
+                replies = [json.loads(line) for line in out.stdout.splitlines()]
+                assert [r['id'] for r in replies] == [0, 1, 2, 'run']
+                assert replies[0]['error']['code'] == -32002
+                assert replies[1]['result']['serverInfo']['name'] == 'pipelark'
+                assert {t['name'] for t in replies[2]['result']['tools']} == {'search', 'execute'}
+                result = replies[3]['result']
+                assert result.get('isError', False) == fail, (action, result)
+                return None if fail else json.loads(result['content'][0]['text'])
+            yield cli, mcp, bridge
         finally:
             proc.terminate()
             proc.wait(timeout=5)
@@ -84,11 +106,12 @@ def wait(check):
 
 def exercise():
     pipeline = 'daily_sales'
-    with TemporaryDirectory() as tmp, server(Path(tmp), 'default') as (cli, mcp):
+    with TemporaryDirectory() as tmp, server(Path(tmp), 'default') as (cli, mcp, bridge):
         mcp('runs.start', pipeline, fail=True)
+        bridge('runs.start', pipeline, fail=True)
         assert not cli('runs.history')['events']
-    with TemporaryDirectory() as tmp, server(Path(tmp), 'team') as (cli, mcp):
-        for request in [cli, mcp]:
+    with TemporaryDirectory() as tmp, server(Path(tmp), 'team') as (cli, mcp, bridge):
+        for request in [cli, mcp, bridge]:
             assert not request('runs.active')['runs']
             assert request('pipelines.plan', pipeline)['pipeline'] == pipeline
             request('runs.status', 'other', fail=True)
@@ -101,7 +124,7 @@ def exercise():
             request('git.sync', fail=True)
             request('blocks.show', pipeline, input={'block':'orders'}, fail=True)
     print('Default MCP run denial and team scope passed')
-    with TemporaryDirectory() as tmp, server(Path(tmp), 'operator') as (cli, mcp):
+    with TemporaryDirectory() as tmp, server(Path(tmp), 'operator') as (cli, mcp, bridge):
         aliases = cli('connections.list')
         assert aliases == mcp('connections.list')
         assert aliases['connections'] == [dict(name='internal',driver='postgresql',reuse=True,can_check=True)]
@@ -126,7 +149,7 @@ def exercise():
         if Path('/.dockerenv').exists():
             public = mcp('ssh.generate', input={'name':'probe'})
             assert cli('ssh.list')['keys'] == [public] and 'PRIVATE' not in str(public)
-        for submit, observe in [(cli, mcp), (mcp, cli)]:
+        for submit, observe in [(cli, mcp), (mcp, cli), (bridge, cli), (mcp, bridge)]:
             submit('runs.start', 'slow', fail=True, code='unexpected')
             run = submit('runs.start', 'slow', parameters={'seconds':15})
             wait(lambda: any(r['stalled'] and r['partition'] == run['partition']

@@ -19,6 +19,23 @@ Enable [Studio actions](#studio-actions) for an agent that needs to run pipeline
 With [team access](teams.md), set the client's Authorization header to
 `Bearer <token>`. Never put the token in the URL. Keep the endpoint local. It shares Pipe Studio's trust boundary.
 
+## Connect a stdio client to the running Studio
+
+On main after Beta 4, a client that only supports stdio can connect to
+the same Studio instance. Start Studio first, then configure the client.
+
+```json
+{"mcpServers":{"pipelark":{"command":"pipelark","args":["mcp","--studio"]}}}
+```
+
+The bridge posts to `http://127.0.0.1:7788/mcp`. Set
+`PIPELARK_STUDIO_PORT` in the client environment for another local port.
+For team access, point `PIPELARK_TOKEN_FILE` at a private file containing
+the agent's bearer token. It is read for every request. Configure action
+permissions on the Studio server. The bridge uses its project, history
+and access policy. It never starts a local project or retries an operation
+if Studio becomes unavailable. Check run state before submitting again.
+
 ## Optional stdio client
 
 Run `./install.sh --native` from the checkout. Set `PIPELARK_PYTHON` to
@@ -87,7 +104,7 @@ Use trusted local clients only. A subprocess shares the service OS identity.
 ## Studio actions
 
 From Beta 4, start native Studio with `PIPELARK_MCP_OPERATE=1`
-to enable structured operations on the HTTP endpoint. Stdio has no live
+to enable structured operations on the HTTP endpoint. The standalone `mcp PROJECT` command has no live
 controller. Keep the endpoint private and give the agent its own team token.
 A run can invoke trusted code with external side effects. A scheduled run
 can do that later, even after the client disconnects.
@@ -192,6 +209,8 @@ from `pipelark agent-config`.
 ```sh
 uv run --isolated --no-project --no-config --no-cache --python 3.11 --with mcp==1.30.0 python -B tests/stress_client.py
 ```
+
+Append `--studio` to the Python command to exercise the stdio bridge with a temporary loopback Studio.
 
 For HTTP, use a local Studio image tagged `pipelark:stress75`. The host stages
 Linux wheels in a temporary directory. Both client and server run inside the

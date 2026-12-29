@@ -21,7 +21,11 @@ enum Transport {
     Code(Option<Access>, crate::runs::Runs),
 }
 
-async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Option<Value> {
+async fn respond(
+    project: Option<&Project>,
+    transport: &mut Transport,
+    line: &str,
+) -> Option<Value> {
     let Ok(request) = serde_json::from_str::<Value>(line) else {
         return Some(error(&Value::Null, -32700, "Parse error"));
     };
@@ -42,6 +46,27 @@ async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Op
         return Some(error(id, -32602, "Expected a params object"));
     }
     let params = &request["params"];
+    if matches!(transport, Transport::Stdio { initialized: false })
+        && !matches!(request["method"].as_str(), Some("initialize" | "ping"))
+    {
+        return Some(error(id, -32002, "Server not initialized"));
+    }
+    let Some(project) = project else {
+        let Ok(reply) = crate::studio_client::mcp(&request).await else {
+            return Some(error(
+                id,
+                -32000,
+                "Check Studio, port and token. Verify the operation before retrying.",
+            ));
+        };
+        if reply["jsonrpc"] != "2.0" || reply["id"] != *id {
+            return Some(error(id, -32603, "Unexpected Studio response"));
+        }
+        if request["method"] == "initialize" && reply.get("result").is_some() {
+            *transport = Transport::Stdio { initialized: true };
+        }
+        return Some(reply);
+    };
     let runs = match &*transport {
         Transport::Code(_, r) => Some(r),
         _ => None,
@@ -66,16 +91,6 @@ async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Op
                 "serverInfo": {"name": "pipelark", "version": env!("CARGO_PKG_VERSION")}
             })
         }
-        _ if matches!(
-            transport,
-            Transport::Stdio {
-                initialized: false,
-                ..
-            }
-        ) =>
-        {
-            return Some(error(id, -32002, "Server not initialized"));
-        }
         "tools/list" => crate::code_mode::tools(studio),
         "tools/call" => match crate::code_mode::call(project, access, runs, params).await {
             Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
@@ -86,12 +101,12 @@ async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Op
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
 
-pub async fn serve(project: Project) -> anyhow::Result<()> {
+pub async fn serve(project: Option<Project>) -> anyhow::Result<()> {
     let mut input = BufReader::new(io::stdin()).lines();
     let mut output = io::stdout();
     let mut transport = Transport::Stdio { initialized: false };
     while let Some(line) = input.next_line().await? {
-        if let Some(response) = respond(&project, &mut transport, &line).await {
+        if let Some(response) = respond(project.as_ref(), &mut transport, &line).await {
             output.write_all(format!("{response}\n").as_bytes()).await?;
             output.flush().await?;
         }
@@ -127,7 +142,7 @@ pub async fn http(
     }
     let access = access.map(|a| a.0);
     let mut transport = Transport::Code(access, runs);
-    match respond(&project, &mut transport, &body).await {
+    match respond(Some(&project), &mut transport, &body).await {
         None => StatusCode::ACCEPTED.into_response(),
         Some(value) if matches!(value["error"]["code"].as_i64(), Some(-32700 | -32600)) => {
             (StatusCode::BAD_REQUEST, Json(value)).into_response()

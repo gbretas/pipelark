@@ -78,6 +78,16 @@ pub async fn run(args: &[String]) -> Result<()> {
     if let [id] = rest {
         fields.insert("pipeline".into(), Value::from(*id));
     }
+    let result = post("/api/operate", &Value::Object(fields)).await?;
+    println!("{result:#}");
+    Ok(())
+}
+
+pub async fn mcp(request: &Value) -> Result<Value> {
+    post("/mcp", request).await
+}
+
+async fn post(path: &str, payload: &Value) -> Result<Value> {
     let port = env::var_os("PIPELARK_STUDIO_PORT").unwrap_or_else(|| "7788".into());
     let port = port
         .to_str()
@@ -85,8 +95,9 @@ pub async fn run(args: &[String]) -> Result<()> {
         .and_then(|s| s.parse::<NonZeroU16>().ok())
         .context("PIPELARK_STUDIO_PORT must be a number from 1 to 65535")?;
     let host = format!("127.0.0.1:{port}");
-    let mut request = Request::post(format!("http://{host}/api/operate"))
+    let mut request = Request::post(format!("http://{host}{path}"))
         .header(header::HOST, host)
+        .header(header::ACCEPT, "application/json, text/event-stream")
         .header("X-Pipelark", "studio")
         .header(header::CONTENT_TYPE, "application/json");
     if let Some(path) = env::var_os("PIPELARK_TOKEN_FILE") {
@@ -100,14 +111,10 @@ pub async fn run(args: &[String]) -> Result<()> {
         bearer.set_sensitive(true);
         request = request.header(header::AUTHORIZATION, bearer);
     }
-    let request = request.body(Body::from(serde_json::to_vec(&fields)?))?;
-    let result = tokio::time::timeout(Duration::from_secs(90), send(request))
+    let request = request.body(Body::from(serde_json::to_vec(payload)?))?;
+    tokio::time::timeout(Duration::from_secs(90), send(request))
         .await
-        .context(
-            "Pipe Studio timed out after 90 seconds. Check the operation before retrying.",
-        )??;
-    println!("{result:#}");
-    Ok(())
+        .context("Pipe Studio timed out after 90 seconds. Check the operation before retrying.")?
 }
 
 async fn send(request: Request<Body>) -> Result<Value> {

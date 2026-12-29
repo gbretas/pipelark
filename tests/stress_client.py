@@ -19,9 +19,25 @@ from mcp.client.streamable_http import streamable_http_client
 
 
 @asynccontextmanager
-async def connect(root, env, http):
-    if not http:
-        binary = Path(__file__).resolve().parents[1] / 'target/release/pipelark'
+async def connect(root, env, mode):
+    binary = Path(os.environ.get('PIPELARK_BIN', Path(__file__).resolve().parents[1] / 'target/release/pipelark')).resolve()
+    if mode == ['--studio']:
+        env['PIPELARK_BIND'] = '127.0.0.1:0'
+        server = await asyncio.create_subprocess_exec(
+            binary, 'serve', root, env=env, stderr=asyncio.subprocess.PIPE)
+        try:
+            line = await asyncio.wait_for(server.stderr.readline(), 5)
+            assert b'Pipe Studio ready' in line, line
+            env['PIPELARK_STUDIO_PORT'] = line.decode().strip().rsplit(':', 1)[1]
+            entry = StdioServerParameters(command=str(binary), args=['mcp', '--studio'], env=env)
+            async with stdio_client(entry) as streams:
+                yield streams
+        finally:
+            if server.returncode is None:
+                server.terminate()
+            await server.wait()
+        return
+    if not mode:
         config = subprocess.check_output([binary, 'agent-config', root], env=env, timeout=5)
         entry = json.loads(config)['mcpServers']['pipelark']
         entry['env'].update(env)
@@ -29,6 +45,8 @@ async def connect(root, env, http):
             yield streams
         return
 
+    if mode != ['--http']:
+        raise ValueError('Expected --studio or --http')
     if not Path('/.dockerenv').exists() or os.listdir('/sys/class/net') != ['lo']:
         raise RuntimeError('HTTP requires docker run --rm --network none')
     server = await asyncio.create_subprocess_exec(
@@ -182,7 +200,7 @@ async def exercise(client, root, state):
         raise AssertionError(failed)
 
 
-async def main(home, http):
+async def main(home, mode):
     root, state = home / 'agent project', home / 'state'
     root.mkdir()
     (root / 'metadata.yaml').write_text('toolchains: {go: "1.23.0", rust: "1.85.0"}')
@@ -202,11 +220,11 @@ blocks:
         folder.mkdir(parents=True)
         (folder / 'metadata.yaml').write_text(metadata)
     env = dict(HOME=str(home), PATH=os.environ['PATH'], PIPELARK_STATE_DIR=str(state))
-    async with connect(root, env, http) as streams:
+    async with connect(root, env, mode) as streams:
         async with ClientSession(*streams, read_timeout_seconds=timedelta(seconds=8)) as client:
             await exercise(client, root, state)
 
 
 if __name__ == '__main__':
     with TemporaryDirectory() as tmp:
-        asyncio.run(main(Path(tmp).resolve(), sys.argv[1:] == ['--http']))
+        asyncio.run(main(Path(tmp).resolve(), sys.argv[1:]))

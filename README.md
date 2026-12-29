@@ -191,6 +191,9 @@ and `pipelines/`.
 Open **Connect agent · MCP** in Pipe Studio. Copy `http://127.0.0.1:7788/mcp`
 into a local MCP client using **Streamable HTTP**. The endpoint starts and
 stops with Pipe Studio and reads the same project. No second process is needed.
+For stdio-only clients, builds after Beta 4 include a
+[local bridge](docs/agents.md#connect-a-stdio-client-to-the-running-studio)
+via `pipelark mcp --studio`.
 
 [Code Mode](docs/agents.md#code-mode) exposes only `search` and `execute`.
 Run `pipelark agent-config` to print the client JSON. Agents can filter

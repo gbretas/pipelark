@@ -23,7 +23,7 @@ Pipelines and runs
   runs list              Show the last 50 run events
 
 Agents
-  mcp                    Start the MCP server on stdio
+  mcp                    Start stdio MCP (use --studio for live operations)
   agent-config           Print an MCP client configuration (Code Mode by default)
 
 Options
@@ -233,7 +233,11 @@ fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> 
             "Fetch and fast-forward a clean, dedicated checkout.",
             " main",
         ),
-        "mcp" => ("", "Start MCP Code Mode on stdio.", " --cwd ./sales-demo"),
+        "mcp" => (
+            "",
+            "Start MCP Code Mode on stdio. Use mcp --studio to connect to running Pipe Studio.",
+            " --cwd ./sales-demo",
+        ),
         "agent-config" => (
             "",
             "Print the Pipe Studio Code Mode URL by default. Pass a project for stdio.",

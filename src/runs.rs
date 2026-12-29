@@ -249,15 +249,15 @@ pub fn admit(
         },
     );
     let live = runs.live(&id);
-    if let Some(ref shared) = live {
-        if Live::write(&shared.0, &latest[&id]).is_err() {
-            latest.remove(&id);
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Cannot share live progress",
-            )
-                .into_response();
-        }
+    if let Some(ref shared) = live
+        && Live::write(&shared.0, &latest[&id]).is_err()
+    {
+        latest.remove(&id);
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Cannot share live progress",
+        )
+            .into_response();
     }
     drop(latest);
     let accepted = Json(
@@ -292,9 +292,11 @@ pub fn admit(
         let execution = project.execute(
             &id,
             blocks,
-            &partition,
-            scheduled_minute,
-            overrides,
+            crate::RunInput {
+                partition: &partition,
+                scheduled_minute,
+                overrides,
+            },
             async {
                 if let Some(ref shared) = live {
                     tokio::select! {
