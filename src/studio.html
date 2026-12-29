@@ -822,6 +822,7 @@ pipelark dev --cwd sales-demo</textarea>
           <button class="primary">Save alerts</button>
         </form>
         <dl id="channels" hidden></dl>
+        <div id="exhaustedAlerts"></div>
         <p>Set <code>PIPELARK_ALERTS_FILE</code> to a private JSON file outside the workspace. Configure SMTP and Twilio on the controller. Passwords and tokens stay in separate files.</p>
         <a href="https://github.com/gbretas/pipelark/blob/main/docs/alerts.md" target="_blank" rel="noopener noreferrer">SMTP and SMS setup ↗</a>
       </section>
@@ -1752,6 +1753,7 @@ async function loadConnections(panel = true) {
 }
 async function loadDelivery() {
   const hint = $('deliveryHint'), form = $('deliveryForm');
+  $('exhaustedAlerts').replaceChildren();
   form.hidden = $('channels').hidden = true;
   hint.textContent = '';
   $('deliveryState').textContent = '';
@@ -1770,6 +1772,26 @@ async function loadDelivery() {
       'Delivery queue':data.queue ? data.queue.pending + ' pending · ' + data.queue.failed + ' exhausted' : 'Unavailable'});
     form.hidden = $('channels').hidden = false;
     $('deliveryState').textContent = 'Workspace-wide';
+    for (const alert of data.queue?.exhausted ?? []) {
+      const row = element('div','row spread');
+      const channels = [alert.smtp && 'Email', alert.sms && 'SMS'].filter(Boolean).join(' + ');
+      const label = alert.pipeline + ' · ' + alert.state + ' · ' + alert.partition + (alert.block ? ' · ' + alert.block : '');
+      const retry = element('button','ghost',alert.same_destination ? 'Retry ' + channels : 'Destination changed');
+      retry.disabled = !alert.same_destination || recovering();
+      retry.onclick = async () => {
+        if (!confirm('Retry ' + channels + ' for ' + label + '? Check provider receipts first. This may duplicate a notification.')) return;
+        retry.disabled = true;
+        try {
+          await api('/api/operate','POST',JSON.stringify({action:'alerts.retry',input:{id:alert.id}}));
+          await loadDelivery();
+          hint.textContent = 'Notification queued. The pipeline was not restarted.';
+        } catch(e) { hint.textContent = e.message; retry.disabled = false; }
+      };
+      const title = element('span','',label);
+      title.style.overflowWrap = 'anywhere';
+      row.append(title,retry);
+      $('exhaustedAlerts').append(row);
+    }
   } catch(e) { hint.textContent = e.message; }
 }
 $('deliveryForm').onsubmit = async e => {

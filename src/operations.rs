@@ -67,6 +67,8 @@ enum Action {
     Probe { alias: String },
     #[serde(rename = "alerts.get")]
     Alerts {},
+    #[serde(rename = "alerts.retry")]
+    RetryAlert { input: RetryInput },
     #[serde(rename = "alerts.set")]
     UpdateAlerts { input: crate::alerts::Update },
     #[serde(rename = "ssh.list")]
@@ -82,6 +84,12 @@ enum Action {
 pub fn operate() -> bool {
     env::var("PIPELARK_MCP_OPERATE").as_deref() == Ok("1")
 }
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetryInput {
+    id: String,
+}
+
 pub fn admin() -> bool {
     env::var("PIPELARK_MCP_ADMIN").as_deref() == Ok("1")
         && env::var_os("PIPELARK_ACCESS_FILE").is_none()
@@ -144,6 +152,7 @@ pub async fn call(
         Connections {}
         | Probe { .. }
         | Alerts {}
+        | RetryAlert { .. }
         | UpdateAlerts { .. }
         | Keys {}
         | Generate { .. }
@@ -224,6 +233,7 @@ pub async fn call(
         Connections {} => return crate::connections::list(),
         Probe { alias } => return crate::connections::check(&state.0.0, &alias).await,
         Alerts {} => crate::alerts::settings(state).await,
+        RetryAlert { input } => return crate::alerts::retry(&state.0.0, &input.id),
         UpdateAlerts { input } => crate::alerts::save(state, Json(input))
             .await
             .into_response(),
