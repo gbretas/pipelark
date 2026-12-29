@@ -12,8 +12,8 @@ def docker(*args, stdin=None, check=True):
                           check=check, timeout=20)
 
 
-def wait(predicate):
-    end = time.monotonic() + 15
+def wait(predicate, timeout=15):
+    end = time.monotonic() + timeout
     while time.monotonic() < end:
         if result := predicate():
             return result
@@ -58,7 +58,7 @@ chown -R 1000:1000 /state /workspace /sink /home/pipelark/.ssh
     seed = dict(enabled=True, hold_on_failure=True, days=list(range(7)), times=['00:00'],
                 parameters={}, last=minute+1, queue=dict(checked_through=minute+1,
                 pending=[minute, minute+1]))
-    loader = '''@data_loader
+    loader = f'''@data_loader
 def orders(*, execution_partition):
     import os, sqlite3, time
     assert 'SSH_CONNECTION' in os.environ
@@ -67,8 +67,12 @@ def orders(*, execution_partition):
         db.execute('INSERT INTO deliveries VALUES (?)', (execution_partition,))
         first = db.execute('SELECT COUNT(*) FROM deliveries').fetchone()[0] == 1
     if first:
-        time.sleep(60)
-    return {'orders':[{'customer':'A','amount':42}]}
+        time.sleep(20)
+        with sqlite3.connect('/sink/out.db') as db:
+            db.execute('INSERT INTO deliveries VALUES (?)', (execution_partition,))
+    elif {loss == 'network'}:
+        time.sleep(14)
+    return {{'orders':[{{'customer':'A','amount':42}}]}}
 '''
     docker('exec', '-i', '-u', '1000', anchor, 'sh', '-eu', stdin=f"""
 umask 077
@@ -121,7 +125,10 @@ with sqlite3.connect('file:/sink/out.db?mode=ro', uri=True) as db:
     first = wait(rows)
     assert len(first) == 1 and cli('runs.status')['partition'] == first[0]
     began = time.monotonic()
-    docker('kill', {'web': web, 'executor': executor_id, 'scheduler': scheduler}[loss])
+    if loss == 'network':
+        docker('network', 'disconnect', network, executor_id)
+    else:
+        docker('kill', {'web': web, 'executor': executor_id, 'scheduler': scheduler}[loss])
     if loss == 'web':
         web = start('web')
         wait(lambda: docker('exec', web, 'pipelark', 'studio', 'runs.active', check=False).returncode == 0)
@@ -130,15 +137,23 @@ with sqlite3.connect('file:/sink/out.db?mode=ro', uri=True) as db:
         assert queue()['review_minute'] is None
         cli('runs.start', reject=True)
         cli('runs.stop', partition=first[0])
-    wait(lambda: queue()['review_minute'] == minute)
+    if loss == 'network':
+        cli('runs.start', reject=True)
+    wait(lambda: queue()['review_minute'] == minute, timeout=22)
     detection = time.monotonic() - began
+    if loss == 'network':
+        time.sleep(max(0, 22 - detection))
+        print(f'network: after 22s state={cli("runs.status")["state"]}, deliveries={len(rows())}', flush=True)
+        assert rows() == first, 'Disconnected worker committed a second write'
+        assert queue()['review_minute'] == minute
+        docker('network', 'connect', '--alias', 'worker', network, executor_id)
     state = cli('runs.status')['state']
-    assert state == {'web':'cancelled', 'executor':'failed', 'scheduler':'unknown'}[loss], state
+    assert state == {'web':'cancelled', 'executor':'failed', 'scheduler':'unknown', 'network':'failed'}[loss], state
     cli('runs.start', reject=True)
     if loss == 'scheduler':
         # Fence any orphaned remote process before reconciling the sink.
         docker('stop', '-t', '1', executor_id)
-    if loss != 'web':
+    if loss in ('executor', 'scheduler'):
         start('executor')
     if loss == 'scheduler':
         start('scheduler')
@@ -147,7 +162,7 @@ with sqlite3.connect('file:/sink/out.db?mode=ro', uri=True) as db:
     settings = cli('schedules.get')['settings']
     cli('schedules.set', dict(settings, acknowledge_minute=minute+1), reject=True)
     cli('schedules.set', dict(settings, acknowledge_minute=minute))
-    wait(lambda: cli('runs.status')['state'] == 'completed')
+    wait(lambda: cli('runs.status')['state'] == 'completed', timeout=25)
     final = rows()
     assert len(set(final)) == len(final) == 2 and final[:1] == first
     assert final[1] == cli('runs.status')['partition']
@@ -165,6 +180,6 @@ with sqlite3.connect('file:/sink/out.db?mode=ro', uri=True) as db:
 if __name__ == '__main__':
     if not __debug__ or len(sys.argv) != 3:
         raise SystemExit('Run with STUDIO_IMAGE EXECUTOR_IMAGE and assertions enabled')
-    for loss in ('web', 'executor', 'scheduler'):
+    for loss in ('web', 'executor', 'scheduler', 'network'):
         with ExitStack() as cleanup:
             exercise(*sys.argv[1:], loss, cleanup)

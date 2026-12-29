@@ -291,17 +291,36 @@ impl Project {
                     replies.next_line().await?.as_deref() == Some("ready"),
                     "Python worker initialization failed. See terminal for details."
                 );
+                if remote.is_some() {
+                    input.write_all(b"!watch\n").await?;
+                    ensure!(
+                        replies.next_line().await?.as_deref() == Some("watching"),
+                        "Remote executor lacks heartbeat support. Upgrade the worker before running."
+                    );
+                }
                 Ok::<(), anyhow::Error>(())
             })
             .await
             .context("Worker startup timed out after 60s")??;
+            let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(2));
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             for block in blocks {
                 let command = format!("{}\n", serde_json::to_string(&block.uuid)?);
                 let wait_for_block = async {
                     input.write_all(command.as_bytes()).await?;
                     loop {
-                        let event = replies.next_line().await?.with_context(|| {
-                            format!("Block {} failed. See terminal for details.", block.uuid)
+                        let event = tokio::select! {
+                            line = replies.next_line() => line?,
+                            _ = heartbeat.tick(), if remote.is_some() => {
+                                input.write_all(b"!ping\n").await?;
+                                continue;
+                            }
+                        }.with_context(|| {
+                            if remote.is_some() {
+                                format!("Remote block {} ended without confirmation. Check the executor and destination before retrying.", block.uuid)
+                            } else {
+                                format!("Block {} failed. See terminal for details.", block.uuid)
+                            }
                         })?;
                         if event == "done" {
                             progress(&block.uuid, BlockEvent::Completed);
@@ -428,13 +447,22 @@ async fn remote_worker(
             }
         }
     });
+    let mut watching = false;
     loop {
         tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(8)), if watching => {
+                bail!("Controller heartbeat expired. Check the destination before retrying.");
+            }
             status = worker.wait() => {
                 ensure!(status?.success(), "Remote worker failed");
                 return Ok(());
             }
             command = rx.recv() => match command.as_deref() {
+                Some("!watch") => {
+                    watching = true;
+                    println!("watching");
+                }
+                Some("!ping") if watching => (),
                 Some("!finish") => {
                     drop(pipe);
                     let status=tokio::time::timeout(std::time::Duration::from_secs(30),worker.wait())
@@ -453,6 +481,7 @@ async fn remote_worker(
                     pipe.write_all(line.as_bytes()).await?;
                     pipe.write_all(b"\n").await?;
                 }
+                None if watching => bail!("Lost controller connection"),
                 None => {
                     drop(pipe);
                     let status = tokio::time::timeout(std::time::Duration::from_secs(2), worker.wait()).await

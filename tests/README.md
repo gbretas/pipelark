@@ -157,6 +157,13 @@ unknown outcome. In that case the exercise explicitly stops the old executor
 before allowing review. Each case verifies the hold, stale acknowledgment
 rejection, two distinct deliveries, schedule minutes and event history.
 
+The fourth case disconnects the executor from the test network without
+stopping its container. The first block tries a second SQLite insert after
+20 seconds. The test checks that the disconnected worker cannot reach it,
+reconnects the same executor and acknowledges the exact held minute. The
+next block stays quiet for 14 seconds, longer than the heartbeat deadline,
+and must still finish with a healthy controller.
+
 ### ECS roles
 
 Build an executor image locally and run the template commands in a single

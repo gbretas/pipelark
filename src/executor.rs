@@ -83,6 +83,8 @@ pub fn command(
         "-S",
         "none",
         "-oBatchMode=yes",
+        "-oServerAliveInterval=3",
+        "-oServerAliveCountMax=3",
         "-oPreferredAuthentications=publickey",
         "-oStrictHostKeyChecking=yes",
         "-oVerifyHostKeyDNS=no",

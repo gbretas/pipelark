@@ -114,6 +114,31 @@ separate accounts and controllers for projects that do not trust each other.
   queries and committed writes can survive a stop. Stopping a process does
   not roll back a transaction that already committed.
 
+### Lost controller connection
+
+On main after Beta 8, upgrade the **executors first**. Pause schedules and
+drain active runs before switching versions. The new controller requires
+a heartbeat acknowledgment after Python initialization and before sending
+the first block. A Beta 8 executor cannot provide it. An older controller
+can use an updated worker without activating heartbeat monitoring. Roll
+back the controller first if necessary.
+
+While awaiting a block result, the controller sends a heartbeat every two
+seconds through the existing SSH connection. The executor supervisor ends
+the supervised process group after eight seconds without a command or
+heartbeat. A quiet Python block can continue as long as the controller
+keeps sending heartbeats. These timers assume the supervisor can run.
+A suspended VM or delayed packets can change the actual detection time.
+
+The SSH client also uses a three-second server check interval with three
+missed responses allowed. The bundled SSH server uses the matching client
+checks. A custom SSH daemon has its own settings. The controller may report
+failure at a different time than the worker stops. **Failure is not proof
+that the destination is unchanged.** Keep [review after failure](teams.md#manage-a-local-schedule)
+enabled for scheduled writes. Check the original worker, partition and
+destination before acknowledging a hold or starting a replacement. Use
+destination-side transactions and idempotency for writes that can overlap.
+
 ## One controller and three worker services
 
 [Pool Compose](../deploy/pool.compose.yaml) uses two targets of the same
