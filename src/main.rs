@@ -47,7 +47,14 @@ impl Project {
         eprintln!("Running {id} in {partition}");
         let mut worker = self
             .python()
-            .args(["-c", include_str!("../worker.py")])
+            .args([
+                "-c",
+                concat!(
+                    include_str!("../secret_files.py"),
+                    "\n",
+                    include_str!("../worker.py")
+                ),
+            ])
             .arg(&self.root)
             .args([id, partition])
             .stdin(Stdio::piped())

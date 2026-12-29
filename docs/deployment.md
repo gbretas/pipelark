@@ -77,3 +77,12 @@ local Compose override to mount a dedicated SSH directory read-only at
 `/home/pipelark/.ssh`. Provide a repository-scoped read-only deploy key and
 verified `known_hosts` entries readable by the container user. Keep credentials
 outside both repositories. Project code can read files mounted into the service.
+
+## Credentials
+
+Keep the original SDK identity or provide read-only secret mounts through a
+local Compose override. For blocks that require an environment variable,
+`PIPELARK_SECRET_FILES` maps its name to an absolute path in the container.
+See [credential handling](../.agents/skills/migrate-mage/references/credentials.md)
+for the supported sources, environment visibility and rotation behavior.
+Never pass a secret value as a Docker build argument or pipeline variable.

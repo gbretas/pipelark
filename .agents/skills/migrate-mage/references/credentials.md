@@ -62,3 +62,21 @@ and read access. Never substitute a static key.
    prior Mage state. Use a private override for explicit service environment
    or `env_file` and read-only credential mounts readable by UID 1000.
    Use container paths outside the checkout for snapshot runs.
+
+## Adapt a mounted secret to an environment lookup
+
+When the original block expects an environment variable and the deployment
+uses Vault Agent, a secrets-store volume or another file injector, pass an
+explicit map of variable names to absolute runtime paths. For example,
+
+```sh
+export PIPELARK_SECRET_FILES='{"WAREHOUSE_PASSWORD":"/run/secrets/warehouse_password"}'
+```
+
+Use a read-only mount outside the project. The Python bootstrap reads each
+UTF-8 file at process startup, strips one trailing line ending and refuses
+empty values, invalid names or existing variables. No values go into the
+command line. Both the server and its subprocesses can see these variables.
+A new Pipelark run reads fresh files. Restart the editor to refresh its
+environment after rotation. For certificates and clients that accept a
+filename, pass the path directly using the original SDK configuration.

@@ -79,7 +79,15 @@ pub async fn serve(project: Project) -> Result<()> {
     let ready = startup.path().join("ready");
     let mut mage = project
         .python()
-        .args(["-c", include_str!("../server.py"), "start"])
+        .args([
+            "-c",
+            concat!(
+                include_str!("../secret_files.py"),
+                "\n",
+                include_str!("../server.py")
+            ),
+            "start",
+        ])
         .env("PIPELARK_INTERNAL_TOKEN", &token)
         .env("PIPELARK_READY_FILE", &ready)
         .env("MAGE_PUBLIC_HOST", format!("http://{PUBLIC}"))

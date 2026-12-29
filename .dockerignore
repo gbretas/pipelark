@@ -1,6 +1,7 @@
 **
 !Cargo.toml
 !Cargo.lock
+!secret_files.py
 !server.py
 !worker.py
 !src/
