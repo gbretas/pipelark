@@ -54,7 +54,8 @@ def exercise(home):
         original=api(path)[1]['code']
         with ThreadPoolExecutor(8) as pool:
             codes=list(pool.map(lambda i:api(path,'PUT',dict(original=original,code=original+f'# {i}'))[0], range(48)))
-        assert codes.count(204)==1 and api(path)[1]['code']==original+f'# {codes.index(204)}'
+        assert codes.count(200)==1 and set(codes)<={200,409,422},codes
+        assert api(path)[1]['code']==original+f'# {codes.index(200)}'
         print('72 PASS 48 competing saves, winner persisted')
         for i in range(20):
             assert api('api/create','POST',dict(pipeline=f'invalid{i}',language='sql'))[0]==422

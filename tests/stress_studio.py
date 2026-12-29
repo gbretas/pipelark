@@ -65,7 +65,8 @@ def exercise(home):
         original=request(path)['code']
         change=dict(original=original,code=original+'\n')
         request(path,'PUT',change,readonly,403)
-        request(path,'PUT',change,expected=204)
+        assert request(path,'PUT',change)=={'revision':None,'saved':True}
+        assert request(path)['code']==change['code']
         for _ in range(20):
             request(path,'PUT',change,expected=422)
         print('22 permission and 20 stale saves',flush=True)
@@ -77,7 +78,8 @@ def exercise(home):
 
         for id in ids[:4]:
             path=f'/api/block/{id}/load_{id}'
-            request(path,'PUT',dict(original=request(path)['code'],code='import time\n@data_loader\ndef f():\n    time.sleep(1)\n    return 1\n'),expected=204)
+            saved=request(path,'PUT',dict(original=request(path)['code'],code='import time\n@data_loader\ndef f():\n    time.sleep(1)\n    return 1\n'))
+            assert saved=={'revision':None,'saved':True}
         for i,expected in [(0,202),(0,409),(1,202),(2,202),(3,409)]:
             request('/_pipelark/run/pipe'+str(i),'POST',{},expected=expected,action='run')
         status=lambda i: request('/_pipelark/status/pipe'+str(i))
