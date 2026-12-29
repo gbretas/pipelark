@@ -125,6 +125,19 @@ def exercise(home, number):
         for b in doc['blocks']:
             del b['language']
             b['all_upstream_blocks_executed'] = True
+        save()
+        loader = root / 'data_loaders/inventory.py'
+        exporter = root / 'data_exporters/publish.py'
+        config = 'from mage_ai.io.config import ConfigFileLoader\n'
+        sources = {path: path.read_text() for path in (loader, exporter)}
+        loader.write_text(config + 'from mage_ai.io.bigquery import BigQuery\n' + sources[loader])
+        exporter.write_text(config + sources[exporter])
+        findings = json.loads(cli('pipelines', 'check', '--cwd', root, '--json'))['source_issues']
+        reasons = {issue['block']: issue['reason'] for issue in findings[folder.name]}
+        assert 'driver bigquery' in reasons['inventory'] and 'PIPELARK_CONNECTIONS' in reasons['inventory']
+        assert 'PIPELARK_SECRET_FILES' in reasons['publish'] and 'SQL' not in reasons['publish']
+        for path, text in sources.items():
+            path.write_text(text)
         doc['blocks'].reverse()
         port()
         return 'legacy implicit Python, reverse ETL, guarded decorators and output check'

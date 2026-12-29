@@ -33,6 +33,12 @@ to change schedules, deploy, run blocks or write to external destinations.
    runtime configuration. Inventory provider, delivery mechanism and identity
    only. Never paste secret values, decoded tokens, credentials or raw config
    into reports, logs, Git, build layers or chat.
+   Trace each `ConfigFileLoader` profile to its consumer. A notification
+   exporter might only need a secret reference and a destination parameter.
+   For a SQL reader, map its driver and connection alias and verify the output
+   shape. A reader returning multiple DataFrames may need an explicit Python
+   conversion from SQL rows. For time-based reports, replay a delayed partition
+   and a missing key separately from a confirmed zero before enabling alerts.
 4. Group pipelines by what can move now, what still needs Mage, and what
    needs access or configuration. Include schedules, trigger arguments,
    timezone, retry policy, sensors, external dependencies, downstream writes

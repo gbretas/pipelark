@@ -257,6 +257,9 @@ def check_python(path, block):
         ]
         if not dependencies:
             raise
+        if dependencies == ['ConfigFileLoader']:
+            return ('Mage ConfigFileLoader. Move non-secret settings to run variables and '
+                    'map credentials through PIPELARK_SECRET_FILES. Review the client that uses this profile.')
         return (f'Mage {", ".join(dependencies)}. Move queries to Pipelark SQL blocks. '
                 'Set configuration.connection to an alias in PIPELARK_CONNECTIONS.')
 
