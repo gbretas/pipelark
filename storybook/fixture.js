@@ -46,7 +46,7 @@ window.fetch = async (path, options = {}) => {
   if (path === '/api/history') return json({events});
   if (path === '/api/runs/active') return json({runs:[run],now_ms:now,stall_seconds:60});
   if (path.startsWith('/api/schedule/')) return json({
-    zone:'UTC', settings:{enabled:true, times:['06:00'], days:[1,2,3,4,5], parameters:{}, revision:1},
+    zone:'UTC', settings:{enabled:true, hold_on_failure:scenario === 'review', times:['06:00'], days:[1,2,3,4,5], parameters:{}, revision:1},
     queue:{depth:scenario === 'review' ? 2 : 0,review_minute:scenario === 'review' ? 29976000 : null}
   });
   return new Response('No sample for this request.', {status:404});

@@ -53,6 +53,8 @@ struct Queue {
 pub struct Schedule {
     #[serde(default, skip_serializing)]
     acknowledge_minute: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hold_on_failure: Option<bool>,
     enabled: bool,
     times: Vec<String>,
     days: Vec<i32>,
@@ -331,13 +333,13 @@ impl Store {
         eprintln!("Cannot clear scheduled start for {id} at minute {minute}. Check History");
     }
 
-    pub fn defaults(&self, id: &str) -> Map<String, Value> {
+    pub fn defaults(&self, id: &str) -> (Map<String, Value>, bool) {
         self.state
             .lock()
             .unwrap()
             .entries
             .get(id)
-            .map(|s| s.parameters.clone())
+            .map(|s| (s.parameters.clone(), s.hold_on_failure.unwrap_or(false)))
             .unwrap_or_default()
     }
     #[cfg(unix)]
@@ -574,6 +576,7 @@ pub async fn settings(
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
         }
+        s.hold_on_failure = s.hold_on_failure.or(current.hold_on_failure);
         s.last = current.last;
         s.queue = current.queue;
         if reset {

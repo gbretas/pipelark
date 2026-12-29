@@ -682,6 +682,8 @@ pipelark dev --cwd sales-demo</textarea>
   <form id="scheduleForm">
     <div class="row spread"><h2 id="scheduleTitle">Schedule</h2><label class="row"><input id="enabled" type="checkbox"> Active</label></div>
     <p id="scheduleInfo"></p>
+    <label class="row"><input id="holdOnFailure" type="checkbox"> Require review after failure or cancellation</label>
+    <small>Hold later starts until you check the destination and confirm review. Applies to scheduled runs.</small>
     <label>Repeat on</label><div id="weekdays"></div>
     <div class="row spread"><label>Start times</label><button type="button" id="addTime">+ Add time</button></div>
     <div id="times"></div>
@@ -2186,6 +2188,7 @@ $('scheduleDialog').onclose = () => loadSchedule(current, true);
 $('scheduleEdit').onclick = () => {
   $('scheduleInfo').textContent = current.uuid + ' · ' + zone;
   $('enabled').checked = schedule.enabled;
+  $('holdOnFailure').checked = schedule.hold_on_failure === true;
   $('defaults').value = JSON.stringify(schedule.parameters, null, 2);
   $('scheduleError').textContent = '';
   $('weekdays').replaceChildren();
@@ -2208,8 +2211,8 @@ async function saveSchedule(next) {
   $('saveSchedule').disabled = $('scheduleToggle').disabled = true;
   try {
     ++scheduleRequest;
-    const {enabled, times, days, parameters, revision, acknowledge_minute} = next;
-    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, parameters, revision, acknowledge_minute}));
+    const {enabled, times, days, parameters, revision, acknowledge_minute, hold_on_failure} = next;
+    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, parameters, revision, acknowledge_minute, hold_on_failure}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);
@@ -2230,7 +2233,7 @@ $('scheduleForm').onsubmit = event => {
   const days = weekdays.map((_,i) => i).filter(i => $('weekdays').children[i].getAttribute('aria-pressed') === 'true');
   if (times.length && !days.length) { $('scheduleError').textContent = 'Choose at least one day.'; return; }
   if ($('enabled').checked && !times.length) { $('scheduleError').textContent = 'Add a start time.'; return; }
-  saveSchedule({...schedule,enabled:$('enabled').checked,times,days,parameters});
+  saveSchedule({...schedule,enabled:$('enabled').checked,hold_on_failure:$('holdOnFailure').checked,times,days,parameters});
 };
 
 function switchTab(history) {

@@ -143,7 +143,10 @@ def exercise():
         defaults.update(enabled=False, times=['06:12'], days=[1, 2], parameters={'seconds':0})
         cli('schedules.set', 'slow', input=defaults)
         mcp('schedules.set', 'slow', input=defaults, fail=True)
-        assert cli('schedules.get', 'slow')['settings']['times'] == ['06:12']
+        saved = cli('schedules.get', 'slow')['settings']
+        assert saved['times'] == ['06:12']
+        mcp('schedules.set', 'slow', input=dict(saved, hold_on_failure=True))
+        assert cli('schedules.get', 'slow')['settings']['hold_on_failure'] is True
         mcp('alerts.set', input=dict(stall_seconds=1))
         assert cli('alerts.get')['config']['stall_seconds'] == 1
         if Path('/.dockerenv').exists():

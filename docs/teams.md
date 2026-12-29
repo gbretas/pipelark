@@ -201,7 +201,7 @@ The scheduler requires native Pipe Studio on macOS or Linux.
 **Interrupted scheduled runs require review starting in Beta 5.**
 Before dispatch, the scheduler removes the minute from the queue and
 persists it as `last_uncertain`. It keeps that marker until it observes
-a terminal outcome. If the controller dies during this interval, later
+a terminal outcome allowed by the policy below. If the controller dies, later
 scheduled starts stay queued and manual starts through Studio return
 a conflict for this pipeline. Other pipelines continue. Queue limits and
 expiry still apply. The standalone `pipelark run` command bypasses Studio.
@@ -224,10 +224,25 @@ MCP uses the same input with action `schedules.set` and the pipeline ID.
 A stale revision, a different minute or a still-active run rejects the
 acknowledgment. Never automate the acknowledgment on restart.
 
-A reported worker failure ends the hold and can still leave partial
-writes. The scheduler never retries the failed slot. Check the destination
-before rerunning. This guard covers scheduled starts through the controller.
-It cannot infer missing markers for runs accepted by older releases.
+**Protect pipelines that can leave partial writes (after Beta 6).**
+In **Edit schedule**, select **Require review after failure or cancellation**.
+For CLI or MCP, set `hold_on_failure` to `true` in the settings returned by
+`schedules.get` and submit them through `schedules.set`. Use this for exporters
+that append rows or call external services. An operator needs to be available
+to reconcile the destination before queued work expires.
+
+- The policy applies at admission. A failed or cancelled scheduled run
+  keeps the same hold as a controller interruption. Success clears it.
+  Disabling the policy never releases an existing hold.
+- Existing schedules default to off. When off, a reported failure or
+  cancellation releases the queue even if some writes succeeded. Omitting
+  the field preserves its current value. Send `false` to turn it off.
+- Manual runs do not create holds. No mode rolls back writes or retries
+  the failed minute. This guard cannot infer missing markers from older runs.
+
+Before downgrading to Beta 6, stop all schedule writers, reconcile holds
+and preserve a backup. Older binaries reject the new field. Use a compatible
+copy with `hold_on_failure` removed and keep schedules paused until review.
 
 - If the clock moves back, Studio waits until it passes `checked_through`
   instead of repeating minutes. If the clock had run more than 24 hours

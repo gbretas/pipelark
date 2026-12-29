@@ -209,7 +209,7 @@ pub fn admit(
         )
             .into_response();
     }
-    let mut overrides = runs
+    let (mut overrides, hold_on_failure) = runs
         .schedule
         .as_ref()
         .map(|s| s.defaults(&id))
@@ -338,12 +338,14 @@ pub fn admit(
                 }
             }
         };
-        let outcome = match result {
+        let outcome = match &result {
             Ok(crate::Outcome::Completed) => ("completed", format!("Completed {id}")),
             Ok(crate::Outcome::Cancelled) => ("cancelled", format!("Stopped {id}")),
             Err(e) => ("failed", format!("{id} · {e:#}")),
         };
-        if let (Some(store), Some(minute)) = (&runs.schedule, scheduled_minute) {
+        if (!hold_on_failure || matches!(result, Ok(crate::Outcome::Completed)))
+            && let (Some(store), Some(minute)) = (&runs.schedule, scheduled_minute)
+        {
             store.finish(&id, minute).await;
         }
         let state = outcome.0;

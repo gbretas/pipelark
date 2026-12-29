@@ -23,6 +23,7 @@ Use the workspace served by native Pipe Studio at 127.0.0.1:7788.
   ssh.register --input         git.sync
 
 Read extra fields as one JSON object from stdin with --input. Output is JSON.
+Use hold_on_failure=true in schedule settings to require review after failure or cancellation.
 Set PIPELARK_STUDIO_PORT for another local port and PIPELARK_TOKEN_FILE for team access.
 
 Examples:
