@@ -27,8 +27,11 @@ The Python 3.11 runtime is declared in [pyproject.toml](../pyproject.toml).
 The local installer and Docker build share the generated dependency pins in
 [requirements.txt](../requirements.txt). After changing dependencies, run
 the compile command above and commit the updated pins. CI fails if regenerating
-them changes the file. CI does not install the application dependencies, run pipelines,
-build an image or publish anything.
+them changes the file. CI runs six existing stress scripts with the debug binary and Python 3.11
+without site packages. These cover native blocks, SQL, workspace transfers,
+mixed data, local Git sync and synthetic migration. Only temporary fixtures
+are executed. Cloud services, deployment environments, database containers
+and the browser are outside this job. CI does not publish an image.
 
 ## Publish a private image
 

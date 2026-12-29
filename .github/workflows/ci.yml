@@ -82,3 +82,14 @@ jobs:
         run: |
           uv pip compile --python 3.11 --universal --no-annotate --no-header pyproject.toml -o requirements.txt > /dev/null
           git diff --exit-code -- requirements.txt
+
+      - name: Exercise native blocks, SQL, workspaces, Git and migration
+        env:
+          PIPELARK_BIN: ${{ github.workspace }}/target/debug/pipelark
+        run: |
+          python=$(uv run --no-project --python 3.11 python -c "import sys; print(sys.executable)")
+          for suite in sql native workspaces data git migration; do
+            echo "::group::stress_$suite"
+            "$python" -B -S "tests/stress_$suite.py"
+            echo "::endgroup::"
+          done
