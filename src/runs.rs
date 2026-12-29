@@ -280,7 +280,6 @@ pub fn admit(
     );
     tokio::spawn(async move {
         let _permit = permit;
-        let _locks = locks;
         let snapshot = revision;
         let project = &snapshot.project;
         let progress = |block: &str, event, duration: Option<u64>| {
@@ -304,43 +303,46 @@ pub fn admit(
                 shared.publish(run);
             }
         };
-        let execution = project.execute(
-            &id,
-            blocks,
-            crate::RunInput {
-                partition: &partition,
-                scheduled_minute,
-                overrides,
-            },
-            async {
-                if let Some(ref shared) = live {
-                    tokio::select! {
-                        _=cancel=>{},
-                        _=shared.stopped(&partition)=>{},
-                    }
-                } else {
-                    let _ = cancel.await;
-                }
-            },
-            progress,
-        );
-        tokio::pin!(execution);
-        let mut alerted = None;
-        let result = loop {
-            tokio::select! {
-                result=&mut execution=>break result,
-                _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{
-                    let seconds=crate::alerts::threshold(&project.workspace);
-                    let block={
-                        let latest=runs.latest.lock().unwrap();
-                        let r=&latest[&id];
-                        if now().saturating_sub(r.progress_ms)<seconds*1000 || alerted==Some(r.completed) {
-                            continue;
+        let result = {
+            let execution = project.execute(
+                &id,
+                blocks,
+                crate::RunInput {
+                    locks: &locks,
+                    partition: &partition,
+                    scheduled_minute,
+                    overrides,
+                },
+                async {
+                    if let Some(ref shared) = live {
+                        tokio::select! {
+                            _=cancel=>{},
+                            _=shared.stopped(&partition)=>{},
                         }
-                        alerted=Some(r.completed);
-                        r.blocks.get(r.completed).cloned()
-                    };
-                    crate::alerts::send(project,&id,&partition,"stalled",block.as_deref());
+                    } else {
+                        let _ = cancel.await;
+                    }
+                },
+                progress,
+            );
+            tokio::pin!(execution);
+            let mut alerted = None;
+            loop {
+                tokio::select! {
+                    result=&mut execution=>break result,
+                    _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{
+                        let seconds=crate::alerts::threshold(&project.workspace);
+                        let block={
+                            let latest=runs.latest.lock().unwrap();
+                            let r=&latest[&id];
+                            if now().saturating_sub(r.progress_ms)<seconds*1000 || alerted==Some(r.completed) {
+                                continue;
+                            }
+                            alerted=Some(r.completed);
+                            r.blocks.get(r.completed).cloned()
+                        };
+                        crate::alerts::send(project,&id,&partition,"stalled",block.as_deref());
+                    }
                 }
             }
         };
@@ -366,7 +368,7 @@ pub fn admit(
             }
             run.blocks.get(run.completed).cloned()
         };
-        drop(_locks);
+        drop(locks);
         drop(_permit);
         if state == "failed" {
             crate::alerts::send(project, &id, &partition, state, last_block.as_deref());

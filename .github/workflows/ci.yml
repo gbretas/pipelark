@@ -68,7 +68,9 @@ jobs:
             cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.version }}-
 
       - name: Build Rust with the committed lockfile
-        run: cargo build --locked
+        run: |
+          cargo build --locked
+          cargo test --locked calendar
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -90,7 +92,7 @@ jobs:
           PIPELARK_BIN: ${{ github.workspace }}/target/debug/pipelark
         run: |
           python=$(uv run --no-project --python 3.11 python -c "import sys; print(sys.executable)")
-          for suite in alerts delivery reconciliation operations offline_restore recovery_role sql native workspaces data git publish migration; do
+          for suite in alerts calendar delivery reconciliation operations offline_restore recovery_role sql native workspaces data git publish migration; do
             echo "::group::stress_$suite"
             "$python" -B -S "tests/stress_$suite.py"
             echo "::endgroup::"

@@ -12,6 +12,7 @@ if not match:
 # OpenSSH does not forward the controller environment. Read only worker-owned settings.
 for filename, variable in [('connections.json', 'PIPELARK_CONNECTIONS'),
                            ('s3-artifacts.json', 'PIPELARK_S3_ARTIFACTS'),
+                           ('r2-artifacts.json', 'PIPELARK_R2_ARTIFACTS'),
                            ('secret-files.json', 'PIPELARK_SECRET_FILES')]:
     config = Path('/run/worker') / filename
     if config.exists():

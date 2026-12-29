@@ -154,7 +154,26 @@ pipelark dev --cwd ./sales-demo
 ```
 
 With team access enabled, grant `view`, `run` and `schedule` together.
-Use **Run → Set schedule** to choose weekdays, up to 24 daily start times
+
+Choose one recurrence per pipeline. Use the same settings in the CLI and
+MCP with `schedules.set`. Read the current revision with `schedules.get` first.
+
+| Repeat | Fields in settings |
+| --- | --- |
+| Daily | `"days":[0,1,2,3,4,5,6]`, omit `calendar` |
+| Monday to Friday | `"days":[1,2,3,4,5]`, omit `calendar` |
+| Monthly on the 29th | `"days":[],"calendar":{"kind":"monthly","day":29}` |
+| Last day of each month | `"days":[],"calendar":{"kind":"last_day"}` |
+| Every other day starting January 3 | `"days":[],"calendar":{"kind":"interval","every":2,"start":"2027-01-03"}` |
+
+A fixed date (1–31) skips months without that date. Last day follows the
+actual month length, including leap years. Intervals count 1–65535 local
+calendar days from the inclusive start date. Pausing does not shift the
+anchor. No rule creates backfills before activation. Upgrade all controller
+roles before using calendar rules. Older versions reject the new field.
+
+
+Use **Run → Set schedule** to choose a recurrence, up to 24 daily start times
 and non-secret defaults. Choose **Edit fields** to add text, numbers,
 booleans or nested JSON. **Apply fields** updates the draft. Choose
 **Save changes** to persist the schedule, or use the same field editor in
@@ -171,7 +190,7 @@ schedule file for each workspace and branch.
 
 In combined mode, **Pause** waits for any start decision in progress and cancels pending
 starts. Use **Stop run** to request termination of an active partition. In [split mode](executors.md#separate-web-scheduler-and-executor-services), retry a busy schedule edit after reloading the latest revision. Changing the times,
-weekdays or defaults also clears pending starts, including any that came
+recurrence or defaults also clears pending starts, including any that came
 due since the last pass. Edits and resumes take
 effect from the next minute. A new active schedule includes the current
 minute. A paused schedule never accumulates work.
@@ -193,7 +212,7 @@ The scheduler requires native Pipe Studio on macOS or Linux.
   minute checked and the waiting starts together. On restart it scans
   unprocessed minutes within the last 24 hours, including the current
   minute. Older files without a cursor start at the current minute.
-- Studio matches server-local weekdays and times. Each Unix minute is a
+- Studio matches server-local dates and times. Each Unix minute is a
   distinct slot. A skipped local time has no slot and a repeated time
   during a daylight saving transition can run twice.
 - Each pipeline holds up to 24 starts, oldest first. The workspace holds
@@ -213,9 +232,11 @@ scheduled starts stay queued and manual starts through Studio return
 a conflict for this pipeline. Other pipelines continue. Queue limits and
 expiry still apply. The standalone `pipelark run` command bypasses Studio.
 
-1. In **Schedule**, look for **Review required**. A worker can outlive
-   the controller. Check local and remote processes and stop any leftover
-   worker before releasing the hold.
+1. In **Schedule**, look for **Review required**. With a schedule file,
+   a local supervisor holds the pipeline lock and stops the worker process
+   group when it detects controller loss. Writes can still commit before
+   detection. Check for detached processes and remote workers separately
+   and stop any remaining work before reconciling the destination.
 2. Match the scheduled minute and partition against History and inspect
    committed writes at the destination. A missing terminal event cannot
    tell you whether the write succeeded. Reconcile partial results first.

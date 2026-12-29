@@ -60,6 +60,8 @@ pub struct Schedule {
     enabled: bool,
     times: Vec<String>,
     days: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calendar: Option<crate::calendar::Calendar>,
     parameters: Map<String, Value>,
     #[serde(default)]
     revision: u64,
@@ -88,10 +90,12 @@ impl Schedule {
                 !unsafe { libc::localtime_r(&stamp, &mut local) }.is_null(),
                 "Cannot read local time"
             );
-            if !self.days.contains(&local.tm_wday)
-                || !self
-                    .times
-                    .contains(&format!("{:02}:{:02}", local.tm_hour, local.tm_min))
+            if !self.calendar.as_ref().map_or_else(
+                || self.days.contains(&local.tm_wday),
+                |rule| rule.matches(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday),
+            ) || !self
+                .times
+                .contains(&format!("{:02}:{:02}", local.tm_hour, local.tm_min))
             {
                 continue;
             }
@@ -220,6 +224,12 @@ impl Store {
         };
         let mut count = 0;
         for (id, s) in &entries {
+            ensure!(
+                s.calendar
+                    .as_ref()
+                    .is_none_or(|c| c.valid() && s.days.is_empty()),
+                "Invalid schedule calendar"
+            );
             let pending = &s.queue.pending;
             count += pending.len();
             ensure!(
@@ -284,9 +294,6 @@ impl Store {
         .then(|| self.path.with_file_name(format!(".pipelark-status-{id}")))
     }
     pub fn run_lock(&self, id: &str) -> Result<Option<fs::File>> {
-        if !self.split {
-            return Ok(None);
-        }
         ensure!(
             id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),
             "Invalid pipeline"
@@ -538,6 +545,7 @@ pub async fn settings(
                 || s.acknowledge_minute.is_some()
                 || s.times != current.times
                 || s.days != current.days
+                || s.calendar != current.calendar
                 || s.parameters != current.parameters
                 || s.hold_on_failure != current.hold_on_failure)
         {
@@ -561,7 +569,10 @@ pub async fn settings(
         s.times.dedup();
         s.days.sort();
         s.days.dedup();
-        if (s.enabled && (s.times.is_empty() || s.days.is_empty()))
+        if (s.enabled && (s.times.is_empty() || (s.days.is_empty() && s.calendar.is_none())))
+            || s.calendar
+                .as_ref()
+                .is_some_and(|c| !c.valid() || !s.days.is_empty())
             || s.days.iter().any(|d| !(0..=6).contains(d))
             || s.times.len() > 24
             || s.times.iter().any(|t| {
@@ -584,7 +595,7 @@ pub async fn settings(
         {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Check the plan, days, times and reserved parameters.",
+                "Check the plan, calendar, days, times and reserved parameters.",
             )
                 .into_response();
         }
@@ -593,6 +604,7 @@ pub async fn settings(
             || !current.enabled
             || s.times != current.times
             || s.days != current.days
+            || s.calendar != current.calendar
             || s.parameters != current.parameters;
         let expected = s.expected_pending.take();
         if reset
@@ -665,4 +677,30 @@ pub async fn settings(
         "queue": queue,
     }))
     .into_response()
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn calendar_queue_replay() {
+    let end = 29_000_000;
+    let mut s = Schedule {
+        enabled: true,
+        calendar: Some(crate::calendar::Calendar::Interval {
+            every: 1,
+            start: "2000-01-01".into(),
+        }),
+        times: (0..24).map(|hour| format!("{hour:02}:00")).collect(),
+        ..Default::default()
+    };
+    s.queue.checked_through = Some(end - 7 * WINDOW_MINUTES);
+    let mut capacity = 3;
+    s.scan(end, &mut capacity).unwrap();
+    assert_eq!(s.queue.pending.len(), 3);
+    assert_eq!(s.queue.dropped, 21);
+    assert_eq!(capacity, 0);
+    assert!(s.queue.pending.iter().all(|&m| m > end - WINDOW_MINUTES));
+    let snapshot = serde_json::to_vec(&s).unwrap();
+    let mut restored: Schedule = serde_json::from_slice(&snapshot).unwrap();
+    restored.scan(end, &mut capacity).unwrap();
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), snapshot);
 }
