@@ -123,29 +123,34 @@ struct RunInput<'a> {
     overrides: serde_json::Map<String, serde_json::Value>,
 }
 
+#[cfg(unix)]
+fn supervised_worker(python: &std::ffi::OsStr, locks: &[std::fs::File]) -> Result<Command> {
+    use std::os::fd::AsRawFd;
+    let mut cmd = Command::new(env::current_exe()?);
+    cmd.arg("__supervise")
+        .arg(std::process::id().to_string())
+        .arg(python)
+        .arg("-u");
+    let descriptors: Vec<_> = locks.iter().map(AsRawFd::as_raw_fd).collect();
+    // Keep the run locked across exec, even if the controller is killed.
+    unsafe {
+        cmd.pre_exec(move || {
+            for fd in &descriptors {
+                if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(cmd)
+}
+
 impl Project {
     fn local_worker(&self, locks: &[std::fs::File]) -> Result<Command> {
         #[cfg(unix)]
         if !locks.is_empty() {
-            use std::os::fd::AsRawFd;
-            let mut cmd = Command::new(env::current_exe()?);
-            cmd.arg("__supervise")
-                .arg(std::process::id().to_string())
-                .arg(&self.python)
-                .arg("-u");
-            let descriptors: Vec<_> = locks.iter().map(AsRawFd::as_raw_fd).collect();
-            // Keep the run locked across exec, even if the controller is killed.
-            unsafe {
-                cmd.pre_exec(move || {
-                    for fd in &descriptors {
-                        if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
-                            return Err(std::io::Error::last_os_error());
-                        }
-                    }
-                    Ok(())
-                });
-            }
-            return Ok(cmd);
+            return supervised_worker(self.python.as_ref(), locks);
         }
         Ok(self.python())
     }
@@ -450,8 +455,16 @@ async fn remote_worker(
     let path = snapshot.as_ref().map_or(&path, |(_, root)| root);
     let blocks = plan::load(path, id)?;
     println!("{}", plan::fingerprint(path, id, &blocks)?);
-    let mut cmd = Command::new(env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()));
-    cmd.args(["-u", "-c", NATIVE])
+    let python = env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into());
+    #[cfg(unix)]
+    let mut cmd = supervised_worker(&python, &[])?;
+    #[cfg(not(unix))]
+    let mut cmd = {
+        let mut command = Command::new(python);
+        command.arg("-u");
+        command
+    };
+    cmd.args(["-c", NATIVE])
         .arg(path)
         .args([id, partition])
         .env_remove("PIPELARK_ACCESS_FILE")
