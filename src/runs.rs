@@ -1,0 +1,116 @@
+use crate::{Project, plan};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
+
+#[derive(Default, Serialize)]
+struct Run {
+    pipeline: String,
+    revision: Option<String>,
+    partition: String,
+    blocks: Vec<String>,
+    position: usize,
+    state: &'static str,
+    message: String,
+    #[serde(skip)]
+    stop: Option<oneshot::Sender<()>>,
+}
+
+#[derive(Clone, Default)]
+pub struct Runs(Arc<Mutex<Run>>, Arc<tokio::sync::Mutex<()>>);
+
+pub async fn start(
+    State((project, runs)): State<(Project, Runs)>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !headers.get("x-pipelark").is_some_and(|v| v == "run") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(permit) = runs.1.clone().try_lock_owned() else {
+        return (StatusCode::CONFLICT, "Another run is active").into_response();
+    };
+    let revision = match project.revision().await {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+    };
+    let blocks = match plan::load(&revision.project.root, &id) {
+        Ok(blocks) => blocks,
+        Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
+    };
+    let mut current = runs.0.lock().unwrap();
+    let (stop, cancel) = oneshot::channel();
+    let partition = crate::partition();
+    *current = Run {
+        pipeline: id.clone(),
+        revision: revision.sha.clone(),
+        partition: partition.clone(),
+        blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
+        position: 0,
+        state: "running",
+        message: format!("Starting {id}"),
+        stop: Some(stop),
+    };
+    drop(current);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let snapshot = revision;
+        let project = &snapshot.project;
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel => ("cancelled",format!("Stopped {id}")),
+            result = project.execute(&id,blocks,&partition,|block| {
+                let mut run=runs.0.lock().unwrap();
+                run.position+=1;
+                run.message=format!("Running {id} · {block}");
+            }) => match result {
+                Ok(())=>("completed",format!("Completed {id}")),
+                Err(e)=>("failed",format!("{id} · {e:#}")),
+            }
+        };
+        let mut run = runs.0.lock().unwrap();
+        run.stop = None;
+        (run.state, run.message) = outcome;
+    });
+    StatusCode::ACCEPTED.into_response()
+}
+
+pub async fn cancel(
+    State((_, runs)): State<(Project, Runs)>,
+    Path((id, partition)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> StatusCode {
+    if !headers.get("x-pipelark").is_some_and(|v| v == "stop") {
+        return StatusCode::FORBIDDEN;
+    }
+    let mut run = runs.0.lock().unwrap();
+    if run.pipeline == id
+        && run.partition == partition
+        && let Some(stop) = run.stop.take()
+    {
+        run.state = "stopping";
+        run.message = format!("Stopping {}", run.pipeline);
+        let _ = stop.send(());
+        return StatusCode::ACCEPTED;
+    }
+    StatusCode::CONFLICT
+}
+
+pub async fn status(State((_, runs)): State<(Project, Runs)>, Path(id): Path<String>) -> Response {
+    let run = runs.0.lock().unwrap();
+    let mut data = if run.pipeline == id {
+        serde_json::json!(&*run)
+    } else {
+        serde_json::json!(Run::default())
+    };
+    data["git_branch"] = serde_json::json!(std::env::var("PIPELARK_GIT_BRANCH").ok());
+    data["busy"] =
+        serde_json::json!(run.pipeline != id && matches!(run.state, "running" | "stopping"));
+    ([(header::CACHE_CONTROL, "no-store")], Json(data)).into_response()
+}

@@ -1,0 +1,207 @@
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_yaml_ng::Value;
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
+
+#[derive(Deserialize)]
+pub struct Block {
+    pub uuid: String,
+    #[serde(default)]
+    pub upstream_blocks: Vec<String>,
+    #[serde(flatten)]
+    meta: Value,
+}
+
+pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
+    ensure!(
+        !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),
+        "Invalid pipeline UUID"
+    );
+    let path = root.join("pipelines").join(id).join("metadata.yaml");
+    let mut doc: Value = serde_yaml_ng::from_str(
+        &fs::read_to_string(path).context("Cannot read pipeline metadata")?,
+    )?;
+    doc.apply_merge()?;
+    ensure!(
+        doc["uuid"].is_null() || doc["uuid"] == id,
+        "Pipeline UUID mismatch"
+    );
+    ensure!(
+        doc["type"].is_null() || doc["type"] == "" || doc["type"] == "python",
+        "Only Python pipelines are supported"
+    );
+    validate_execution(&doc, id)?;
+    for key in [
+        "callbacks",
+        "conditionals",
+        "execution_framework",
+        "data_integration",
+        "cache_block_output_in_memory",
+        "run_pipeline_in_one_process",
+    ] {
+        ensure!(!enabled(&doc[key]), "Use Mage for pipelines with {key}");
+    }
+    if let Some(extensions) = doc.get("extensions") {
+        let extensions = extensions
+            .as_mapping()
+            .context("Expected an extensions mapping")?;
+        ensure!(
+            extensions
+                .values()
+                .all(|e| e.is_mapping() && !enabled(&e["blocks"])),
+            "Use Mage for pipelines with extension blocks"
+        );
+    }
+
+    let mut ids = HashSet::new();
+    let mut pending = Vec::new();
+    for key in ["blocks", "widgets"] {
+        if doc[key].is_null() {
+            continue;
+        }
+        let blocks = doc[key]
+            .as_sequence()
+            .with_context(|| format!("Expected a list of {key}"))?;
+        for raw in blocks {
+            let uuid = raw["uuid"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("Invalid block UUID")?;
+            ensure!(ids.insert(uuid), "Duplicate block {uuid}");
+            for field in ["upstream_blocks", "downstream_blocks"] {
+                ensure!(
+                    raw.get(field).is_none_or(Value::is_sequence),
+                    "Expected a list for {field} in block {uuid}"
+                );
+            }
+            if key == "widgets"
+                || matches!(
+                    raw["type"].as_str(),
+                    Some("chart" | "markdown" | "scratchpad")
+                )
+            {
+                continue;
+            }
+            let b = Block::deserialize(raw).with_context(|| format!("Invalid block {uuid}"))?;
+            validate_block(&b)?;
+            pending.push(b);
+        }
+    }
+    ensure!(!pending.is_empty(), "No executable blocks");
+    validate_dependencies(&pending, &ids)?;
+
+    let mut done = HashSet::new();
+    let mut ordered = Vec::new();
+    while !pending.is_empty() {
+        let i = pending
+            .iter()
+            .position(|b| b.upstream_blocks.iter().all(|u| done.contains(u)))
+            .with_context(|| format!("Dependency cycle near {}", pending[0].uuid))?;
+        let block = pending.remove(i);
+        done.insert(block.uuid.clone());
+        ordered.push(block);
+    }
+    Ok(ordered)
+}
+
+fn validate_execution(meta: &Value, id: &str) -> Result<()> {
+    let executor = &meta["executor_type"];
+    ensure!(
+        executor.is_null()
+            || matches!(
+                executor.as_str(),
+                Some("" | "local_python" | "local_python_force")
+            ),
+        "Use Mage for the executor configured on {id}"
+    );
+    ensure!(
+        !enabled(&meta["retry_config"]["retries"]),
+        "Use Mage for retries on {id}"
+    );
+    Ok(())
+}
+
+fn validate_block(b: &Block) -> Result<()> {
+    let m = &b.meta;
+    validate_execution(m, &b.uuid)?;
+    let config = &m["configuration"];
+    let dynamic = &config["dynamic"];
+    let is_dynamic = match dynamic {
+        Value::Mapping(settings) => settings.values().any(enabled),
+        _ => enabled(dynamic),
+    };
+    ensure!(
+        matches!(
+            m["type"].as_str(),
+            Some("data_loader" | "transformer" | "data_exporter" | "custom")
+        ) && (m["language"].is_null() || m["language"] == "" || m["language"] == "python")
+            && (config.is_null() || config.is_mapping())
+            && config.get("data_integration").is_none()
+            && !is_dynamic
+            && !enabled(&config["reduce_output"]),
+        "Use Mage for unsupported block {}",
+        b.uuid
+    );
+    for key in [
+        "replicated_block",
+        "has_callback",
+        "callback_blocks",
+        "conditional_blocks",
+        "timeout",
+    ] {
+        ensure!(
+            !enabled(&m[key]),
+            "Use Mage for block {} with {key}",
+            b.uuid
+        );
+    }
+    Ok(())
+}
+
+fn validate_dependencies(blocks: &[Block], ids: &HashSet<&str>) -> Result<()> {
+    let by_id: HashMap<_, _> = blocks.iter().map(|b| (b.uuid.as_str(), b)).collect();
+    for b in blocks {
+        for parent in &b.upstream_blocks {
+            ensure!(
+                by_id.contains_key(parent.as_str()),
+                "Block {} requires missing or non-executable block {parent}",
+                b.uuid
+            );
+        }
+        // Mage passes inputs in upstream_blocks order. A downstream edge alone cannot supply one.
+        let Some(children) = b.meta["downstream_blocks"].as_sequence() else {
+            continue;
+        };
+        for child in children {
+            let id = child.as_str().context("Expected a downstream block UUID")?;
+            ensure!(
+                ids.contains(id),
+                "Unknown downstream block {id} for {}",
+                b.uuid
+            );
+            if let Some(target) = by_id.get(id) {
+                ensure!(
+                    target.upstream_blocks.contains(&b.uuid),
+                    "Block {id} is missing {} in upstream_blocks",
+                    b.uuid
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn enabled(v: &Value) -> bool {
+    match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::Sequence(a) => !a.is_empty(),
+        Value::Mapping(o) => !o.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}

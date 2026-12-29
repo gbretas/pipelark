@@ -1,0 +1,194 @@
+use crate::Project;
+use anyhow::{Context, Result, ensure};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempfile::TempDir;
+use tokio::process::Command;
+
+pub struct Revision {
+    pub project: Project,
+    pub sha: Option<String>,
+    _snapshot: Option<TempDir>,
+}
+
+fn git(root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(root)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .kill_on_drop(true);
+    cmd
+}
+
+async fn output(cmd: &mut Command, operation: &str) -> Result<String> {
+    let result = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .with_context(|| format!("Git {operation} timed out"))??;
+    ensure!(
+        result.status.success(),
+        "Git {operation} failed. Check the branch, credentials and local changes."
+    );
+    Ok(String::from_utf8(result.stdout)?.trim().to_string())
+}
+
+async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf)> {
+    let dir = tempfile::tempdir()?;
+    let path = dir
+        .path()
+        .join(root.file_name().context("Missing project directory name")?);
+    std::fs::create_dir(&path)?;
+    let index = dir.path().join(".index");
+    output(
+        git(root)
+            .env("GIT_INDEX_FILE", &index)
+            .args(["read-tree", sha]),
+        "read-tree",
+    )
+    .await?;
+    output(
+        git(root)
+            .env("GIT_INDEX_FILE", &index)
+            .args(["checkout-index", "--all"])
+            .arg(format!("--prefix={}/", path.display())),
+        "checkout-index",
+    )
+    .await?;
+    ensure!(
+        path.join("metadata.yaml").is_file() && path.join("pipelines").is_dir(),
+        "Revision lacks a Mage project at the repository root"
+    );
+    Ok((dir, path))
+}
+
+async fn branch_head(root: &Path, branch: &str) -> Result<String> {
+    ensure!(
+        output(
+            git(root).args(["rev-parse", "--show-prefix"]),
+            "project root"
+        )
+        .await?
+        .is_empty(),
+        "Git sync requires the repository root"
+    );
+    ensure!(
+        output(git(root).args(["symbolic-ref", "HEAD"]), "current branch").await?
+            == format!("refs/heads/{branch}"),
+        "Check out the configured branch first"
+    );
+    output(git(root).args(["rev-parse", "HEAD"]), "revision").await
+}
+
+pub async fn sync(root: &Path, branch: &str) -> Result<String> {
+    let before = branch_head(root, branch).await?;
+    let remote = format!("refs/heads/{branch}:refs/pipelark/{branch}");
+    output(
+        git(root).args([
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "origin",
+            &remote,
+        ]),
+        "fetch",
+    )
+    .await?;
+    let sha = output(
+        git(root).args(["rev-parse", &format!("refs/pipelark/{branch}")]),
+        "remote revision",
+    )
+    .await?;
+    if before != sha {
+        output(
+            git(root).args(["merge-base", "--is-ancestor", &before, &sha]),
+            "fast-forward check",
+        )
+        .await?;
+        let _candidate = checkout(root, &sha).await?;
+        ensure!(
+            branch_head(root, branch).await? == before,
+            "Local revision changed during fetch"
+        );
+        ensure!(
+            output(
+                git(root).args(["status", "--porcelain", "--untracked-files=normal"]),
+                "status"
+            )
+            .await?
+            .is_empty(),
+            "Local edits present. Git sync paused."
+        );
+        output(
+            git(root).args(["merge", "--ff-only", "--no-overwrite-ignore", &sha]),
+            "fast-forward",
+        )
+        .await?;
+        eprintln!("Updated {branch} to {sha}");
+    }
+    output(
+        git(root).args(["update-ref", &format!("refs/pipelark-ready/{branch}"), &sha]),
+        "record accepted revision",
+    )
+    .await?;
+    Ok(sha)
+}
+
+impl Project {
+    pub async fn revision(&self) -> Result<Revision> {
+        let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") else {
+            return Ok(Revision {
+                project: self.clone(),
+                sha: None,
+                _snapshot: None,
+            });
+        };
+        let head = branch_head(&self.root, &branch).await?;
+        let sha = output(
+            git(&self.root).args([
+                "rev-parse",
+                "--verify",
+                &format!("refs/pipelark-ready/{branch}"),
+            ]),
+            "sync required before running",
+        )
+        .await?;
+        ensure!(
+            head == sha,
+            "Local HEAD differs from the last synchronized revision"
+        );
+        let (dir, root) = checkout(&self.root, &sha).await?;
+        if let Ok(files) = env::var("PIPELARK_LOCAL_FILES") {
+            for name in files.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                ensure!(
+                    matches!(name, "io_config.yaml" | ".env"),
+                    "Only io_config.yaml and .env may be linked"
+                );
+                let local = self.root.join(name);
+                ensure!(local.is_file(), "Configured local file is missing: {name}");
+                #[cfg(unix)]
+                std::os::unix::fs::symlink(&local, root.join(name))
+                    .with_context(|| format!("Cannot link {name}. It must be absent from Git."))?;
+                #[cfg(not(unix))]
+                anyhow::bail!("Local file links require macOS or Linux");
+            }
+        }
+        Ok(Revision {
+            project: Project {
+                root,
+                python: self.python.clone(),
+            },
+            sha: Some(sha),
+            _snapshot: Some(dir),
+        })
+    }
+}
+
+pub async fn watch(root: PathBuf, branch: String, seconds: u64) {
+    loop {
+        if let Err(e) = sync(&root, &branch).await {
+            eprintln!("Git sync: {e:#}");
+        }
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+    }
+}
