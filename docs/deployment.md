@@ -148,6 +148,14 @@ SSH directory read-only at
 verified `known_hosts` entries readable by the container user. Keep credentials
 outside both repositories. Project code can read files mounted into the service.
 
+### Check edits before publishing
+
+Studio, CLI and MCP compile an edited Python block with the configured
+Python interpreter before pushing it to Git. This checks syntax without
+executing the block. A syntax error reports the line number and leaves
+the remote branch unchanged. Local drafts can still be saved. To validate
+incoming commits or other blocks, configure the required pipelines below.
+
 ### Require pipelines to pass before syncing
 
 In Beta 8, opt in to native checks for the pipelines that must
@@ -190,6 +198,36 @@ local Compose override. For blocks that require an environment variable,
 See [credential handling](../.agents/skills/migrate-mage/references/credentials.md)
 for the supported sources, environment visibility and rotation behavior.
 Never pass a secret value as a Docker build argument or pipeline variable.
+
+### Private HTTPS for native Studio and MCP
+
+For a team that already uses NGINX, the optional
+[NGINX example](../deploy/studio.nginx.conf) gives Studio and `/mcp` one
+HTTPS endpoint. It requires a client certificate at the proxy and a
+[team token](teams.md) for the API. Use a trusted host and a private network.
+This example assumes Studio and NGINX share the same loopback interface.
+
+1. Start native Studio on `127.0.0.1:7788` with `PIPELARK_ACCESS_FILE` and
+   `PIPELARK_ENVIRONMENT`. Confirm an unauthenticated API request with
+   `X-Pipelark: studio` gets HTTP 401. Stop if it succeeds.
+2. Include the example under NGINX's `http` section. Replace every occurrence
+   of `studio.internal` with the DNS name on your server certificate. The
+   listener starts on loopback. For remote clients, bind only the proxy to
+   a dedicated private address and restrict its firewall to your clients.
+3. Configure the server certificate chain, protected private key and a CA
+   dedicated to your client certificates outside the project. Run `nginx -t`
+   before reloading. Keep the Host and Origin checks before the proxy
+   rewrites those headers. Clients without an Origin header still need
+   both credentials for API calls.
+4. Open `https://studio.internal:8443` with your client certificate and
+   enter your team token. For agents, use a client that supports mutual
+   TLS and a bearer token at `https://studio.internal:8443/mcp`. The
+   `pipelark studio` CLI stays local.
+
+Verify that missing and untrusted client certificates are rejected, a
+viewer can list pipelines and a viewer cannot start a run. To roll back,
+disable the proxy listener, validate and reload NGINX, then use local
+Studio. Keep the access policy in place.
 
 ### A second local Studio
 
