@@ -29,7 +29,7 @@ by `PIPELARK_PYTHON`. SQLite works with Python's standard library.
 | --- | --- | --- |
 | `sqlite` | [sqlite3](https://docs.python.org/3.11/library/sqlite3.html) | Absolute file path or `:memory:`. A missing file can be created. Each in-memory database lasts one block. |
 | `postgresql` | [Psycopg 3](https://www.psycopg.org/psycopg3/docs/basic/usage.html) (`psycopg[binary]`) | PostgreSQL connection URI or libpq connection string. |
-| `mysql` | [PyMySQL](https://pymysql.readthedocs.io/en/latest/modules/connections.html) | JSON object with `host`, `user`, `password` and `database`. Optional fields are numeric `port` and a CA certificate path in `ssl_ca`. Providing the CA enables certificate and hostname verification. |
+| `mysql` | [PyMySQL](https://pymysql.readthedocs.io/en/latest/modules/connections.html) | JSON object with nonblank strings for `host`, `user`, `password` and `database`. Optional fields are an integer `port` from 1 to 65535 and a nonblank CA certificate path in `ssl_ca`. Providing the CA enables certificate and hostname verification. |
 | `sqlalchemy` | [SQLAlchemy](https://docs.sqlalchemy.org/en/20/core/engines.html) plus a synchronous dialect and driver | SQLAlchemy URL for the installed dialect. Use this adapter for other databases. |
 
 Inject the referenced values through the deployment environment or use
@@ -80,16 +80,19 @@ template expansion.
 - Scalar run variables bind by name. Objects and arrays in run variables are skipped.
 - Upstream outputs bind as `input_0`, `input_1` and so on in `upstream_blocks`
   order. These names take precedence over matching run variables. Lists,
-  tuples and dictionaries become JSON text and must be JSON-serializable.
+  tuples and dictionaries become compact JSON text and must be JSON-serializable.
+  Parse the JSON instead of relying on spaces between values.
 - Queries return a list of dictionaries, including `[]` for zero rows.
   Give each result column a unique name. Statements without a result set
   return `{"rowcount": n}` using the driver's count, which can be `-1` when unknown.
 
 ## Operational limits
 
-The native worker resolves aliases and imports drivers before the first
-block runs. It opens a fresh connection when each SQL block starts. A plan
-does not verify credentials, connectivity or SQL syntax.
+The native worker reuses the parsed alias map while `PIPELARK_CONNECTIONS`
+is unchanged. It resolves each referenced variable, checks MySQL option
+types and imports drivers before the first block runs. It opens a fresh
+connection when each SQL block starts. A plan does not verify credentials,
+connectivity or SQL syntax.
 
 - The worker loads the entire result into memory. Limit large queries.
   Convert driver-specific values such as decimals, timestamps or binary
@@ -98,9 +101,19 @@ does not verify credentials, connectivity or SQL syntax.
   and temporary tables shared between blocks are unsupported. The driver
   controls which statements it accepts.
 - Successful blocks commit independently. Errors trigger rollback where
-  supported. Some DDL commits implicitly. Cancellation and downstream
-  failures cannot undo completed writes. Check the database before retrying.
+  supported. If rollback also fails, the SQLite, PostgreSQL and MySQL
+  adapters report the original error type. Some DDL commits implicitly.
+  Cancellation and downstream failures cannot undo completed writes.
+  Check the database before retrying.
 - Use trusted projects and least-privilege accounts. Aliases do not isolate
   secrets from other code in the worker. Pipelark suppresses driver error
   details. Review logging in drivers, on the database server and in downstream
   blocks before processing sensitive data.
+
+## Reproduce the offline stress rounds
+
+Run `python3 -B -S tests/stress_sql.py` from the source checkout with Python 3.11.
+The script uses a temporary SQLite directory and Python doubles for PyMySQL
+and Psycopg. It checks alias resolution, JSON transfer, transaction recovery,
+MySQL option validation and driver cleanup. It prints timings and exits
+with a nonzero status on failure. No server or credentials are required.

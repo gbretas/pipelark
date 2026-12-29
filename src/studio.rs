@@ -380,7 +380,7 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/_pipelark/status/{id}", get(runs::status))
         .route("/_pipelark/cancel/{id}/{partition}", post(runs::cancel))
         .with_state((project, runs::Runs::new(limit)))
-        .layer(middleware::from_fn_with_state(policy, protect));
+        .route_layer(middleware::from_fn_with_state(policy, protect));
     eprintln!("Pipe Studio ready at http://127.0.0.1:7788");
     eprintln!("MCP Code Mode at http://127.0.0.1:7788/mcp");
     axum::serve(listener, app).await?;

@@ -1,10 +1,18 @@
 """Prepare native SQL blocks without opening database connections."""
 
-from contextlib import closing
-from functools import partial
+from contextlib import closing, suppress
+from functools import lru_cache, partial
 import json
 import os
 from pathlib import Path
+
+
+@lru_cache(maxsize=1)
+def _sql_registry(raw):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise ValueError('Invalid PIPELARK_CONNECTIONS JSON') from None
 
 
 def _sql_connection(block):
@@ -14,10 +22,7 @@ def _sql_connection(block):
     alias = config['connection']
     if not isinstance(alias, str) or not alias.strip():
         raise ValueError('SQL blocks require a configuration.connection alias')
-    try:
-        registry = json.loads(os.environ.get('PIPELARK_CONNECTIONS', '{}'))
-    except ValueError:
-        raise ValueError('Invalid PIPELARK_CONNECTIONS JSON') from None
+    registry = _sql_registry(os.environ.get('PIPELARK_CONNECTIONS', '{}'))
     spec = registry.get(alias) if isinstance(registry, dict) else None
     if not isinstance(spec, dict) or spec.keys() != {'driver', 'env'}:
         raise ValueError('Expected a PIPELARK_CONNECTIONS entry with only driver and env')
@@ -50,7 +55,9 @@ def _sql_execute(connect, statement, params):
             connection.commit()
             return result
         except Exception:
-            connection.rollback()
+            # A disconnected driver can also fail rollback. Keep the original error.
+            with suppress(Exception):
+                connection.rollback()
             raise
 
 
@@ -67,15 +74,21 @@ def _sql_runner(driver, value, statement):
         import pymysql
         try:
             options = json.loads(value)
-            required = {'host', 'user', 'password', 'database'}
-            if not isinstance(options, dict) or not all(options.get(k) for k in required):
-                raise ValueError
-            if options.keys() - required - {'port', 'ssl_ca'}:
-                raise ValueError
         except ValueError:
             raise ValueError('Expected MySQL connection options as JSON') from None
+        fields = ['host', 'user', 'password', 'database']
+        if not isinstance(options, dict) or options.keys() - set(fields) - {'port', 'ssl_ca'}:
+            raise ValueError('Expected a MySQL options object with supported fields only')
         if 'ssl_ca' in options:
+            fields.append('ssl_ca')
             options.update(ssl_verify_cert=True, ssl_verify_identity=True)
+        for key in fields:
+            field = options.get(key)
+            if not isinstance(field, str) or not field.strip() or '\0' in field:
+                raise ValueError(f'Expected a nonblank string for MySQL {key}')
+        port = options.get('port', 3306)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError('Expected an integer MySQL port between 1 and 65535')
         connect = partial(pymysql.connect, **options)
     else:
         from sqlalchemy import create_engine, text
@@ -114,7 +127,7 @@ def prepare_sql(path, block):
                       if val is None or isinstance(val, (str, int, float, bytes))}
             for index, val in enumerate(inputs):
                 if isinstance(val, (dict, list, tuple)):
-                    val = json.dumps(val, allow_nan=False)
+                    val = json.dumps(val, allow_nan=False, separators=(',', ':'))
                 params[f'input_{index}'] = val
             return run(params)
         except Exception as error:

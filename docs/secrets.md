@@ -20,8 +20,10 @@ export PIPELARK_SECRET_FILES='{"WAREHOUSE_PASSWORD":"/run/secrets/warehouse_pass
 ```
 
 Mount the file read-only outside the project. Use the path visible **inside**
-the worker. File input is UTF-8 with one trailing line ending removed. If a
-client expects a certificate filename, pass the path directly to that client.
+the worker. File input is UTF-8 with one trailing line ending removed. The
+loader reads each distinct path once per startup, so variables mapped to
+the same path receive the same value even during rotation. If a client
+expects a certificate filename, pass the path directly to that client.
 
 ## AWS Secrets Manager
 
@@ -36,9 +38,10 @@ export PIPELARK_SECRET_FILES='{
 ```
 
 `aws` takes a name or complete secret ARN. Set `region` or configure the SDK
-default region. The loader fetches the current `SecretString` once per
-region and identifier at startup. Omit `json_key` for the entire string or
-select one top-level string field from a JSON object. Binary secrets are
+default region. At startup the loader reuses one client per configured
+region and fetches the current `SecretString` once per region and identifier.
+Omit `json_key` for the entire string or select one top-level string field
+from a JSON object. Multiple fields share one JSON parse. Binary secrets are
 unsupported. Field selection happens in Python. IAM grants access to the
 whole secret. For a [native SQL connection](connections.md), set the
 connection's `env` field to `WAREHOUSE_DSN` to use the example above.
@@ -76,7 +79,8 @@ containing the encrypted JSON map of names to values.
 
 1. Provision an external Fernet key through your key manager. Its file
    must contain 32 random bytes encoded as URL-safe base64 and allow only
-   owner access (mode `0400` or `0600`). Keep the key separate from the
+   owner access. Both reader and writer require mode `0400` or `0600`
+   exactly, including on mounted keys. Keep the key separate from the
    vault and its backups. Anyone with both can read and change all entries.
 2. Choose an existing private directory outside the checkout for the vault.
    From the Pipelark checkout, use the standalone writer with a protected
@@ -105,7 +109,10 @@ containing the encrypted JSON map of names to values.
 - Combine mounts, AWS and vault references in **one** JSON object. Each
   example above replaces the previous map. Use ASCII environment identifiers
   outside the reserved `PIPELARK_` prefix. Existing variables are never
-  overwritten. Missing references, empty values and NUL bytes stop startup.
+  overwritten. Duplicate keys in the mapping, reference objects, vault or
+  AWS JSON used for field selection stop startup. Missing references, empty
+  values and NUL bytes also stop startup. The loader resolves all values
+  before exporting them and rolls back partial exports if an assignment fails.
 - Workers resolve references before block imports and SQL connection setup.
   The Mage server also resolves them at startup. Only the server loads
   `DEFAULT_OWNER_PASSWORD`. New runs pick up rotations. Restart long-lived
@@ -116,3 +123,16 @@ containing the encrypted JSON map of names to values.
 - [Trusted code](../SECURITY.md) and subprocesses can read the environment.
   A process with the same file access or IAM role can also query the source.
   Isolate workloads with different access requirements.
+
+## Reproduce the offline stress rounds
+
+From the checkout, use Python 3.11 with `cryptography` available.
+
+```sh
+python3 -B tests/stress_secrets.py
+```
+
+Rounds 6–10 cover repeated file reads and rotation, invalid inputs, vault
+updates, AWS field selection and a failed environment update followed by a
+retry. The script uses disposable files, a generated vault key and an
+in-memory substitute for Boto3. It needs no AWS credentials or network.

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 
 
@@ -17,7 +18,14 @@ def _secret_input(data):
     return _secret_text(data.decode("utf-8").removesuffix("\n").removesuffix("\r"))
 
 
-def _aws_secret(ref, cache):
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _aws_secret(ref, clients, cache):
     if ref.keys() - {"aws", "region", "json_key"}:
         raise ValueError
     try:
@@ -25,14 +33,19 @@ def _aws_secret(ref, cache):
     except ImportError:
         raise SystemExit("AWS secret references require boto3 in PIPELARK_PYTHON") from None
 
-    lookup = (ref.get("region"), ref["aws"])
+    region = ref.get("region")
+    lookup = (region, ref["aws"])
     if lookup not in cache:
-        client = boto3.client("secretsmanager", region_name=ref.get("region"))
-        cache[lookup] = client.get_secret_value(SecretId=ref["aws"])["SecretString"]
-    value = cache[lookup]
-    if "json_key" in ref:
-        value = json.loads(value)[ref["json_key"]]
-    return value
+        if region not in clients:
+            clients[region] = boto3.client("secretsmanager", region_name=region)
+        response = clients[region].get_secret_value(SecretId=ref["aws"])
+        cache[lookup] = {"raw": _secret_text(response["SecretString"])}
+    secret = cache[lookup]
+    if "json_key" not in ref:
+        return secret["raw"]
+    if "fields" not in secret:
+        secret["fields"] = json.loads(secret["raw"], object_pairs_hook=_unique_object)
+    return secret["fields"][ref["json_key"]]
 
 
 def _open_vault(*, create=False):
@@ -47,8 +60,9 @@ def _open_vault(*, create=False):
         raise SystemExit(
             "Set distinct absolute PIPELARK_VAULT_FILE and PIPELARK_VAULT_KEY_FILE paths"
         )
-    if not key.is_file() or key.stat().st_mode & 0o077:
-        raise SystemExit("The vault key must be a private file")
+    info = key.stat()
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) not in (0o400, 0o600):
+        raise SystemExit("The vault key must be a private file with mode 0400 or 0600")
     cipher = Fernet(key.read_bytes().rstrip(b"\r\n"))
     if create and path.is_symlink():
         raise SystemExit("Refusing to write a vault through a symbolic link")
@@ -56,7 +70,7 @@ def _open_vault(*, create=False):
         return path, cipher, {}
     if not path.is_file():
         raise ValueError
-    entries = json.loads(cipher.decrypt(path.read_bytes()))
+    entries = json.loads(cipher.decrypt(path.read_bytes()), object_pairs_hook=_unique_object)
     if not isinstance(entries, dict):
         raise ValueError
     return path, cipher, entries
@@ -91,11 +105,13 @@ def load_secret_files():
     if raw is None:
         return
     try:
-        refs = json.loads(raw)
-    except ValueError:
-        raise SystemExit("Invalid PIPELARK_SECRET_FILES JSON") from None
+        refs = json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError):
+        raise SystemExit("Invalid PIPELARK_SECRET_FILES JSON or duplicate key") from None
     if not isinstance(refs, dict):
         raise SystemExit("Expected an object mapping environment names to secret references")
+    files = {}
+    clients = {}
     aws = {}
     vault = None
     resolved = {}
@@ -111,17 +127,19 @@ def load_secret_files():
             raise SystemExit("Invalid or conflicting secret mapping")
         try:
             if isinstance(ref, str):
-                path = Path(ref)
-                if not path.is_absolute() or not path.is_file():
-                    raise ValueError
-                resolved[key] = _secret_input(path.read_bytes())
+                if ref not in files:
+                    path = Path(ref)
+                    if not path.is_absolute() or not path.is_file():
+                        raise ValueError
+                    files[ref] = _secret_input(path.read_bytes())
+                resolved[key] = files[ref]
                 continue
             if not isinstance(ref, dict) or not all(
                 isinstance(item, str) and item for item in ref.values()
             ):
                 raise ValueError
             if "aws" in ref:
-                value = _aws_secret(ref, aws)
+                value = _aws_secret(ref, clients, aws)
             elif ref.keys() == {"vault"}:
                 if vault is None:
                     _, _, vault = _open_vault()
@@ -135,6 +153,8 @@ def load_secret_files():
     try:
         os.environ.update(resolved)
     except (OSError, ValueError):
+        for key in resolved:
+            os.environ.pop(key, None)
         raise SystemExit("Cannot set secret environment variables") from None
 
 

@@ -9,6 +9,46 @@ fn regular_file(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_file())
 }
 
+// Inventory is also exposed to agents. Avoid echoing raw metadata or parser context.
+fn reason(error: &anyhow::Error) -> &'static str {
+    let message = error.to_string();
+    for (prefix, hint) in [
+        (
+            "Dependency cycle",
+            "Dependency cycle. Check upstream_blocks for a loop.",
+        ),
+        (
+            "Duplicate block",
+            "Duplicate block UUID. Assign each block a unique UUID.",
+        ),
+        (
+            "Duplicate input",
+            "Duplicate input. List each upstream block only once.",
+        ),
+        (
+            "Block ",
+            "Invalid block dependency. Check upstream and downstream IDs.",
+        ),
+        (
+            "Use Mage",
+            "Unsupported execution settings. Review this pipeline with pipelark plan before migrating.",
+        ),
+        (
+            "Pipeline UUID mismatch",
+            "Pipeline UUID must match its directory name.",
+        ),
+        (
+            "Only Python pipelines",
+            "Unsupported pipeline type. Mixed languages belong on the individual blocks.",
+        ),
+    ] {
+        if message.starts_with(prefix) {
+            return hint;
+        }
+    }
+    "Invalid or unreadable metadata. Review metadata.yaml and run pipelark plan."
+}
+
 pub fn report(root: &Path) -> Result<serde_json::Value> {
     // Check each component before looking below it, including in the supplied path.
     let mut prefix = PathBuf::new();
@@ -46,10 +86,7 @@ pub fn report(root: &Path) -> Result<serde_json::Value> {
                     plannable += 1;
                     (Some(plan.len()), None)
                 }
-                Err(_) => (
-                    None,
-                    Some("Invalid, unreadable or unsupported pipeline metadata"),
-                ),
+                Err(error) => (None, Some(reason(&error))),
             }
         } else {
             (

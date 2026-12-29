@@ -103,6 +103,44 @@ console.log(JSON.stringify({ cents }))
 
 Each direct consumer of `total` receives `{"cents":750}` as one input.
 
+## Reuse Python blocks from Mage
+
+Use one function decorated with the block type and any number of `@test`
+checks. The worker supplies these decorators. Block files can also import
+them from `mage_ai.data_preparation.decorators`, including with aliases or
+inside a `globals()` guard. Other Mage SDK imports require compatibility mode.
+
+```python
+from mage_ai.data_preparation.decorators import transformer as transform, test as check
+
+@transform
+def total(price, **kwargs):
+    return price["cents"] * kwargs["quantity"]
+
+@check
+def positive(result):
+    assert result > 0
+```
+
+Inputs arrive as positional arguments in `upstream_blocks` order. During
+block execution and checks, the same objects are available as `df_1`,
+`df_2` and so on, and by upstream UUID. Numbered names, decorators, Python
+built-ins and names starting with `__` take precedence over UUIDs. Consumers
+share mutable inputs. Copy an object before changing it if other branches
+need the original.
+
+Functions with `**kwargs` receive merged variables and runtime values such as
+`block_uuid`, `pipeline_uuid`, `execution_partition` and a shared `context`.
+Runtime values take precedence over run variables. A positional input or
+test output takes precedence over a variable with the same parameter name.
+Checks receive each item of a returned list or tuple as a separate argument.
+
+The project directory and its parent are on the Python import path. For a
+project named `demo`, import a helper as `from helpers import clean` or
+`from demo.helpers import clean`. Use the same import path throughout the
+run so Python reuses one module instance. Keep Mage decorators in block
+files, since ordinary helper modules use Python's standard import process.
+
 ## Data and execution
 
 Rust, Go, TypeScript and shell run as local processes in the project root.
@@ -118,9 +156,8 @@ or a nonzero exit status fail the block. The worker buffers inputs and outputs
 in memory. Convert data frames, dates and other non-JSON values before passing
 them to an external process.
 
-Python blocks keep their decorators, positional inputs, runtime keyword
-arguments and `@test` checks. Python-to-Python values stay in memory without
-JSON conversion. SQL uses the [connection driver and bound parameters](connections.md).
+Python-to-Python values stay in memory without JSON conversion. SQL uses
+the [connection driver and bound parameters](connections.md).
 
 Before the first block runs, the worker checks local files and required
 executables, compiles Python source and prepares SQL blocks. External source
@@ -128,3 +165,9 @@ errors can still surface when a block runs. Rust and Go build temporary
 executables during the block. Build time counts toward the shorter positive
 limit from `timeout` and `PIPELARK_BLOCK_LIMIT`, in seconds. Stopping the
 worker cannot undo external writes.
+
+From the Pipelark checkout with Python 3.11 active, run
+`python tests/stress_native.py` to reproduce rounds 11–15 with temporary
+Python projects. The script calls
+`native.py` directly and checks the worker protocol without a Rust build,
+Mage installation or external services.

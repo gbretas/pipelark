@@ -1,6 +1,7 @@
 """Execute static native blocks with in-memory outputs and no Mage imports."""
 
 import ast
+import builtins
 from collections import Counter
 from functools import cache, partial
 import inspect
@@ -24,9 +25,14 @@ LANGUAGES = {
 
 
 def invoke(fn, args, variables):
-    if any(p.kind == p.VAR_KEYWORD for p in inspect.signature(fn).parameters.values()):
-        return fn(*args, **variables)
-    return fn(*args)
+    parameters = inspect.signature(fn).parameters.values()
+    if not any(p.kind == p.VAR_KEYWORD for p in parameters):
+        return fn(*args)
+    # Upstream arguments and test outputs take precedence over same-named variables.
+    bound = {p.name for p, _ in zip(parameters, args) if p.kind == p.POSITIONAL_OR_KEYWORD}
+    if not bound.isdisjoint(variables):
+        variables = {k: v for k, v in variables.items() if k not in bound}
+    return fn(*args, **variables)
 
 
 def register(collection):
@@ -36,32 +42,46 @@ def register(collection):
     return decorator
 
 
-def prepare_python(path, block):
+def prepare_python(path, block, parents):
     kind, uuid = block['type'], block['uuid']
     tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == 'mage_ai.data_preparation.decorators':
-            if any(n.name not in (kind, 'test') or n.asname for n in node.names):
-                raise ValueError(f'Unsupported decorator import in {uuid}')
-            continue
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            modules = [node.module] if isinstance(node, ast.ImportFrom) else [n.name for n in node.names]
-            if any((name or '').split('.')[0] == 'mage_ai' for name in modules):
+
+    class BindDecorators(ast.NodeTransformer):
+        def visit_Import(self, node):
+            if any(n.name.split('.')[0] == 'mage_ai' for n in node.names):
                 raise ValueError(f'{uuid} requires the Mage runtime')
-    class StripDecorators(ast.NodeTransformer):
-        def visit_ImportFrom(self, node):
-            if node.module == 'mage_ai.data_preparation.decorators':
-                return ast.copy_location(ast.Pass(), node)
             return node
 
-    code = compile(StripDecorators().visit(tree), str(path), 'exec')
-    return partial(execute_python, block, path, code)
+        def visit_ImportFrom(self, node):
+            if node.module != 'mage_ai.data_preparation.decorators':
+                if (node.module or '').split('.')[0] == 'mage_ai':
+                    raise ValueError(f'{uuid} requires the Mage runtime')
+                return node
+            aliases = []
+            for name in node.names:
+                if name.name not in (kind, 'test'):
+                    raise ValueError(f'Unsupported decorator import in {uuid}')
+                if name.asname:
+                    binding = ast.Assign(
+                        targets=[ast.Name(id=name.asname, ctx=ast.Store())],
+                        value=ast.Name(id=name.name, ctx=ast.Load()),
+                    )
+                    aliases.append(ast.fix_missing_locations(ast.copy_location(binding, node)))
+            return aliases or ast.copy_location(ast.Pass(), node)
+
+    code = compile(BindDecorators().visit(tree), str(path), 'exec')
+    return partial(execute_python, block, path, code, parents)
 
 
-def execute_python(block, path, code, args, variables):
+def execute_python(block, path, code, parents, args, variables):
     functions, checks = [], []
     scope = {'__file__': str(path), '__name__': block['uuid'],
              block['type']: register(functions), 'test': register(checks)}
+    inputs = {f'df_{i}': value for i, value in enumerate(args, 1)}
+    for key, value in zip(parents, args):
+        if key not in scope and not key.startswith('__') and key not in vars(builtins):
+            inputs.setdefault(key, value)
+    scope.update(inputs)
     exec(code, scope)
     if len(functions) != 1:
         raise ValueError(f"Expected one decorated function in {path.name}")
@@ -69,6 +89,10 @@ def execute_python(block, path, code, args, variables):
     outputs = [] if value is None else list(value) if isinstance(value, (tuple, list)) else [value]
     for check in checks:
         invoke(check, outputs, variables)
+    # Functions retain their global scope until cyclic garbage collection.
+    for key, original in inputs.items():
+        if scope.get(key) is original:
+            scope.pop(key, None)
     return outputs[0] if len(outputs) == 1 else outputs
 
 
@@ -135,7 +159,7 @@ def execute_external(root, path, language, tool, inputs, variables):
         raise ValueError(f'{path.name} must write one JSON value to stdout. Log to stderr.') from None
 
 
-def prepare_block(root, block, toolchains):
+def prepare_block(root, block, toolchains, parents):
     kind, uuid = block['type'], block['uuid']
     language = block.get('language') or 'python'
     if language not in LANGUAGES:
@@ -147,7 +171,7 @@ def prepare_block(root, block, toolchains):
             or (block.get('configuration') or {}).get('file_source')):
         raise ValueError(f'Expected a readable local block file at {folder}/{uuid}.{extension}')
     if language == 'python':
-        return prepare_python(path, block)
+        return prepare_python(path, block, parents)
     if language == 'sql':
         return prepare_sql(path, block)
     if language in ('go', 'rust') and language in toolchains:
@@ -172,7 +196,7 @@ def main(project, pipeline, partition):
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
     if '__pipelark_trigger' in variables:
         raise ValueError('Saved triggers require the Mage runtime')
-    runners = {key: prepare_block(root, blocks[key], toolchains) for key, _ in inputs}
+    runners = {key: prepare_block(root, blocks[key], toolchains, parents) for key, parents in inputs}
     remaining = Counter(parent for _, parents in inputs for parent in parents)
     cache = {}
     context = variables.get('context', {})

@@ -2,7 +2,8 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_yaml_ng::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap, HashSet},
     fs,
     path::Path,
 };
@@ -152,16 +153,37 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
     ensure!(!pending.is_empty(), "No executable blocks");
     validate_dependencies(&pending, &ids)?;
 
-    let mut done = HashSet::new();
-    let mut ordered = Vec::new();
-    while !pending.is_empty() {
-        let i = pending
-            .iter()
-            .position(|b| b.upstream_blocks.iter().all(|u| done.contains(u)))
-            .with_context(|| format!("Dependency cycle near {}", pending[0].uuid))?;
-        let block = pending.remove(i);
-        done.insert(block.uuid.clone());
-        ordered.push(block);
+    // Select the earliest declared ready block, preserving Mage input order.
+    let positions: HashMap<_, _> = pending
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.uuid.as_str(), i))
+        .collect();
+    let mut children = vec![Vec::new(); pending.len()];
+    let mut remaining = Vec::with_capacity(pending.len());
+    let mut ready = BinaryHeap::new();
+    for (i, b) in pending.iter().enumerate() {
+        remaining.push(b.upstream_blocks.len());
+        if b.upstream_blocks.is_empty() {
+            ready.push(Reverse(i));
+        }
+        for parent in &b.upstream_blocks {
+            children[positions[parent.as_str()]].push(i);
+        }
+    }
+    let mut ordered = Vec::with_capacity(pending.len());
+    let mut slots: Vec<_> = pending.into_iter().map(Some).collect();
+    while let Some(Reverse(i)) = ready.pop() {
+        ordered.push(slots[i].take().unwrap());
+        for &child in &children[i] {
+            remaining[child] -= 1;
+            if remaining[child] == 0 {
+                ready.push(Reverse(child));
+            }
+        }
+    }
+    if let Some(b) = slots.iter().flatten().next() {
+        anyhow::bail!("Dependency cycle near {}", b.uuid);
     }
     Ok(ordered)
 }
