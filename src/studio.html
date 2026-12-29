@@ -384,6 +384,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
 .ops label {display:grid;gap:6px;color:var(--soft);font-size:12px;min-width:0}
 .ops .wide {grid-column:1/-1}
 .ops input,#sshIdentity {background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;font:13px var(--mono);padding:9px;width:100%;min-width:0}
+#sqlConnections .preferences {display:grid;gap:10px;margin:10px 0}
 #sshHosts dl,#addHost {margin:16px 0}
 #addHost summary,#settingsBody a {color:var(--teal);cursor:pointer}
 </style>
@@ -633,7 +634,8 @@ pipelark dev --cwd sales-demo</textarea>
     </select>
     <small id="languageHint"></small>
     <label for="connection" id="connectionLabel" hidden>SQL connection alias</label>
-    <input id="connection" aria-label="SQL connection alias" pattern="[a-zA-Z0-9_\-]+" placeholder="Alias only" autocomplete="off" spellcheck="false" hidden>
+    <datalist id="sqlAliases"></datalist>
+    <input list="sqlAliases" id="connection" aria-label="SQL connection alias" pattern="[a-zA-Z0-9_\-]+" placeholder="Alias only" autocomplete="off" spellcheck="false" hidden>
     <div class="row" id="loaderPath" hidden><svg><use href="#fileIcon"/></svg><span></span></div>
     <div id="createError" class="notice" role="alert"></div>
     <div class="row actions"><button type="button" class="ghost" id="cancelCreate">Cancel</button><button id="submitCreate" class="primary">Create pipeline</button></div>
@@ -650,6 +652,7 @@ pipelark dev --cwd sales-demo</textarea>
       <button class="ghost" aria-controls="workspaceSettings"><svg><use href="#folder"/></svg>Workspace</button>
       <button class="ghost" aria-controls="runtimeSettings"><svg><use href="#activity"/></svg>Runtime</button>
       <button class="ghost" aria-controls="sourceDialog"><svg><use href="#branch"/></svg>Git sync</button>
+      <button class="ghost" aria-controls="connectionSettings"><svg><use href="#plug"/></svg>Connections</button>
       <button class="ghost" aria-controls="alertSettings"><svg><use href="#activity"/></svg>Alerts</button>
       <button class="ghost" aria-controls="sshSettings"><svg><use href="#shield"/></svg>SSH executors</button>
       <button class="ghost" aria-controls="accessSettings"><svg><use href="#shield"/></svg>Access</button>
@@ -692,6 +695,14 @@ pipelark dev --cwd sales-demo</textarea>
         <span class="eyebrow">Git sync</span>
         <p>Use a clean, dedicated clone with an <code>origin</code> remote. Set <code>PIPELARK_GIT_BRANCH</code> to the checked-out branch before starting <code>pipelark dev</code>. Studio only fast-forwards clean checkouts.</p>
         <p>Keep <code>PIPELARK_GIT_WRITE</code> off unless trusted editors should push changes directly to the branch.</p>
+      </section>
+      <section id="connectionSettings" hidden>
+        <h3>Database connections</h3>
+        <p>Aliases configured on this controller. Each check opens a fresh PostgreSQL or MySQL session, runs <code>SELECT 1</code> and closes it. Remote workers use their own network and credentials.</p>
+        <div id="sqlHint" class="notice" role="status"></div>
+        <div id="sqlConnections"></div>
+        <p>Define aliases with <code>PIPELARK_CONNECTIONS</code> and restart Studio. SQL blocks use the alias, keeping credentials out of the pipeline.</p>
+        <a href="https://github.com/gbretas/pipelark/blob/main/docs/connections.md" target="_blank" rel="noopener noreferrer">Connection setup and private DNS ↗</a>
       </section>
       <section id="alertSettings" hidden>
         <div class="row spread"><h3>Run alerts</h3><span class="status" id="deliveryState"></span></div>
@@ -867,6 +878,7 @@ $('pipelineName').oninput = $('language').onchange = () => {
   $('connectionLabel').hidden = $('connection').hidden = language !== 'sql';
   $('connection').disabled = language !== 'sql';
   $('connection').required = language === 'sql';
+  if (language === 'sql' && !inventory?.team_access && !$('sqlAliases').children.length) loadConnections(false);
   $('loaderPath').hidden = !name.validity.valid;
   $('loaderPath').lastElementChild.textContent = 'data_loaders/load_' + name.value + '.' + ext;
 };
@@ -883,7 +895,7 @@ async function api(path, method = 'GET', body, action = 'studio', revision) {
     const reason = await response.text();
     throw Error(reason || (response.status === 409 ? 'The worker is busy or the run has changed.' : 'Request failed (' + response.status + ').'));
   }
-  if (method === 'GET' || path === '/api/check' || path.startsWith('/api/block/')) return response.json();
+  if (method === 'GET' || path === '/api/check' || path === '/api/operate' || path.startsWith('/api/block/')) return response.json();
 }
 
 let inventory, current, plan, run, file, timer;
@@ -1499,6 +1511,39 @@ function showSource() {
 }
 const settings = $('settingsDialog'), sections = $('settingsNav').querySelectorAll('button');
 const operatorOnly = 'Managed by your workspace operator.';
+async function loadConnections(panel = true) {
+  const list = $('sqlConnections'), hint = $('sqlHint');
+  if (panel) { list.replaceChildren(); hint.textContent = 'Loading aliases…'; }
+  if (inventory?.team_access) { hint.textContent = operatorOnly; return; }
+  try {
+    const {connections} = await api('/api/operate','POST',JSON.stringify({action:'connections.list'}));
+    $('sqlAliases').replaceChildren(...connections.map(c => new Option(c.name,c.name)));
+    if (!panel) return;
+    hint.textContent = connections.length ? '' : 'No aliases configured on this controller.';
+    for (const c of connections) {
+      const card = element('div','preferences'), header = element('div','row spread');
+      const label = element('strong','mono',c.name), feedback = element('div','notice');
+      feedback.setAttribute('role','status');
+      header.append(label,element('small','',c.driver));
+      card.append(header);
+      if (c.can_check) {
+        const row = element('div','row spread'), button = element('button','','Check connection');
+        row.append(element('small','',c.reuse ? 'Reuse within run' : 'One session per block'),button);
+        card.append(row,feedback);
+        button.onclick = async () => {
+          button.disabled = true;
+          feedback.textContent = 'Connecting…';
+          try {
+            const data = await api('/api/operate','POST',JSON.stringify({action:'connections.check',alias:c.name}));
+            feedback.textContent = 'Connected · ' + duration(Math.round(data.connect_and_query_ms)) + ' including query';
+          } catch(e) { feedback.textContent = e.message; }
+          finally { button.disabled = false; }
+        };
+      }
+      list.append(card);
+    }
+  } catch(e) { if (panel) hint.textContent = e.message; }
+}
 async function loadDelivery() {
   const hint = $('deliveryHint'), form = $('deliveryForm');
   form.hidden = $('channels').hidden = true;
@@ -1572,6 +1617,7 @@ for (const id of ['generateKey','hostForm']) $(id).onsubmit = async e => {
   finally { button.disabled = false; $('settingsBody').scrollTop = 0; }
 };
 function openSettings(id) {
+  if (id === 'connectionSettings') loadConnections();
   if (id === 'alertSettings') loadDelivery();
   if (id === 'sshSettings') loadSSH();
   for (const button of sections) {
@@ -1619,7 +1665,7 @@ function renderSettings() {
   $('policySetup').hidden = !loaded || inventory.team_access;
   $('agentAccess').textContent = !loaded ? 'Check your workspace access before connecting.'
     : (inventory.mcp_operate ? 'Agents can start and stop runs and manage schedules. ' : '')
-      + (inventory.mcp_admin ? 'Operator actions include SSH, Git sync and alert settings. ' : '')
+      + (inventory.mcp_admin ? 'Operator actions include connection checks, SSH, Git sync and alert settings. ' : '')
       + (inventory.mcp_write ? 'Block editing is enabled. ' : '')
       + (inventory.mcp_write || inventory.mcp_operate ? 'Pipeline permissions apply.' : 'Agents have read-only access.')
       + (inventory.team_access ? ' Configure bearer authentication in your client’s secure header settings.' : '');

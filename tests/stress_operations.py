@@ -32,6 +32,7 @@ def server(home, mode):
         (home / 'keys').mkdir(mode=0o700)
         (home / 'alerts').write_text('{"stall_seconds":900}')
         (home / 'alerts').chmod(0o600)
+        env['PIPELARK_CONNECTIONS'] = json.dumps({'internal':dict(driver='postgresql',env='MISSING_DSN',reuse=True)})
         env.update(PIPELARK_SSH_HOME=str(home / 'keys'), PIPELARK_ALERTS_FILE=str(home / 'alerts'))
     root = home / 'project'
     subprocess.run([BIN, 'init', root], env=env, check=True, capture_output=True)
@@ -94,11 +95,18 @@ def exercise():
             request('runs.start', pipeline, fail=True)
             request('schedules.get', pipeline, fail=True)
             request('alerts.get', fail=True)
+            request('connections.list', fail=True)
+            request('connections.check', alias='internal', fail=True)
             request('ssh.list', fail=True)
             request('git.sync', fail=True)
             request('blocks.show', pipeline, input={'block':'orders'}, fail=True)
     print('Default MCP run denial and team scope passed')
     with TemporaryDirectory() as tmp, server(Path(tmp), 'operator') as (cli, mcp):
+        aliases = cli('connections.list')
+        assert aliases == mcp('connections.list')
+        assert aliases['connections'] == [dict(name='internal',driver='postgresql',reuse=True,can_check=True)]
+        cli('connections.check', alias='unknown', fail=True)
+        mcp('connections.check', alias='internal', fail=True)
         assert cli('pipelines.list') == mcp('pipelines.list')
         assert cli('pipelines.check') == mcp('pipelines.check')
         mcp('pipelines.create', 'slow')

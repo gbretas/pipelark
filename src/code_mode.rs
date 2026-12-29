@@ -49,6 +49,7 @@ pub fn tools(studio: bool) -> Value {
         for field in ["parameters", "input"] {
             input["properties"][field] = json!({"type":"object"});
         }
+        input["properties"]["alias"] = json!({"type":"string"});
         input["properties"]["partition"] = json!({"type":"string"});
         input["properties"]["revision"] = json!({"type":["string","null"]});
     }
@@ -76,7 +77,9 @@ fn actions() -> Vec<&'static str> {
         ]);
     }
     if operations::admin() {
-        fields.extend(["alerts.get shows configured delivery channels",
+        fields.extend(["connections.list lists aliases on this controller without connection strings",
+        "connections.check requires alias to open one connection for SELECT 1 on the controller",
+        "alerts.get shows configured delivery channels",
         "alerts.set requires input {stall_seconds,email?,phone?} for configured channels",
         "ssh.list shows public keys and workers",
         "ssh.generate requires input {name} for a new Ed25519 key",

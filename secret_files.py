@@ -115,7 +115,7 @@ def _put_secret():
         raise SystemExit("Cannot update vault. Check input, paths, permissions and key.") from None
 
 
-def load_secret_files():
+def load_secret_files(only=None):
     is_server = "PIPELARK_INTERNAL_TOKEN" in os.environ
     raw = os.environ.pop("PIPELARK_SECRET_FILES", None)
     if raw is None:
@@ -126,6 +126,8 @@ def load_secret_files():
         raise SystemExit("Invalid PIPELARK_SECRET_FILES JSON or duplicate key") from None
     if not isinstance(refs, dict):
         raise SystemExit("Expected an object mapping environment names to secret references")
+    if only is not None:
+        refs = {only: refs[only]} if only in refs else {}
     if not is_server:
         refs.pop("DEFAULT_OWNER_PASSWORD", None)
     for key in refs:

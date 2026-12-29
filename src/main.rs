@@ -2,6 +2,7 @@ mod access;
 mod alerts;
 mod cli;
 mod code_mode;
+mod connections;
 mod control;
 mod executor;
 mod gateway;

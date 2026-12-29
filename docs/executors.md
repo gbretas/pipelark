@@ -143,6 +143,15 @@ Use independent pipelines with disjoint output paths and database writes.
    and Python dependencies. SSH sessions do not inherit container secrets.
    Provision the worker account separately for any external connections.
 
+The forced worker command reads two optional operator-mounted files on
+each SSH connection. `/run/worker/connections.json` holds the alias map
+from [SQL connections](connections.md). `/run/worker/secret-files.json`
+holds the [secret reference map](secrets.md). Use read-only mounts
+outside the project. Make both files readable by the worker account.
+Mount any referenced files separately and install the corresponding
+drivers. Keep credential values out of the two JSON maps. Changes are
+picked up by new SSH sessions. Existing runs keep their current settings.
+
 This example uses an internal network. For ECS, deploy the two targets as
 separate private services with stable worker DNS names, provision SSH keys
 at runtime and mount EFS or stage the same verified snapshot on every task.

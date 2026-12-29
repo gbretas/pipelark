@@ -177,11 +177,16 @@ def exercise(template, git_mode):
         assert call('/api/ssh') == dict(enabled=True, keys=[key], hosts=[registered])
         with open('/workspace/project/metadata.yaml', 'a') as f:
             print('\npipelark_executor: isolated', file=f)
+        Path('/run/worker/connections.json').write_text('{"local":{"driver":"sqlite","env":"LOCAL_DB"}}')
+        Path('/run/worker/secret-files.json').write_text('{"LOCAL_DB":"/tmp/worker-db"}')
+        Path('/tmp/worker-db').write_text(':memory:')
         orders = workspace / 'project/data_loaders/orders.py'
         original = orders.read_text()
         orders.write_text(original.replace('    return', '''    import os, time
     assert os.getuid() == 1000 and 'SSH_CONNECTION' in os.environ
     assert kwargs['unit'] == 'EUR'
+    assert os.environ['LOCAL_DB'] == ':memory:'
+    assert 'local' in os.environ['PIPELARK_CONNECTIONS']
     time.sleep(2)
     return'''))
         route = '/api/schedule/daily_sales'

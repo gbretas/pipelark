@@ -86,7 +86,7 @@ Use trusted local clients only. A subprocess shares the service OS identity.
 
 ## Studio actions
 
-On main after Beta 3, start native Studio with `PIPELARK_MCP_OPERATE=1`
+From Beta 4, start native Studio with `PIPELARK_MCP_OPERATE=1`
 to enable structured operations on the HTTP endpoint. Stdio has no live
 controller. Keep the endpoint private and give the agent its own team token.
 A run can invoke trusted code with external side effects. A scheduled run
@@ -119,7 +119,7 @@ same actions and input fields. The following switches are independent.
 - `PIPELARK_MCP_WRITE=1` enables source access and edits. With live controls
   it also permits creating local pipelines. Git writes require the separate
   publishing switch and team publish permission.
-- `PIPELARK_MCP_ADMIN=1` adds alerts, SSH identities and Git refresh to live
+- `PIPELARK_MCP_ADMIN=1` adds connection checks, alerts, SSH identities and Git refresh to live
   controls for single-operator installations only. Enabling this trusts the
   agent to register remote workers and change notification destinations.
   Private keys and delivery passwords stay on the controller.

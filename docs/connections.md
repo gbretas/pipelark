@@ -40,6 +40,32 @@ Keep credentials out of Git, block files, run variables and the alias map.
 Use `serve PROJECT` for a configured workspace. The isolated `local` command
 clears inherited connection settings. Run history has [separate storage](agent-storage.md).
 
+## Check connectivity from Studio
+
+In a single-operator deployment, open **Settings → Connections**. The list
+shows aliases, drivers and session reuse. SQL pipeline creation suggests
+these aliases. Use **Check connection** to open a fresh PostgreSQL or MySQL
+session, run the fixed query `SELECT 1 AS probe`, commit and disconnect.
+It can create database audit entries. The elapsed time includes connection
+setup and query execution. Python startup and resolving secret references
+are outside the measurement. Each check has a 15-second overall deadline.
+
+```sh
+pipelark studio connections.list
+printf '%s\n' '{"alias":"warehouse"}' | pipelark studio connections.check --input
+```
+
+With [operator actions](agents.md#studio-actions) enabled, call MCP
+`execute` with `{"action":"connections.check","alias":"warehouse"}`.
+Credentials, SQL text, hostnames and driver errors are excluded from the
+response. The server resolves the selected secret reference on each check.
+Keep driver packages in the configured Python environment. The check
+runs Python in isolated mode and ignores `PYTHONPATH`.
+
+**Scope matters.** This checks the Studio controller. An executor on
+another host can have different [DNS and routing](networking.md), secrets
+and dependencies. Verify remote access separately before scheduling work.
+
 ## Reuse a session within one run
 
 By default each SQL block opens a fresh connection. For many short queries

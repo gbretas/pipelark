@@ -87,6 +87,8 @@ only on the command line. Keep secrets out of parameters and settings.
 | `blocks.edit <id>` | `input` with `block` and `edit`, as shown below |
 | `schedules.get <id>` | None |
 | `schedules.set <id>` | Pass the [schedule](teams.md#manage-a-local-schedule) `settings` object as `input`, retaining its numeric `revision`. |
+| `connections.list` | None. Lists controller aliases and drivers. |
+| `connections.check` | `{"alias":"warehouse"}` for a [fixed connectivity check](connections.md#check-connectivity-from-studio) |
 | `alerts.get`, `ssh.list` | None |
 | `alerts.set` | `input` with `stall_seconds` and the `email` or `phone` for each configured [alert channel](alerts.md) |
 | `ssh.generate` | `{"input":{"name":"sales-controller"}}` |

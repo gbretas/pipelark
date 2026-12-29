@@ -61,6 +61,10 @@ enum Action {
     Show { pipeline: String, input: BlockRead },
     #[serde(rename = "blocks.edit")]
     Save { pipeline: String, input: BlockWrite },
+    #[serde(rename = "connections.list")]
+    Connections {},
+    #[serde(rename = "connections.check")]
+    Probe { alias: String },
     #[serde(rename = "alerts.get")]
     Alerts {},
     #[serde(rename = "alerts.set")]
@@ -121,7 +125,14 @@ pub async fn call(
         );
     }
     match &action {
-        Alerts {} | UpdateAlerts { .. } | Keys {} | Generate { .. } | Register { .. } | Sync {} => {
+        Connections {}
+        | Probe { .. }
+        | Alerts {}
+        | UpdateAlerts { .. }
+        | Keys {}
+        | Generate { .. }
+        | Register { .. }
+        | Sync {} => {
             ensure!(
                 access.is_none() && (!mcp || admin()),
                 "Operator access required"
@@ -194,6 +205,8 @@ pub async fn call(
             )
             .await
         }
+        Connections {} => return crate::connections::list(),
+        Probe { alias } => return crate::connections::check(&state.0.0, &alias).await,
         Alerts {} => crate::alerts::settings(state).await,
         UpdateAlerts { input } => crate::alerts::save(state, Json(input))
             .await
