@@ -316,12 +316,42 @@ after the last direct consumer. User references, shared buffers and Python
 allocators can retain memory. Parquet reduces retained data between blocks
 but still materializes the frame for each read. Encoding and decoding
 can increase [peak memory](../benchmarks/README.md#one-transform-ten-exporters). It does not stream oversized
-inputs or persist a checkpoint. Files remain local to one worker and run.
+inputs or persist a checkpoint. By default, files remain local to one worker and run.
 
 Open the block in Studio or run `pipelark pipelines plan <id> --json`.
 For native Python producers with consumers, `output.policy` and
 `output.consumers` also appear in the MCP plan. External programs still
 require JSON-compatible inputs.
+
+### Keep selected intermediate outputs in S3
+
+For example, archive one Parquet output for seven days with a 100 MiB
+limit per object. Set `PIPELARK_S3_ARTIFACTS` on each native worker.
+
+```json
+{"daily_sales":{"bucket":"private-example","region":"us-west-2","days":7,"max_bytes":104857600,"blocks":["normalize"]}}
+```
+
+Use `serve` or `run` with pandas, pyarrow and a recent boto3 supporting
+conditional writes. The SSH worker reads the same JSON from
+`/run/worker/s3-artifacts.json`. The `local` command clears the setting.
+Omitted pipelines keep their normal policy.
+
+Use a dedicated, private, never-versioned bucket with one enabled lifecycle
+rule. Set its filter to the exact prefix `pipelark-artifacts/7d/` and its
+expiration to seven days. Match both to `days` (1–365). Grant the worker
+role `s3:GetBucketVersioning` and `s3:GetLifecycleConfiguration` on the
+bucket and `s3:PutObject` on the selected prefix. Use bucket encryption
+and trusted workers. Pipelark checks the rule before running blocks and
+never changes the bucket or deletes objects. S3 expiration is asynchronous.
+
+Each selected intermediate producer must use `pipelark_output: parquet`.
+One conditional PUT writes `<prefix><pipeline>/<partition>/<block>.parquet`
+before consumers read their local copy. An oversized file or unconfirmed
+write fails the run. The limit is per object (up to 5,000,000,000 bytes),
+so budget separately for run frequency and retries. A later block can fail
+after upload. Check run history before using an artifact. These files are
+not restart checkpoints.
 
 ### Get a strategy suggestion
 

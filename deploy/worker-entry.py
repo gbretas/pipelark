@@ -11,6 +11,7 @@ if not match:
     raise SystemExit("Expected a Pipelark worker request")
 # OpenSSH does not forward the controller environment. Read only worker-owned settings.
 for filename, variable in [('connections.json', 'PIPELARK_CONNECTIONS'),
+                           ('s3-artifacts.json', 'PIPELARK_S3_ARTIFACTS'),
                            ('secret-files.json', 'PIPELARK_SECRET_FILES')]:
     config = Path('/run/worker') / filename
     if config.exists():

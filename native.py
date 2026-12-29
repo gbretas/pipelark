@@ -297,7 +297,76 @@ def check_sources(project):
     json.dump(findings, sys.stdout)
 
 
-def output_handlers(blocks):
+def artifact_writer(pipeline, partition, blocks, remaining):
+    raw = os.environ.pop('PIPELARK_S3_ARTIFACTS', None)
+    if raw is None:
+        return None
+    import re
+
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    try:
+        config = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(config, dict):
+            raise ValueError
+        if pipeline not in config:
+            return None
+        spec = config[pipeline]
+        if not isinstance(spec, dict) or set(spec) != {'bucket', 'region', 'days', 'blocks', 'max_bytes'}:
+            raise ValueError
+        bucket, region, days, selected = (spec[k] for k in ('bucket', 'region', 'days', 'blocks'))
+        limit = spec['max_bytes']
+        if (type(limit) is not int or not 1 <= limit <= 5_000_000_000
+                or not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', bucket)
+                or not re.fullmatch(r'[a-z0-9-]+', region)
+                or type(days) is not int or not 1 <= days <= 365
+                or not isinstance(selected, list) or not selected
+                or not all(re.fullmatch(r'[\w-]+', key) for key in [pipeline, partition, *selected])):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError('Check PIPELARK_S3_ARTIFACTS bucket, region, days, max_bytes and blocks') from None
+    if any(not remaining[key] or blocks[key].get('pipelark_output') != 'parquet' for key in selected):
+        raise ValueError('Select intermediate producers with pipelark_output: parquet')
+    try:
+        import boto3
+        from botocore.config import Config
+    except ImportError:
+        raise ValueError('Install boto3 for S3 artifacts') from None
+
+    prefix = f'pipelark-artifacts/{days}d/'
+    try:
+        client = boto3.client('s3', region_name=region, config=Config(
+            ignore_configured_endpoint_urls=True, connect_timeout=5, read_timeout=15,
+            retries={'total_max_attempts': 2}))
+        versioning = client.get_bucket_versioning(Bucket=bucket)
+        rules = client.get_bucket_lifecycle_configuration(Bucket=bucket)['Rules']
+        valid = not versioning.get('Status') and len(rules) == 1 and all(
+            rule.get('Status') == 'Enabled' and rule.get('Filter') == {'Prefix': prefix}
+            and rule.get('Expiration', {}).get('Days') == days for rule in rules)
+    except Exception:
+        raise ValueError('Cannot verify S3 artifact bucket versioning and lifecycle') from None
+    if not valid:
+        raise ValueError(f'Require an unversioned bucket with {days}-day expiration for {prefix}')
+
+    def archive(key, file):
+        if key not in selected:
+            return
+        if file.seek(0, os.SEEK_END) > limit:
+            raise ValueError('S3 artifact exceeds max_bytes')
+        file.seek(0)
+        try:
+            client.put_object(Bucket=bucket, Key=f'{prefix}{pipeline}/{partition}/{key}.parquet',
+                              Body=file, IfNoneMatch='*')
+        except Exception:
+            raise RuntimeError('S3 artifact write unconfirmed. Check the partition before retrying.') from None
+    return archive
+
+
+def output_handlers(blocks, archive=None):
     policies = {key: block.get('pipelark_output', 'shared') for key, block in blocks.items()}
     if 'copy' in policies.values():
         from copy import deepcopy
@@ -321,6 +390,8 @@ def output_handlers(blocks):
             if any(types.is_nested(field.type) for field in table.schema):
                 raise ValueError(f'{key} contains nested Parquet fields. Use copy or flatten the output')
             parquet.write_table(table, file)
+            if archive:
+                archive(key, file)
             return file
         except BaseException:
             file.close()
@@ -362,7 +433,9 @@ def main(project, pipeline, partition):
     # Resolve standard library tools before adding project modules to the import path.
     if any(b.get('language') not in (None, '', 'python', 'sql') for b in blocks.values()):
         external_tools()
-    store, read, release = output_handlers(blocks)
+    remaining = Counter(parent for _, parents in inputs for parent in parents)
+    archive = artifact_writer(pipeline, partition, blocks, remaining)
+    store, read, release = output_handlers(blocks, archive)
     os.chdir(root)
     sys.path[:0] = [str(root), str(root.parent)]
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
@@ -373,7 +446,6 @@ def main(project, pipeline, partition):
     with sql_sessions() as sessions:
         runners = {key: prepare_block(root, blocks[key], toolchains, parents, sessions)
                    for key, parents in inputs}
-        remaining = Counter(parent for _, parents in inputs for parent in parents)
         cache = {}
         context = variables.get('context', {})
         print('ready', file=replies, flush=True)
