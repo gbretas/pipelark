@@ -1,0 +1,72 @@
+name: pipelark-agents
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: pipelark
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+      - pipelark_password
+    configs:
+      - source: history_role
+        target: /docker-entrypoint-initdb.d/20-role.sql
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./events.sql:/docker-entrypoint-initdb.d/10-events.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "pipelark", "-d", "pipelark"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7.4-alpine
+    profiles: [cache]
+    command: ["redis-server", "/run/secrets/redis.conf", "--appendonly", "yes"]
+    secrets:
+      - redis.conf
+    ports:
+      - "127.0.0.1:16379:6379"
+    volumes:
+      - redis_data:/data
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.3
+    profiles: [analytics]
+    environment:
+      CLICKHOUSE_USER: pipelark
+      CLICKHOUSE_PASSWORD_FILE: /run/secrets/clickhouse_password
+    secrets:
+      - clickhouse_password
+    ports:
+      - "127.0.0.1:18123:8123"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+
+configs:
+  history_role:
+    content: |
+      \set app_password `cat /run/secrets/pipelark_password`
+      CREATE ROLE pipelark LOGIN PASSWORD :'app_password';
+      GRANT USAGE ON SCHEMA public TO pipelark;
+      GRANT SELECT, INSERT ON public.pipelark_events TO pipelark;
+      GRANT USAGE ON SEQUENCE public.pipelark_events_id_seq TO pipelark;
+
+secrets:
+  postgres_password:
+    file: "${HOME}/.config/pipelark/agents/postgres_password"
+  pipelark_password:
+    file: "${HOME}/.config/pipelark/agents/pipelark_password"
+  redis.conf:
+    file: "${HOME}/.config/pipelark/agents/redis.conf"
+  clickhouse_password:
+    file: "${HOME}/.config/pipelark/agents/clickhouse_password"
+
+volumes:
+  postgres_data:
+  redis_data:
+  clickhouse_data:

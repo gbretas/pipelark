@@ -209,6 +209,7 @@ impl Project {
         Ok(Revision {
             project: Project {
                 root,
+                revision: Some(sha.clone()),
                 ..self.clone()
             },
             sha: Some(sha),
@@ -217,7 +218,7 @@ impl Project {
     }
 }
 
-async fn accepted(root: &Path, branch: &str) -> Result<String> {
+pub(crate) async fn accepted(root: &Path, branch: &str) -> Result<String> {
     let head = branch_head(root, branch).await?;
     let sha = output(
         git(root).args([

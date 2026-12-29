@@ -1,12 +1,29 @@
 # Pipelark
 
-Run Python data pipelines from Git without rebuilding the service when a
-block changes. Pipelark plans the dependency graph in Rust and executes
-the blocks in a Python environment with the project's own dependencies.
+Self-hosted Python pipeline orchestration for people and agents. The Rust
+CLI and built-in MCP server share one planner and worker protocol. Sync
+pipeline code from Git without rebuilding the service.
 
-**Early preview.** The first target is a trusted, single-operator Mage OSS
-project with static Python pipelines. The editor, terminal, native actions
-and variable storage come from the installed Mage package.
+**Early preview.** Use trusted projects. The native worker runs without
+Mage. The optional compatibility environment supplies the Mage OSS editor
+and runtime.
+
+## Connect an agent
+
+Build the CLI with stable Rust and a C toolchain. Set the project path to
+a trusted checkout containing `metadata.yaml` and `pipelines/`.
+
+```sh
+./install.sh --native
+export PROJECT=/absolute/path/to/my_project
+export PATH="$PWD/target/release:$PATH"
+export PIPELARK_RUNTIME=native
+pipelark inspect "$PROJECT"
+pipelark agent-config "$PROJECT"
+```
+
+Use the generated configuration in a local stdio MCP client. See
+[agent setup](docs/agents.md) for write permissions, Git sync and history.
 
 ## Run without Mage
 

@@ -30,6 +30,10 @@ build an image or publish anything.
 
 ## Publish a private image
 
+The public upstream repository skips this private-only job. No image
+is published automatically. The steps below apply to a private deployment
+after configuring the repository and package owner in the workflow.
+
 1. Open **Actions → Publish private image → Run workflow**.
 2. Select `main` and click **Run workflow**.
 3. After the run succeeds, use its full commit SHA to

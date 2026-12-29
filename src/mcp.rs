@@ -1,0 +1,208 @@
+use crate::{Project, control};
+use serde_json::{Value, json};
+use tokio::io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const TOOLS: [(&str, &str); 7] = [
+    (
+        "configure",
+        "Select the runtime and optionally tighten block timeout for this MCP session. Requires PIPELARK_MCP_WRITE=1.",
+    ),
+    (
+        "inspect",
+        "List project pipelines and check planner compatibility.",
+    ),
+    (
+        "plan",
+        "Show block dependencies and execution order without running code.",
+    ),
+    (
+        "status",
+        "Read the runtime, Git revision, sync requirements and MCP write access.",
+    ),
+    ("history", "Read recent pipeline runs."),
+    (
+        "run",
+        "Execute project code. Blocks may write to external systems. Requires PIPELARK_MCP_WRITE=1.",
+    ),
+    (
+        "sync",
+        "Fetch and fast-forward the configured Git branch. Changes local code. Requires PIPELARK_MCP_WRITE=1.",
+    ),
+];
+
+fn writes(name: &str) -> bool {
+    matches!(name, "run" | "sync" | "configure")
+}
+
+fn definition((name, description): (&str, &str)) -> Value {
+    let mut schema = json!({"type": "object", "properties": {}, "additionalProperties": false});
+    if matches!(name, "plan" | "run") {
+        schema["properties"]["pipeline"] = json!({"type": "string", "minLength": 1});
+        schema["required"] = json!(["pipeline"]);
+    }
+    if name == "run" {
+        schema["properties"]["variables"] = json!({
+            "type": "object", "description": "Non-secret overrides for this run only."
+        });
+    }
+    if name == "configure" {
+        schema["properties"] = json!({"runtime":{"type":"string","enum":["native","mage"]},
+            "block_limit_seconds":{"type":"integer","minimum":1,"maximum":86400}});
+        schema["minProperties"] = json!(1);
+    }
+    let write = writes(name);
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": schema,
+        "annotations": {
+            "readOnlyHint": !write,
+            "destructiveHint": write,
+            "idempotentHint": !write,
+            "openWorldHint": write
+        }
+    })
+}
+
+fn tool_error(message: &str) -> Value {
+    json!({"content": [{"type": "text", "text": message}], "isError": true})
+}
+
+async fn call(project: &mut Project, params: &Value) -> Result<Value, &'static str> {
+    let name = params["name"].as_str().ok_or("Expected a tool name")?;
+    if !TOOLS.iter().any(|(tool, _)| *tool == name) {
+        return Err("Unknown tool");
+    }
+    let args = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let fields = args.as_object().ok_or("Expected an arguments object")?;
+    let needs_pipeline = matches!(name, "plan" | "run");
+    if fields.keys().any(|key| match key.as_str() {
+        "pipeline" => !needs_pipeline,
+        "variables" => name != "run",
+        "runtime" | "block_limit_seconds" => name != "configure",
+        _ => true,
+    }) {
+        return Ok(tool_error("Unexpected tool argument"));
+    }
+    if needs_pipeline
+        && args["pipeline"]
+            .as_str()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return Ok(tool_error("Expected a non-empty pipeline string"));
+    }
+    if args.get("variables").is_some_and(|v| !v.is_object()) {
+        return Ok(tool_error("Expected variables to be an object"));
+    }
+    if writes(name) && std::env::var("PIPELARK_MCP_WRITE").as_deref() != Ok("1") {
+        return Ok(tool_error(
+            "Write tools are disabled. Start the server with PIPELARK_MCP_WRITE=1 to enable them.",
+        ));
+    }
+    if name == "configure" {
+        if fields.is_empty()
+            || fields
+                .get("runtime")
+                .is_some_and(|v| !matches!(v.as_str(), Some("mage" | "native")))
+        {
+            return Ok(tool_error(
+                "Specify native or mage, or a positive block limit",
+            ));
+        }
+        if let Some(value) = fields.get("block_limit_seconds") {
+            let Some(n @ 1..=86400) = value.as_u64() else {
+                return Ok(tool_error("Expected 1 to 86400 seconds"));
+            };
+            if project
+                .block_limit
+                .is_some_and(|limit| limit > 0 && n > u64::from(limit))
+            {
+                return Ok(tool_error(
+                    "The block limit cannot be increased in this session",
+                ));
+            }
+            project.block_limit = Some(n as u32);
+        }
+        if let Some(runtime) = args["runtime"].as_str() {
+            project.runtime = runtime.into();
+        }
+    }
+    let operation = if name == "configure" { "status" } else { name };
+    match control::call(project, operation, args).await {
+        Ok(data) => {
+            let mut result = json!({
+                "content": [{"type": "text", "text": data.to_string()}],
+                "isError": false
+            });
+            if data.is_object() {
+                result["structuredContent"] = data;
+            }
+            Ok(result)
+        }
+        Err(error) => Ok(tool_error(&error.to_string())),
+    }
+}
+
+fn error(id: &Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+async fn respond(project: &mut Project, initialized: &mut bool, line: &str) -> Option<Value> {
+    let Ok(request) = serde_json::from_str::<Value>(line) else {
+        return Some(error(&Value::Null, -32700, "Parse error"));
+    };
+    if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
+        return Some(error(&Value::Null, -32600, "Invalid request"));
+    }
+    // Notifications have no ID and must never dispatch a tool.
+    let id = request.get("id")?;
+    if !id.is_string() && !id.is_i64() && !id.is_u64() {
+        return Some(error(&Value::Null, -32600, "Invalid request ID"));
+    }
+    if request.get("params").is_some_and(|p| !p.is_object()) {
+        return Some(error(id, -32602, "Expected a params object"));
+    }
+    let params = &request["params"];
+    let result = match request["method"].as_str()? {
+        "ping" => json!({}),
+        "initialize" => {
+            let Some(version) = params["protocolVersion"].as_str() else {
+                return Some(error(id, -32602, "Expected a protocolVersion string"));
+            };
+            let version = match version {
+                "2024-11-05" | "2025-03-26" | "2025-06-18" => version,
+                _ => "2025-11-25",
+            };
+            *initialized = true;
+            json!({
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": false}},
+                "serverInfo": {"name": "pipelark", "version": env!("CARGO_PKG_VERSION")}
+            })
+        }
+        _ if !*initialized => return Some(error(id, -32002, "Server not initialized")),
+        "tools/list" => json!({"tools": TOOLS.map(definition)}),
+        "tools/call" => match call(project, params).await {
+            Ok(result) => result,
+            Err(message) => return Some(error(id, -32602, message)),
+        },
+        _ => return Some(error(id, -32601, "Method not found")),
+    };
+    Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+}
+
+pub async fn serve(mut project: Project) -> anyhow::Result<()> {
+    let mut input = BufReader::new(io::stdin()).lines();
+    let mut output = io::stdout();
+    let mut initialized = false;
+    while let Some(line) = input.next_line().await? {
+        if let Some(response) = respond(&mut project, &mut initialized, &line).await {
+            output.write_all(format!("{response}\n").as_bytes()).await?;
+            output.flush().await?;
+        }
+    }
+    Ok(())
+}

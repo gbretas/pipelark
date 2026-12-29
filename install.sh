@@ -10,6 +10,16 @@ CDPATH= cd -P "$(dirname "$0")"
 [ -f Cargo.lock ] && [ -f requirements.txt ] && [ -f src/main.rs ] ||
     fail "Run ./install.sh from a trusted Pipelark checkout."
 
+case "$*" in
+    --native)
+        cargo build --release --locked --target-dir target
+        printf 'Native CLI and MCP server: %s/target/release/pipelark\n' "$PWD"
+        exit 0
+        ;;
+    "") ;;
+    *) fail "Usage: ./install.sh [--native]" ;;
+esac
+
 for tool in cargo rustc cc uv; do
     command -v "$tool" >/dev/null 2>&1 ||
         fail "Missing $tool on PATH. See docs/install.md for prerequisites."

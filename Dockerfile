@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && install -m 755 target/release/pipelark /usr/local/bin/pipelark
 
 FROM python:3.11-slim-bookworm AS native
-ENV PIPELARK_RUNTIME=native PYTHONDONTWRITEBYTECODE=1
+ENV PIPELARK_RUNTIME=native PYTHONDONTWRITEBYTECODE=1 PIPELARK_STATE_DIR=/tmp/pipelark-state
 COPY --from=rust-build /usr/local/bin/pipelark /usr/local/bin/
 COPY LICENSE NOTICE /usr/local/share/doc/pipelark/
 WORKDIR /tmp
@@ -33,7 +33,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 FROM python:3.11-slim-bookworm
 RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates git openssh-client libgomp1 \
+    && apt-get install -y --no-install-recommends ca-certificates git openssh-client libgomp1 postgresql-client \
     && groupadd --gid 1000 pipelark \
     && useradd --uid 1000 --gid pipelark --create-home pipelark \
     && install -d -o pipelark -g pipelark /workspace /home/pipelark/.mage_data

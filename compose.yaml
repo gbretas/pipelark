@@ -12,6 +12,7 @@ services:
       - PIPELARK_LOCAL_FILES
       - PIPELARK_VARIABLES
       - PIPELARK_RUNTIME
+      - PIPELARK_STATE_DIR=/home/pipelark/.mage_data/pipelark-state
     ports:
       - "127.0.0.1:6789:6789"
     volumes:

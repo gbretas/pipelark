@@ -9,7 +9,7 @@ fn regular_file(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_file())
 }
 
-pub fn inspect(root: &Path) -> Result<()> {
+pub fn report(root: &Path) -> Result<serde_json::Value> {
     // Check each component before looking below it, including in the supplied path.
     let mut prefix = PathBuf::new();
     for component in root.components() {
@@ -97,6 +97,5 @@ pub fn inspect(root: &Path) -> Result<()> {
             "Symbolic links, hidden directories, __pycache__ and non-UTF-8 directory names are skipped.",
         ],
     });
-    println!("{report:#}");
-    Ok(())
+    Ok(report)
 }

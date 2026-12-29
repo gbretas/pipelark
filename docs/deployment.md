@@ -49,7 +49,8 @@ Keep the editor off public networks.
 
 ## Deploy a prebuilt image
 
-The [manual publish workflow](ci.md#publish-a-private-image) tags private
+The public repository does not publish a package. For a private deployment,
+the [manual publish workflow](ci.md#publish-a-private-image) tags private
 images with the full Pipelark commit SHA. Authenticate Docker to GHCR on
 the host with package read access and keep `PIPELARK_PROJECT` set. Use this
 command if your current commit has been published for your platform.

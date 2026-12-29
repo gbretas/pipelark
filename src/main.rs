@@ -1,8 +1,12 @@
+mod control;
 mod gateway;
+mod history;
 mod inventory;
+mod mcp;
 mod plan;
 mod runs;
 mod source;
+mod storage;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::process::Stdio;
@@ -19,7 +23,11 @@ use tokio::{
 #[derive(Clone)]
 struct Project {
     root: PathBuf,
+    workspace: PathBuf,
+    revision: Option<String>,
     python: String,
+    runtime: String,
+    block_limit: Option<u32>,
     sync: source::SyncState,
 }
 
@@ -34,6 +42,38 @@ fn partition() -> String {
 enum BlockEvent {
     Attempt(u64),
     Completed,
+}
+
+struct Trace<'a> {
+    project: &'a Project,
+    pipeline: &'a str,
+    partition: &'a str,
+    started: std::time::Instant,
+    state: &'static str,
+    completed: usize,
+    attempts: usize,
+    block: Option<String>,
+}
+
+impl Trace<'_> {
+    fn emit(&self, state: &str) {
+        let event = serde_json::json!({
+            "pipeline": self.pipeline, "partition": self.partition, "state":state,
+            "revision":self.project.revision, "completed": self.completed,
+            "block":self.block, "attempts":self.attempts,
+            "timestamp_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
+            "duration_ms": self.started.elapsed().as_millis()
+        });
+        if let Err(e) = storage::record(&self.project.workspace, event) {
+            eprintln!("Cannot record run history: {e}");
+        }
+    }
+}
+
+impl Drop for Trace<'_> {
+    fn drop(&mut self) {
+        self.emit(self.state);
+    }
 }
 
 impl Project {
@@ -51,10 +91,47 @@ impl Project {
         overrides: serde_json::Map<String, serde_json::Value>,
         mut progress: impl FnMut(&str, BlockEvent),
     ) -> Result<()> {
+        let mut trace = Trace {
+            project: self,
+            pipeline: id,
+            partition,
+            started: std::time::Instant::now(),
+            state: "cancelled",
+            completed: 0,
+            attempts: 0,
+            block: None,
+        };
+        trace.emit("running");
+        let result = self
+            .dispatch(id, blocks, partition, overrides, |block, event| {
+                trace.block = Some(block.to_owned());
+                match event {
+                    BlockEvent::Attempt(_) => trace.attempts += 1,
+                    BlockEvent::Completed => trace.completed += 1,
+                }
+                progress(block, event);
+            })
+            .await;
+        trace.state = if result.is_ok() {
+            "completed"
+        } else {
+            "failed"
+        };
+        result
+    }
+
+    async fn dispatch(
+        &self,
+        id: &str,
+        blocks: Vec<plan::Block>,
+        partition: &str,
+        overrides: serde_json::Map<String, serde_json::Value>,
+        mut progress: impl FnMut(&str, BlockEvent),
+    ) -> Result<()> {
         eprintln!("Running {id} in {partition}");
-        let native = match env::var("PIPELARK_RUNTIME").as_deref() {
-            Ok("native") => true,
-            Ok("mage") | Err(env::VarError::NotPresent) => false,
+        let native = match self.runtime.as_str() {
+            "native" => true,
+            "mage" => false,
             _ => bail!("PIPELARK_RUNTIME must be native or mage"),
         };
         let inputs: Vec<_> = blocks
@@ -120,7 +197,13 @@ impl Project {
                     );
                 }
             };
-            if let Some(seconds) = block.timeout.filter(|s| *s > 0) {
+            if let Some(seconds) = block
+                .timeout
+                .into_iter()
+                .chain(self.block_limit)
+                .filter(|s| *s > 0)
+                .min()
+            {
                 tokio::time::timeout(
                     std::time::Duration::from_secs(seconds.into()),
                     wait_for_block,
@@ -140,7 +223,7 @@ impl Project {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
-    let usage = "Usage: pipelark inspect PROJECT | pipelark serve PROJECT | pipelark sync PROJECT BRANCH | pipelark <plan|run> PROJECT PIPELINE";
+    let usage = "Usage: pipelark <inspect|status|history|agent-config|mcp> PROJECT | pipelark serve PROJECT | pipelark sync PROJECT BRANCH | pipelark <plan|run> PROJECT PIPELINE";
     if matches!(args.as_slice(),[cmd] if cmd=="--help" || cmd=="-h") {
         println!("{usage}");
         return Ok(());
@@ -148,7 +231,8 @@ async fn main() -> Result<()> {
     if let [cmd, root] = args.as_slice()
         && cmd == "inspect"
     {
-        return inventory::inspect(std::path::Path::new(root));
+        println!("{:#}", inventory::report(std::path::Path::new(root))?);
+        return Ok(());
     }
     let root = PathBuf::from(args.get(1).context(usage)?).canonicalize()?;
     ensure!(
@@ -156,11 +240,35 @@ async fn main() -> Result<()> {
         "Expected an existing Mage project"
     );
     let project = Project {
+        runtime: env::var("PIPELARK_RUNTIME").unwrap_or_else(|_| "mage".into()),
+        block_limit: env::var("PIPELARK_BLOCK_LIMIT")
+            .ok()
+            .map(|v| v.parse())
+            .transpose()?,
+        workspace: root.clone(),
+        revision: None,
         root,
         sync: Default::default(),
         python: env::var("PIPELARK_PYTHON").unwrap_or_else(|_| "python3".into()),
     };
     match args.as_slice() {
+        [cmd, _] if cmd == "agent-config" => {
+            let config = serde_json::json!({"mcpServers":{"pipelark":{
+                "command":env::current_exe()?, "args":["mcp",project.root],
+                "env":{"PIPELARK_RUNTIME":"native","PIPELARK_MCP_WRITE":"0",
+                    "PIPELARK_PYTHON":project.python}
+            }}});
+            println!("{config:#}");
+            Ok(())
+        }
+        [cmd, _] if cmd == "mcp" => mcp::serve(project).await,
+        [cmd, _] if matches!(cmd.as_str(), "status" | "history") => {
+            println!(
+                "{:#}",
+                control::call(&project, cmd, serde_json::json!({})).await?
+            );
+            Ok(())
+        }
         [cmd, _] if cmd == "serve" => {
             if let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") {
                 let seconds = env::var("PIPELARK_SYNC_SECONDS")
