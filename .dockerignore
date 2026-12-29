@@ -1,0 +1,12 @@
+**
+!Cargo.toml
+!Cargo.lock
+!server.py
+!worker.py
+!src/
+src/**
+!src/*.rs
+!src/editor.js
+!requirements.txt
+!LICENSE
+!NOTICE

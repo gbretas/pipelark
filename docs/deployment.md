@@ -1,0 +1,77 @@
+# Deploy Pipelark with Docker Compose
+
+Use Docker with Linux containers, BuildKit and Compose v2 or later. The
+default deployment needs no external Docker network or database service.
+
+## Build and start locally
+
+1. From the Pipelark repository, point Compose at an existing, **trusted**
+   Mage project outside this checkout. Its root must contain `metadata.yaml`
+   and `pipelines/`. The container runs as UID and GID 1000 and needs write
+   access. Editor changes go straight to the host and blocks can make
+   external writes.
+
+   ```sh
+   export PIPELARK_PROJECT=/absolute/path/to/mage-project
+   ```
+
+2. Build and start the service.
+
+   ```sh
+   docker compose up -d --build
+   docker compose logs -f pipelark
+   ```
+
+3. Once Mage is ready, open [http://127.0.0.1:6789](http://127.0.0.1:6789).
+   Use that exact address for the gateway's host and origin checks.
+
+The image runs `pipelark serve /workspace/project` with
+`PIPELARK_BIND=0.0.0.0:6789` inside the container. Compose publishes only
+`127.0.0.1:6789` on the host. Mage stays on container loopback at port 6790.
+Keep the editor off public networks.
+
+## Deploy a prebuilt image
+
+The [manual publish workflow](ci.md#publish-a-private-image) tags private
+images with the full Pipelark commit SHA. Authenticate Docker to GHCR on
+the host with package read access and keep `PIPELARK_PROJECT` set. Use this
+command if your current commit has been published for your platform.
+
+```sh
+export PIPELARK_IMAGE="ghcr.io/gbretas/pipelark:$(git rev-parse HEAD)"
+docker compose up -d --no-build --pull always
+```
+
+This overrides the local pull policy and skips compilation. To roll back,
+set `PIPELARK_IMAGE` to the previous published tag and repeat the Compose
+command. An image digest (`ghcr.io/gbretas/pipelark@sha256:…`) also works.
+Unset `PIPELARK_IMAGE` before returning to local builds.
+
+## Update code and keep data
+
+- The writable project mount supplies the pipelines. Editing them requires
+  no image rebuild. The build context excludes projects, credentials and
+  local virtual environments.
+- Rebuild after changing Rust, the embedded editor, `server.py` or `worker.py`.
+  BuildKit caches Cargo downloads and compilation output. The Python 3.11
+  environment has a separate layer and a uv cache. Include any extra block
+  dependencies in a project-specific image before deployment.
+- The `mage_data` volume stores Mage variables and its default SQLite database
+  under `/home/pipelark/.mage_data`. Use `docker compose stop` to stop the
+  service. Keep the same Compose project name to reuse the volume across
+  upgrades. Use a different `COMPOSE_PROJECT_NAME` for each Mage project.
+
+## Optional Git sync
+
+Mount a dedicated clone owned by UID 1000 with the Mage project at its root.
+Set `PIPELARK_GIT_BRANCH` to the checked-out branch before starting Compose.
+Pipelark fetches from `origin` every 60 seconds by default. Set
+`PIPELARK_SYNC_SECONDS` to change the interval (minimum 10 seconds).
+Fast-forwards update the host checkout. Pipelark runs use committed snapshots,
+so uncommitted editor changes are excluded in this mode.
+
+Git and the OpenSSH client are installed. For a private SSH remote, use a
+local Compose override to mount a dedicated SSH directory read-only at
+`/home/pipelark/.ssh`. Provide a repository-scoped read-only deploy key and
+verified `known_hosts` entries readable by the container user. Keep credentials
+outside both repositories. Project code can read files mounted into the service.

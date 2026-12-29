@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+FROM rust:1-slim-bookworm AS rust-build
+WORKDIR /build
+COPY Cargo.toml Cargo.lock server.py worker.py ./
+COPY src/ src/
+ARG TARGETARCH
+# Rebuild the embedded sources even when a checkout predates the cached target.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=pipelark-target-${TARGETARCH},target=/build/target,sharing=locked \
+    touch src/main.rs \
+    && cargo build --locked --release --bin pipelark \
+    && install -m 755 target/release/pipelark /usr/local/bin/pipelark
+
+FROM python:3.11-slim-bookworm AS python-build
+COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/
+RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends build-essential
+COPY requirements.txt /build/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv venv --python /usr/local/bin/python /opt/venv \
+    && uv pip install --python /opt/venv/bin/python --link-mode=copy \
+        --compile-bytecode -r /build/requirements.txt
+
+FROM python:3.11-slim-bookworm
+RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git openssh-client libgomp1 \
+    && groupadd --gid 1000 pipelark \
+    && useradd --uid 1000 --gid pipelark --create-home pipelark \
+    && install -d -o pipelark -g pipelark /workspace /home/pipelark/.mage_data
+ENV PATH="/opt/venv/bin:${PATH}" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    MAGE_DATA_DIR=/home/pipelark/.mage_data \
+    PIPELARK_BIND=0.0.0.0:6789
+COPY --from=python-build /opt/venv /opt/venv
+COPY LICENSE NOTICE /usr/local/share/doc/pipelark/
+COPY --from=rust-build /usr/local/bin/pipelark /usr/local/bin/
+USER pipelark
+WORKDIR /workspace
+EXPOSE 6789
+STOPSIGNAL SIGINT
+ENTRYPOINT ["pipelark"]
+CMD ["serve", "/workspace/project"]

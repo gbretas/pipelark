@@ -1,0 +1,62 @@
+# Install Pipelark on macOS or Linux
+
+Use a trusted clone of Pipelark and keep your Mage project outside it. Install
+a current stable Rust toolchain (`cargo` and `rustc`), a C toolchain (`cc`) and
+[uv](https://docs.astral.sh/uv/getting-started/installation/) on your `PATH`.
+On macOS, the Xcode Command Line Tools provide `cc`. On Linux, use your
+distribution's build tools. You also need Git to clone the repository or
+sync a project. The first install needs network access.
+
+## Install or update
+
+Run this command from the root of the Pipelark clone as your regular user.
+
+```sh
+./install.sh
+```
+
+The script builds `target/release/pipelark` with `cargo build --release --locked`.
+It uses uv to create a Python 3.11 environment in `.local/venv` and install
+[requirements.txt](../requirements.txt). If uv needs to download Python, it
+stores it in `.local/python`. Cargo and uv can reuse their usual caches.
+
+Run the same command after updating the clone. The installer reuses only a
+virtual environment it marked with `.pipelark-managed`. If another environment
+occupies `.local/venv`, use a clean clone. The installer leaves an existing
+`.venv`, your shell configuration and your Mage project alone.
+
+## Start the editor
+
+Use the wrapper directly. It finds the binary and Python without activation
+and resolves relative project paths from your current working directory.
+When evaluating an existing installation, use a copy of the project and a
+separate Mage data directory. Starting Mage can run database migrations.
+
+```sh
+./.local/bin/pipelark serve ../my-mage-project
+```
+
+Replace `../my-mage-project` with a trusted Mage project containing
+`metadata.yaml` and `pipelines/`. Once Mage is ready, open
+[http://127.0.0.1:6789](http://127.0.0.1:6789). Use Ctrl+C to stop.
+Editor changes write to the project and running blocks can affect external
+systems.
+
+## Optional project dependencies
+
+If your blocks need extra packages, review the project's requirements first.
+From the Pipelark clone, install both sets together so uv checks the project's
+requirements against Pipelark's pins.
+
+```sh
+uv pip install --python .local/venv/bin/python \
+  -r requirements.txt -r ../my-mage-project/requirements.txt
+```
+
+To use a separate interpreter that already has both sets of dependencies,
+set `PIPELARK_PYTHON` for that invocation.
+
+```sh
+PIPELARK_PYTHON=/absolute/path/to/venv/bin/python \
+  ./.local/bin/pipelark serve ../my-mage-project
+```

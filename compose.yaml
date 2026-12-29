@@ -1,0 +1,24 @@
+services:
+  pipelark:
+    image: "${PIPELARK_IMAGE:-pipelark:local}"
+    build: .
+    pull_policy: never
+    init: true
+    command: ["serve", "/workspace/${PIPELARK_PROJECT_NAME:-project}"]
+    environment:
+      - PIPELARK_GIT_BRANCH
+      - PIPELARK_SYNC_SECONDS
+      - PIPELARK_LOCAL_FILES
+      - PIPELARK_VARIABLES
+    ports:
+      - "127.0.0.1:6789:6789"
+    volumes:
+      - type: bind
+        source: "${PIPELARK_PROJECT:?Set PIPELARK_PROJECT to an existing Mage project directory}"
+        target: /workspace/${PIPELARK_PROJECT_NAME:-project}
+        bind:
+          create_host_path: false
+      - mage_data:/home/pipelark/.mage_data
+
+volumes:
+  mage_data:
