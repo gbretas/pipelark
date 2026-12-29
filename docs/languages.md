@@ -216,7 +216,7 @@ The worker rejects numbers such as `1e999` that overflow a Python float.
 The worker buffers inputs and outputs in memory. Convert data frames, dates
 and other non-JSON values before passing them to an external process.
 
-Python-to-Python values stay in memory without JSON conversion. SQL uses
+Python-to-Python values use shared memory by default. See [output policies](#python-output-policies). SQL uses
 the [connection driver and bound parameters](connections.md).
 
 Before the first block runs, the worker checks local files and required
@@ -236,3 +236,49 @@ Run `python3 -B -S tests/stress_data.py` for mixed-block rounds 34–41.
 It assembles the same Python sources as the embedded worker and uses temporary
 projects, in-memory SQLite and POSIX sh. It prints the load and elapsed time
 for each round and returns a nonzero exit status on failure.
+
+
+## Python output policies
+
+Starting on main after Beta 5, set `pipelark_output` on the **producer**
+in `pipelines/<id>/metadata.yaml`. Existing Python blocks default to
+`shared`. No exporter code or intermediate file path is required.
+
+```yaml
+blocks:
+  - uuid: source
+    type: data_loader
+  - uuid: normalize
+    type: transformer
+    upstream_blocks: [source]
+    pipelark_output: parquet
+  - uuid: warehouse
+    type: data_exporter
+    upstream_blocks: [normalize]
+  - uuid: report
+    type: data_exporter
+    upstream_blocks: [normalize]
+```
+
+- **shared** passes the same Python object to each downstream block.
+  A mutation is visible to later readers. Use for read-only consumers.
+- **copy** calls Python's `copy.deepcopy` for each consumer. This requires
+  extra memory. Copy semantics depend on the object. For example, nested
+  Python objects inside pandas object columns can still be shared.
+- **parquet** writes one pandas DataFrame to a temporary file and reads it
+  back separately for each consumer. Install pandas and PyArrow in the
+  worker interpreter. Use a private temporary directory on suitable storage
+  and configure `TMPDIR` on the worker. The worker closes the file after
+  the final consumer. Process exit also closes it. Validate schema and
+  index round trips before switching an existing pipeline.
+
+The native worker runs these blocks sequentially. It drops cached outputs
+after the last direct consumer. User references, shared buffers and Python
+allocators can retain memory. Parquet reduces retained data between blocks
+but still materializes the frame for each read. It does not stream oversized
+inputs or persist a checkpoint. Files remain local to one worker and run.
+
+Open the block in Studio or run `pipelark pipelines plan <id> --json`.
+For native Python producers with consumers, `output.policy` and
+`output.consumers` also appear in the MCP plan. External programs still
+require JSON-compatible inputs.

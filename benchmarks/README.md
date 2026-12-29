@@ -144,3 +144,24 @@ session ID appearing in two runs. The count is cumulative over the burst,
 not peak open connections. The verification connection is excluded.
 These measurements compare Pipelark with and without session reuse.
 They do not compare database drivers against Mage.
+
+## One transform, ten exporters
+
+Build with `cargo build --release --locked` and run
+`python3 -B benchmarks/fanout.py` in a Python environment with pandas and
+PyArrow. The [recorded samples](fanout-results.txt) used Python 3.11.18,
+pandas 2.3.3 and PyArrow 19.0.1 on Apple Silicon with networking disabled.
+
+Each fresh CLI process builds a million integer order IDs, adds a cents
+column and runs ten sequential exporters. Each exporter sums the column
+and writes a local JSON report. The timer includes interpreter startup,
+imports and shutdown. Project generation and verification are outside it.
+
+The loader and transformer each create an exclusive marker. A second
+invocation fails. A weak reference checks whether exporters see the
+original DataFrame, whether Parquet released it before the first read,
+and whether it was gone by process exit. The warm-up deliberately mutates
+the first row in one exporter and checks the effect on the other nine.
+The six timed runs per policy alternate forward and reverse order and
+verify all ten sums without mutation. This measures local data transfer
+with a small sink. It does not measure peak RAM or remote database writes.

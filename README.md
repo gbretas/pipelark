@@ -1,4 +1,4 @@
-# ![Pipelark — Pipelines for you and your agents](docs/hero.svg)
+# ![Pipelark — Data pipelines built for AI agents](docs/hero.svg)
 
 [![CI](https://github.com/gbretas/pipelark/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gbretas/pipelark/actions/workflows/ci.yml)
 [![Conventional Commits](https://github.com/gbretas/pipelark/actions/workflows/commits.yml/badge.svg?branch=main)](https://github.com/gbretas/pipelark/actions/workflows/commits.yml)
@@ -8,12 +8,12 @@
 [![Self-hosted with Docker](https://img.shields.io/badge/Docker-self--hosted-1676cc?logo=docker&logoColor=white)](docs/deployment.md)
 [![MCP Code Mode](https://img.shields.io/badge/MCP-Code_Mode-168579?logo=modelcontextprotocol&logoColor=white)](docs/agents.md)
 
-**Build in Pipe Studio. Run from the CLI. Debug with your agent.**
+**Your data pipelines, orchestrated by AI agents on infrastructure you control.**
 
-Pipelark is a self-hosted pipeline orchestrator built in Rust. Mix six languages
-in one graph, then push changes through Git without redeploying the runner.
-When a run fails, your agent can inspect the plan and run history through
-read-only MCP access.
+Pipelark is a self-hosted orchestrator built in Rust. Build a pipeline in
+Pipe Studio, inspect it from the CLI and let your agent investigate a failed
+block through MCP. With permission, the agent can edit the block, publish
+the fix through Git and start the next run. You choose what it can do.
 
 [Quickstart](#quickstart) · [Benchmarks](#cli-benchmarks) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) ·
 [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) · [AWS Fargate](docs/ecs.md) ·
@@ -24,6 +24,23 @@ read-only MCP access.
 > per workspace. This candidate queues busy starts for up to 24 hours.
 > The published preview skips missed starts. Keep production schedules on
 > their existing runner while validating migrations.
+
+## Load once. Transform once. Feed ten exporters.
+
+One million rows, one pandas transformation and ten exporters in **338 ms**
+on an Apple M4 Pro. All ten Python blocks read the same DataFrame in
+sequence. The worker released its reference after the last consumer.
+
+| Output policy | What each exporter gets | Median CLI time |
+| --- | --- | ---: |
+| Shared memory · default | The same object, suitable for read-only consumers | 338 ms |
+| Copy | A separate copy of the numeric DataFrame | 340 ms |
+| Temporary Parquet | A fresh DataFrame from one worker-managed file | 464 ms |
+
+These local exporters each sum a column and write a small JSON report.
+External databases and network delivery are outside the measurement.
+Copy and Parquet are available on main after Beta 5.
+[Choose a policy](docs/languages.md#python-output-policies) · [Reproduce the benchmark](benchmarks/README.md#one-transform-ten-exporters)
 
 ## See the block that needs attention
 
@@ -126,7 +143,7 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
 ## Quickstart
 
-**[Download the Beta 4 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.4)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 5 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.5)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
@@ -236,7 +253,7 @@ Pipelark reads saved files directly.
 | Area | Behavior |
 | --- | --- |
 | Execution | Static loaders, transformers, exporters and custom blocks run sequentially in dependency order. Existing `@test` checks run before downstream blocks. |
-| Data | One Python worker per run. Python outputs pass in memory. External programs exchange JSON over stdin and stdout. Consumers share mutable objects. Outputs expire after their last consumer. |
+| Data | One Python worker per run. Python outputs pass in memory. External programs exchange JSON over stdin and stdout. Python consumers share mutable objects by default. Outputs expire after their last consumer. |
 | Variables | Inline pipeline defaults, then `PIPELARK_VARIABLES` as JSON, then Pipe Studio's **Run variables** for one run. Use non-secret values such as `{"batch_size":500}`. |
 | Limits | One attempt per block. Set `PIPELARK_BLOCK_LIMIT` in seconds. A shorter positive timeout in block metadata takes precedence. |
 

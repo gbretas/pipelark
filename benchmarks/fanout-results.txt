@@ -1,0 +1,24 @@
+shared mutation check passed
+copy mutation check passed
+parquet mutation check passed
+shared 0 345.9
+copy 0 343.42
+parquet 0 488.56
+parquet 1 468.89
+copy 1 346.39
+shared 1 319.97
+shared 2 344.05
+copy 2 336.98
+parquet 2 459.41
+parquet 3 461.7
+copy 3 332.43
+shared 3 355.52
+shared 4 332.82
+copy 4 363.51
+parquet 4 453.81
+parquet 5 466.72
+copy 5 329.89
+shared 5 331.72
+shared median_ms 338.44
+copy median_ms 340.2
+parquet median_ms 464.21

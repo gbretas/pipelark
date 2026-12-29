@@ -1246,14 +1246,15 @@ function drawPlan() {
     card.node = element('button', 'node');
     card.step = element('button', 'step');
     const inputs = parents.length ? 'From ' + block.upstream.join(', ') : 'No inputs';
+    const transfer = block.output ? ' · ' + block.output.policy + ' → ' + block.output.consumers : '';
     const status = element('span', 'status');
     status.dataset.lang = block.extension?.toUpperCase() || '';
     card.node.classList.toggle('long', block.uuid.length > 21);
     card.node.append(header, name, status);
     card.step.append(number.cloneNode(true), type.cloneNode(true), name.cloneNode(true),
-      element('small', 'clip', inputs), element('span', 'status'));
+      element('small', 'clip', inputs + transfer), element('span', 'status'));
     for (const button of [card.node, card.step]) {
-      button.title = block.uuid + ' · ' + kinds.get(kind) + ' · ' + inputs + (block.timeout ? ' · ' + block.timeout + 's timeout' : '');
+      button.title = block.uuid + ' · ' + kinds.get(kind) + ' · ' + inputs + transfer + (block.timeout ? ' · ' + block.timeout + 's timeout' : '');
       button.onclick = () => {
         if (file?.uuid !== block.uuid && canLeave()) openBlock(block.uuid);
       };
@@ -1354,7 +1355,8 @@ function clearEditor() {
 async function openBlock(uuid) {
   clearEditor();
   const block = plan.blocks.find(b=>b.uuid===uuid);
-  $('languageLabel').textContent = block.language;
+  const output = block.output;
+  $('languageLabel').textContent = block.language + (output ? ' · ' + output.policy + ' → ' + output.consumers : '');
   const target = file = { uuid, language:block.language, path:'/api/block/' + segment(current.uuid) + '/' + segment(uuid) };
   for (const [id, card] of cards) {
     card.node.setAttribute('aria-pressed', uuid === id);

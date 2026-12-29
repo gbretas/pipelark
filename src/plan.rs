@@ -37,6 +37,9 @@ impl Block {
             .filter(|s| !s.is_empty())
             .unwrap_or("python")
     }
+    pub fn output_policy(&self) -> &str {
+        self.meta["pipelark_output"].as_str().unwrap_or("shared")
+    }
     pub fn kind(&self) -> &str {
         self.meta["type"].as_str().unwrap_or_default()
     }
@@ -247,6 +250,14 @@ fn validate_retry(config: &Value) -> Result<()> {
 fn validate_block(b: &Block) -> Result<()> {
     let m = &b.meta;
     validate_execution(m, &b.uuid)?;
+    if let Some(policy) = m.get("pipelark_output") {
+        ensure!(
+            b.language() == "python"
+                && matches!(policy.as_str(), Some("shared" | "copy" | "parquet")),
+            "Block {} requires a Python producer and pipelark_output shared, copy or parquet",
+            b.uuid
+        );
+    }
     let config = &m["configuration"];
     let dynamic = &config["dynamic"];
     let is_dynamic = match dynamic {

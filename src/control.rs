@@ -21,12 +21,21 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
 pub fn graph(project: &Project, id: &str) -> Result<Value> {
     let blocks = plan::load(&project.root, id)?;
 
+    let mut consumers = std::collections::HashMap::new();
+    for parent in blocks.iter().flat_map(|b| &b.upstream_blocks) {
+        *consumers.entry(parent).or_insert(0usize) += 1;
+    }
     let graph: Vec<_> = blocks
             .iter()
             .map(|b| {
-                json!({
+                let mut entry = json!({
                     "uuid": b.uuid, "kind":b.kind(), "language":b.language(), "extension":plan::extension(b.language()).ok(), "upstream": b.upstream_blocks, "timeout": b.timeout
-                })
+                });
+                if project.runtime == "native" && b.language() == "python"
+                    && let Some(count) = consumers.get(&b.uuid) {
+                    entry["output"] = json!({"policy":b.output_policy(),"consumers":count});
+                }
+                entry
             })
             .collect();
     let mut result = json!({"pipeline":id,"revision":project.revision,"blocks":graph});

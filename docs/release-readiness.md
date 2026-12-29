@@ -225,3 +225,28 @@ for local reproduction.
   A scheduled run used that commit with uncommitted edits in the first clone.
 
 This rehearsal excludes hosted Git authentication and cloud failover.
+
+## Beta 5 evidence
+
+[Beta 5](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.5)
+uses commit `c485f2c3c79b009bf2f713a83be3e0fa8e1dcad8`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52566768886),
+[commit checks](https://github.com/gbretas/pipelark/actions/runs/52566768896)
+and [binary builds](https://github.com/gbretas/pipelark/actions/runs/52567063762)
+passed. All three archives matched their SHA-256 files. The downloaded
+installer passed the Apple Silicon smoke check in a temporary directory.
+
+- A clean checkout passed 628 Linux checks, 20 browser cases, 13 synthetic
+  comparisons with Mage and 20 SDK cases per stdio mode.
+- After controller loss following a SQLite commit, the next scheduled
+  minute stayed queued. Manual starts and a mismatched acknowledgment
+  failed. Reviewing the exact minute released only the following slot.
+  Confirming a paused schedule at mobile width kept it paused.
+- Split services ran with SSH inside an offline container. The Git
+  rehearsal verified revert and missing revision handling. Restoring
+  the small PostgreSQL history fixture took 0.25 seconds. Disposable
+  PostgreSQL and MySQL probes passed private DNS and secret rotation.
+
+Before reverting to Beta 4, drain scheduled work and reconcile outstanding
+minutes. Older schedulers do not enforce the hold. These checks exclude
+independent cloud hosts, EFS lock failover and production sinks.

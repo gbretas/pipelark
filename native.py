@@ -294,6 +294,47 @@ def check_sources(project):
     json.dump(findings, sys.stdout)
 
 
+def output_handlers(blocks):
+    policies = {key: block.get('pipelark_output', 'shared') for key, block in blocks.items()}
+    if 'copy' in policies.values():
+        from copy import deepcopy
+    if 'parquet' in policies.values():
+        from tempfile import TemporaryFile
+        try:
+            import pandas as pd
+            import pyarrow.parquet as parquet
+            from pyarrow import Table
+        except ImportError:
+            raise ValueError('Parquet outputs require pandas and pyarrow in PIPELARK_PYTHON') from None
+
+    def store(key, value):
+        if policies[key] != 'parquet':
+            return value
+        if not isinstance(value, pd.DataFrame):
+            raise ValueError(f'{key} requires a single pandas DataFrame for Parquet output')
+        file = TemporaryFile()
+        try:
+            parquet.write_table(Table.from_pandas(value), file)
+            return file
+        except BaseException:
+            file.close()
+            raise
+
+    def read(key, value):
+        if policies[key] == 'copy':
+            return deepcopy(value)
+        if policies[key] == 'parquet':
+            value.seek(0)
+            return parquet.read_table(value, use_threads=False).to_pandas()
+        return value
+
+    def release(key, value):
+        if policies[key] == 'parquet':
+            value.close()
+
+    return store, read, release
+
+
 def main(project, pipeline, partition):
     replies = os.fdopen(os.dup(1), 'w', encoding='utf-8')
     os.dup2(2, 1)
@@ -305,6 +346,7 @@ def main(project, pipeline, partition):
     # Resolve standard library tools before adding project modules to the import path.
     if any(b.get('language') not in (None, '', 'python', 'sql') for b in blocks.values()):
         external_tools()
+    store, read, release = output_handlers(blocks)
     os.chdir(root)
     sys.path[:0] = [str(root), str(root.parent)]
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
@@ -326,14 +368,14 @@ def main(project, pipeline, partition):
                 kwargs = dict(variables, pipeline_uuid=pipeline, block_uuid=key, repo_path=str(root),
                               execution_partition=partition, configuration=blocks[key].get('configuration') or {},
                               context=context, retry={'attempts': 1})
-            value = runners[key]([cache[p] for p in parents], kwargs)
+            value = runners[key]([read(p, cache[p]) for p in parents], kwargs)
             if remaining[key]:
-                cache[key] = value
+                cache[key] = store(key, value)
             del value
             for parent in parents:
                 remaining[parent] -= 1
                 if not remaining[parent]:
-                    del cache[parent]
+                    release(parent, cache.pop(parent))
             print('done', file=replies, flush=True)
 
 
