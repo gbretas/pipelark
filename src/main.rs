@@ -9,6 +9,7 @@ mod inventory;
 mod mcp;
 mod plan;
 mod runs;
+mod schedule;
 mod source;
 mod storage;
 mod studio;

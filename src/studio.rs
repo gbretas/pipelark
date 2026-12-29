@@ -61,6 +61,7 @@ async fn protect(
         };
         if let Some(id) = params.get("id") {
             let action = match *req.method() {
+                _ if req.uri().path().starts_with("/api/schedule/") => "schedule",
                 axum::http::Method::PUT => "edit",
                 axum::http::Method::POST => "run",
                 _ => "view",
@@ -237,6 +238,7 @@ pub fn scope(data: &mut serde_json::Value, access: &Access) {
             let id = row["uuid"].as_str().unwrap().to_owned();
             row["groups"] = json!(access.groups(&id));
             row["edit"] = json!(access.allows(&id, "edit"));
+            row["schedule"] = json!(access.allows(&id, "schedule") && access.allows(&id, "run"));
             row["run"] = json!(access.allows(&id, "run"));
         }
         let total = rows.len();
@@ -266,6 +268,7 @@ pub fn scope(data: &mut serde_json::Value, access: &Access) {
 async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
     respond(
         inventory::inventory(&project.root, project.runtime == "native").map(|mut data| {
+            data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(
                 access.is_none()
                     && project.runtime == "native"
@@ -408,7 +411,17 @@ pub async fn serve(project: Project) -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let port = listener.local_addr()?.port();
+    let mut runs = runs::Runs::new(limit);
+    runs.schedule = crate::schedule::Store::open(&project)?;
+    #[cfg(unix)]
+    if let Some(store) = runs.schedule.clone() {
+        tokio::spawn(store.watch(project.clone(), runs.clone()));
+    }
     let app = Router::new()
+        .route(
+            "/api/schedule/{id}",
+            get(crate::schedule::settings).put(crate::schedule::settings),
+        )
         .route("/", get(|| async { Html(include_str!("studio.html")) }))
         .route("/mcp", post(crate::mcp::http))
         .route("/api/inspect", get(inspect))
@@ -420,7 +433,7 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/_pipelark/run/{id}", post(runs::start))
         .route("/_pipelark/status/{id}", get(runs::status))
         .route("/_pipelark/cancel/{id}/{partition}", post(runs::cancel))
-        .with_state((project, runs::Runs::new(limit)))
+        .with_state((project, runs))
         .route_layer(middleware::from_fn_with_state((policy, port), protect));
     eprintln!("Pipe Studio ready at http://127.0.0.1:{port}");
     eprintln!("MCP Code Mode at http://127.0.0.1:{port}/mcp");

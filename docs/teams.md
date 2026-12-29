@@ -131,3 +131,31 @@ lists `daily_sales`, but that team has no grant for `reporting`. Only
 `sales` contributes a recipient. The executable handles delivery for
 `completed`, `failed` and `cancelled` runs. Pipe Studio skips delivery when
 there are no recipients or no executable is configured.
+
+## Manage a local schedule
+
+Start a single native Studio instance on macOS or Linux with a dedicated
+private state directory outside the project. Use one schedule file per
+workspace. Choose the server time zone before starting Studio.
+
+```sh
+mkdir -p "$HOME/.local/state/pipelark/sales"
+chmod 700 "$HOME/.local/state/pipelark/sales"
+TZ=America/Sao_Paulo \
+PIPELARK_SCHEDULE_FILE="$HOME/.local/state/pipelark/sales/schedules.json" \
+pipelark dev --cwd ./sales-demo
+```
+
+With team access enabled, grant `view`, `run` and `schedule` together.
+Use **Run → Set schedule** to choose weekdays, up to 24 daily start times
+and a JSON object of non-secret defaults. Saved values are stored as plain
+JSON and apply to scheduled and manual Studio runs. One-run variables take
+precedence. Pausing disables automatic starts. Use **Stop run** to cancel
+work already in progress.
+
+Studio must stay running. A slot is claimed before dispatch. Busy, missed
+and failed starts are not queued or replayed. Schedule files are managed
+by the operator and persist independently of the user who saved them.
+Pause schedules before revoking a team grant. Scheduled starts do not
+inherit individual team notification recipients. Git sync and Mage
+compatibility mode do not support this scheduler.

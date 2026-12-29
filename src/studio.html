@@ -237,6 +237,18 @@ dl { margin:12px 0 0; font-size:12px; display:grid; grid-template-columns:auto m
 dt { color:var(--muted) }
 dd { margin:0; text-align:right; overflow-wrap:anywhere; font-family:var(--mono) }
 dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:24px; width:min(425px,92vw); box-shadow:0 20px 90px #000a }
+#scheduleBox { margin:16px 0; border:1px solid var(--line); border-radius:10px; padding:12px; background:var(--surface) }
+#scheduleBox small { display:block; margin:6px 0 10px; overflow-wrap:anywhere }
+#scheduleBox button { min-height:30px; padding:0 9px }
+#scheduleDialog { width:min(476px,94vw) }
+#scheduleDialog input[type=time], #defaults { padding:9px; background:var(--bg); border:1px solid var(--line); color:var(--ink); border-radius:7px }
+#defaults { width:100%; margin:8px 0; font:13px/1.6 var(--mono); resize:vertical }
+#weekdays { display:flex; gap:4px; margin:8px 0 16px }
+#weekdays button { flex:1; min-width:0; padding:0; font-size:12px }
+#weekdays button[aria-pressed=true] { background:var(--green); color:var(--teal); border-color:#35685e }
+#times { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 18px }
+#times span { display:flex; gap:2px }
+#scheduleDialog .row input { accent-color:var(--teal) }
 dialog::backdrop { background:#060809b8; backdrop-filter:blur(4px) }
 dialog p { font-size:13px; color:var(--soft); margin:12px 0 20px }
 dialog label { display:block; font-size:13px; font-weight:580 }
@@ -442,6 +454,11 @@ dialog .notice { margin-top:14px; border-radius:6px }
           <p id="message" role="status"></p>
           <small id="pinned" class="mono" hidden></small>
           <details id="runSteps" hidden><summary>Run order</summary><div id="actualOrder"></div></details>
+          <div id="scheduleBox" hidden>
+            <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
+            <small id="scheduleSummary"></small>
+            <div class="row spread"><button id="scheduleEdit">Edit schedule</button><button id="scheduleToggle"></button></div>
+          </div>
           <div class="options">
             <div class="row spread"><label for="variables">Run variables</label><small>JSON</small></div>
             <textarea id="variables" rows="4" placeholder='{&#10;  "batch_size": 500&#10;}' spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="hint"></textarea>
@@ -454,6 +471,20 @@ dialog .notice { margin-top:14px; border-radius:6px }
     </div>
   </div>
 </main>
+<dialog id="scheduleDialog" aria-labelledby="scheduleTitle">
+  <form id="scheduleForm">
+    <div class="row spread"><h2 id="scheduleTitle">Schedule</h2><label class="row"><input id="enabled" type="checkbox"> Active</label></div>
+    <p id="scheduleInfo"></p>
+    <label>Repeat on</label><div id="weekdays"></div>
+    <div class="row spread"><label>Start times</label><button type="button" id="addTime">+ Add time</button></div>
+    <div id="times"></div>
+    <label for="defaults">Saved parameters · JSON</label>
+    <textarea id="defaults" rows="4" spellcheck="false"></textarea>
+    <small>Used for manual and scheduled Studio runs. One-run variables override these values. Never enter secrets.</small>
+    <div class="notice" role="alert" id="scheduleError"></div>
+    <div class="row actions"><button type="button" id="closeSchedule">Cancel</button><button class="primary" id="saveSchedule">Save changes</button></div>
+  </form>
+</dialog>
 <dialog id="signIn" aria-labelledby="signInTitle">
   <form id="accessForm">
     <h2 id="signInTitle">Team access</h2>
@@ -681,6 +712,7 @@ function selectPipeline(p) {
   ++statusRequest;
   ++historyRequest;
   current = p;
+  loadSchedule(p);
   plan = run = null;
   online = false;
   variables.value = '';
@@ -1292,6 +1324,86 @@ async function submit(action) {
 $('start').onclick = () => submit('run');
 $('stop').onclick = () => submit('stop');
 variables.oninput = () => { $('variableError').textContent = ''; };
+
+let schedule, zone;
+const weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const settingsPath = p => '/api/schedule/' + segment(p.uuid);
+async function loadSchedule(p) {
+  $('scheduleBox').hidden = true;
+  if (!p || !inventory?.scheduling || p.schedule === false) return;
+  try {
+    const result = await api(settingsPath(p));
+    if (p !== current) return;
+    schedule = result.settings;
+    zone = result.zone;
+    $('scheduleBox').hidden = false;
+    $('scheduleState').textContent = schedule.enabled ? 'Active' : schedule.times.length ? 'Paused' : 'Off';
+    $('scheduleState').dataset.state = schedule.enabled ? 'completed' : 'waiting';
+    const days = schedule.days.length === 7 ? 'Daily' : schedule.days.map(i => weekdays[i]).join(' ');
+    $('scheduleSummary').textContent = (schedule.times.length ? days + ' · ' + schedule.times.join(', ') : 'No start times') + ' · ' + zone;
+    $('scheduleToggle').hidden = !schedule.times.length;
+    $('scheduleToggle').textContent = schedule.enabled ? 'Pause' : 'Resume';
+    $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
+  } catch (e) { if (current === p) $('actionError').textContent = e.message; }
+}
+function addTime(value) {
+  const row = element('span');
+  const input = element('input');
+  input.type = 'time'; input.required = true; input.value = value;
+  input.setAttribute('aria-label','Start time');
+  const remove = element('button','ghost','×');
+  remove.type = 'button'; remove.setAttribute('aria-label','Remove time');
+  remove.onclick = () => row.remove();
+  row.append(input,remove); $('times').append(row);
+}
+$('addTime').onclick = () => addTime('');
+$('closeSchedule').onclick = () => $('scheduleDialog').close();
+$('scheduleEdit').onclick = () => {
+  $('scheduleInfo').textContent = current.uuid + ' · ' + zone;
+  $('enabled').checked = schedule.enabled;
+  $('defaults').value = JSON.stringify(schedule.parameters, null, 2);
+  $('scheduleError').textContent = '';
+  $('weekdays').replaceChildren();
+  weekdays.forEach((name,i) => {
+    const day = element('button','',name);
+    day.type = 'button';
+    day.setAttribute('aria-pressed', schedule.revision ? schedule.days.includes(i) : true);
+    day.onclick = () => day.setAttribute('aria-pressed',day.getAttribute('aria-pressed') !== 'true');
+    $('weekdays').append(day);
+  });
+  $('times').replaceChildren();
+  (schedule.revision ? schedule.times : ['09:00']).forEach(addTime);
+  $('scheduleDialog').showModal();
+};
+async function saveSchedule(next) {
+  const p = current;
+  const error = $('scheduleDialog').open ? $('scheduleError') : $('actionError');
+  error.textContent = '';
+  $('saveSchedule').disabled = $('scheduleToggle').disabled = true;
+  try {
+    await api(settingsPath(p),'PUT',JSON.stringify(next));
+    if (p !== current) return;
+    $('scheduleDialog').close();
+    await loadSchedule(p);
+  } catch (e) {
+    error.textContent = e.message;
+    if (current === p) await loadSchedule(p);
+  } finally { $('saveSchedule').disabled = $('scheduleToggle').disabled = false; }
+}
+$('scheduleToggle').onclick = () => saveSchedule({...schedule,enabled:!schedule.enabled});
+$('scheduleForm').onsubmit = event => {
+  event.preventDefault();
+  let parameters;
+  try {
+    parameters = JSON.parse($('defaults').value || '{}');
+    if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) throw Error();
+  } catch { $('scheduleError').textContent = 'Enter a JSON object.'; return; }
+  const times = [...$('times').querySelectorAll('input')].map(input => input.value);
+  const days = weekdays.map((_,i) => i).filter(i => $('weekdays').children[i].getAttribute('aria-pressed') === 'true');
+  if (times.length && !days.length) { $('scheduleError').textContent = 'Choose at least one day.'; return; }
+  if ($('enabled').checked && !times.length) { $('scheduleError').textContent = 'Add a start time.'; return; }
+  saveSchedule({...schedule,enabled:$('enabled').checked,times,days,parameters});
+};
 
 function switchTab(history) {
   $('historyTab').setAttribute('aria-pressed', history);

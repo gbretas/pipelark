@@ -26,6 +26,7 @@ struct Run {
 
 #[derive(Clone)]
 pub struct Runs {
+    pub schedule: Option<crate::schedule::Store>,
     latest: Arc<Mutex<HashMap<String, Run>>>,
     permits: Arc<Semaphore>,
     limit: u32,
@@ -40,6 +41,7 @@ impl Default for Runs {
 impl Runs {
     pub fn new(limit: u32) -> Self {
         Self {
+            schedule: None,
             latest: Default::default(),
             permits: Arc::new(Semaphore::new(limit as usize)),
             limit,
@@ -60,7 +62,14 @@ pub async fn start(
     if !headers.get("x-pipelark").is_some_and(|v| v == "run") {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let overrides = values.map(|Json(values)| values).unwrap_or_default();
+    let mut overrides = runs
+        .schedule
+        .as_ref()
+        .map(|s| s.defaults(&id))
+        .unwrap_or_default();
+    if let Some(Json(values)) = values {
+        overrides.extend(values);
+    }
     if overrides.contains_key("execution_partition") || overrides.contains_key("retry") {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,

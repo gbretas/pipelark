@@ -117,10 +117,10 @@ fn policy_for(config: Config, environment: &str) -> Result<Policy> {
             ensure!(
                 !grant.environment.trim().is_empty()
                     && !grant.actions.is_empty()
-                    && grant
-                        .actions
-                        .iter()
-                        .all(|a| matches!(a.as_str(), "view" | "edit" | "run" | "create")),
+                    && grant.actions.iter().all(|a| matches!(
+                        a.as_str(),
+                        "view" | "edit" | "run" | "create" | "schedule"
+                    )),
                 "Each grant needs an environment and actions from view, edit, run, create"
             );
             if grant.environment != environment {
