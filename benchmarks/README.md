@@ -1,0 +1,49 @@
+# CLI benchmark
+
+This measures the time a developer waits for a new CLI process to finish a
+small local pipeline. It includes interpreter startup, imports, planning,
+execution, each engine's own bookkeeping and shutdown. Most of the observed
+gap was already present by the first block.
+
+## Reproduce
+
+Use a separate virtual environment with Python 3.11 and the repository's
+pinned Mage dependencies. Run from the repository root on macOS or Linux.
+
+```sh
+cargo build --release --locked
+envdir=$(mktemp -d)
+uv venv --python 3.11 "$envdir/env"
+uv pip install --python "$envdir/env/bin/python" -r requirements.txt
+"$envdir/env/bin/python" -B benchmarks/cli.py
+```
+
+The recorded macOS run used the following final command to block network
+access for both CLIs and their children.
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/python" -B benchmarks/cli.py
+```
+
+## Method
+
+- Apple M4 Pro, macOS 27.0.1 arm64, CPython 3.11.18, Mage AI 0.9.78,
+  Pipelark 0.1.0 native release build. Both CLIs use the same Python environment.
+- Each trial creates a fresh project before the timer starts. Both receive
+  the same four Python blocks and metadata, including single-process execution
+  and in-memory caching flags. The commands are `pipelark run PROJECT orders`
+  and `mage run PROJECT orders`.
+- The loader produces a dictionary containing a list of sequential integers.
+  Two branches sum the integers and count even values. A fourth block writes
+  both results to local JSON. Any incorrect output or nonzero exit aborts the run.
+- The parent starts a monotonic clock before spawning each process. The loader
+  records a timestamp at entry. Total time ends when the CLI exits, before
+  result validation. Each size uses one discarded warm-up per engine followed
+  by six timed runs per engine, alternating which CLI runs first.
+- [Raw timings](cli-results.txt) list input size, trial number, engine,
+  first-block milliseconds and total milliseconds. Trial zero is the warm-up.
+
+These numbers describe short CLI jobs with warm filesystem caches. Long-running
+workers, database queries, remote services, scheduler latency and production
+throughput need their own measurements. The two engines provide different
+runtime features. A successful benchmark does not establish migration parity.

@@ -1,18 +1,28 @@
 # ![Pipelark — Pipelines for you and your agents](docs/hero.svg)
 
-**Build in Pipe Studio. Run from the terminal. Ask your agent what happened.**
-
 [![CI](https://github.com/gbretas/pipelark/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gbretas/pipelark/actions/workflows/ci.yml)
-[Apache 2.0](LICENSE) · Rust + Python · Self-hosted
+[![Conventional Commits](https://github.com/gbretas/pipelark/actions/workflows/commits.yml/badge.svg?branch=main)](https://github.com/gbretas/pipelark/actions/workflows/commits.yml)
+[![License Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-168579)](LICENSE)
+[![Built with Rust](https://img.shields.io/badge/built_with-Rust-b45328?logo=rust&logoColor=white)](docs/install.md)
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)](docs/languages.md)
+[![Self-hosted with Docker](https://img.shields.io/badge/Docker-self--hosted-1676cc?logo=docker&logoColor=white)](docs/deployment.md)
+[![MCP Code Mode](https://img.shields.io/badge/MCP-Code_Mode-168579?logo=modelcontextprotocol&logoColor=white)](docs/agents.md)
 
-Pipelark is a self-hosted pipeline orchestrator. One Rust binary
-ships with Pipe Studio, a CLI and an MCP server. They share a planner, a Python
-worker and run history. Give your agent read-only access to investigate
-a failure, then ship the fix through Git without redeploying the runner.
+**Build in Pipe Studio. Run from the CLI. Debug with your agent.**
 
-[Quickstart](#quickstart) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) ·
+Pipelark is a self-hosted pipeline orchestrator built in Rust. Mix six languages
+in one graph, then push changes through Git without redeploying the runner.
+When a run fails, your agent can inspect the plan and run history through
+read-only MCP access.
+
+[Quickstart](#quickstart) · [Benchmarks](#cli-benchmarks) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) ·
 [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) ·
 [Coming from Mage](#coming-from-mage)
+
+> **Developer Preview** · Start with the included demo or a disposable project.
+> Native [schedules](docs/teams.md#manage-a-local-schedule) require a single Studio
+> process. Missed starts are not replayed. Keep production schedules on their
+> existing runner while validating migrations.
 
 ## One graph, six languages
 
@@ -27,6 +37,23 @@ Python and the tools for the languages you select.
   An encrypted local vault with a separate key is optional.
 - **Teams.** Group pipelines, grant access by environment and route
   [run notifications](docs/teams.md) to your own delivery command.
+
+## CLI benchmarks
+
+How long does it take to run four Python blocks from a fresh terminal process?
+On an Apple M4 Pro, Pipelark reached the first block in **about 27 ms**.
+Both CLIs produced the same verified sum and even-number count.
+
+| Input | Pipelark native | Mage AI 0.9.78 | Mage time ÷ Pipelark time |
+| --- | ---: | ---: | ---: |
+| 100 integers | 31.29 ms | 1,275.91 ms | 40.8× |
+| 100,000 integers | 33.98 ms | 1,266.97 ms | 37.3× |
+
+Median wall time across six runs after one warm-up per CLI, using Python
+3.11.18. Startup accounts for most of the gap. These short, local jobs
+do not measure production throughput or performance on a running server.
+
+[Reproduce the benchmark](benchmarks/README.md) · [Raw timings](benchmarks/cli-results.txt)
 
 ## Choose where each pipeline runs
 
