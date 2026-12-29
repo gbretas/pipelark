@@ -113,7 +113,10 @@ so uncommitted editor changes are excluded in this mode.
 
 Each fetch has a 60-second timeout, including authentication. Set
 `PIPELARK_GIT_FETCH_TIMEOUT_SECONDS` to a positive integer to change it.
-For Docker, add the variable to the service environment in a Compose override.
+The default Compose file forwards this setting and the optional Git and MCP
+write flags. For schedules, mount a dedicated persistent directory accessible
+only to the service owner (mode 0700) and set `PIPELARK_SCHEDULE_FILE` to
+a path inside that mount. See [schedule recovery](teams.md#queue-limits-and-recovery).
 On macOS and Linux, a timeout stops Git and helpers in its process group.
 A failed fetch leaves local edits and the accepted revision untouched.
 Pipe Studio reports the error and retries after the sync interval.

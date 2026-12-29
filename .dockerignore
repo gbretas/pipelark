@@ -15,6 +15,7 @@ src/**
 !LICENSE
 !NOTICE
 !src/studio.html
+!src/overview.html
 !deploy/
 deploy/**
 !deploy/worker-entry.py
