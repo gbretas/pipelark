@@ -108,9 +108,12 @@ separate accounts and controllers for projects that do not trust each other.
 [Pool Compose](../deploy/pool.compose.yaml) uses two targets of the same
 Dockerfile. The `executor` target runs OpenSSH on private port 2222 with a
 forced command. Each connection starts the same Rust binary under UID 1000.
-The controller rotates through three workers for successive runs. Pipe Studio
-still admits one active run at a time. This layout separates dependencies
-and processes. It does not triple the throughput of one Studio instance.
+The sample sets `PIPELARK_MAX_RUNS=3`, so three different pipelines can
+run concurrently. The default is one, with a supported range of 1 to 64.
+Each pipeline can have one live run per controller. File edits are locked
+until all runs finish. When all slots are busy the controller returns a
+conflict. It does not queue work or reserve one slot per SSH host.
+Use independent pipelines with disjoint output paths and database writes.
 
 1. Use a dedicated project readable by UID 1000. Set `pipelark_executor: pool`
    in project metadata. All mounts of the project are read-only.

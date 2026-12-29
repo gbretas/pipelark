@@ -352,6 +352,13 @@ pub async fn serve(project: Project) -> Result<()> {
         matches!(bind.as_str(), "127.0.0.1:7788" | "0.0.0.0:7788"),
         "Invalid bind address"
     );
+    let limit = env::var("PIPELARK_MAX_RUNS")
+        .unwrap_or_else(|_| "1".into())
+        .parse::<u32>()?;
+    ensure!(
+        (1..=64).contains(&limit),
+        "PIPELARK_MAX_RUNS must be 1 to 64"
+    );
     let policy = crate::access::load()?;
     if let Some(path) = env::var_os("PIPELARK_ACCESS_FILE") {
         ensure!(
@@ -374,7 +381,7 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/_pipelark/run/{id}", post(runs::start))
         .route("/_pipelark/status/{id}", get(runs::status))
         .route("/_pipelark/cancel/{id}/{partition}", post(runs::cancel))
-        .with_state((project, runs::Runs::default()))
+        .with_state((project, runs::Runs::new(limit)))
         .layer(middleware::from_fn_with_state(policy, protect));
     eprintln!("Pipe Studio ready at http://127.0.0.1:7788");
     eprintln!("Read-only MCP at http://127.0.0.1:7788/mcp");

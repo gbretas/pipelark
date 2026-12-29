@@ -554,7 +554,7 @@ const running = () => active(run) && run.pipeline === current?.uuid;
 const changed = () => !!run?.sync?.revision && run.sync.revision !== plan?.revision;
 const canLeave = () => !file?.saving && !submitting && !creating &&
   (!dirty() || confirm('Discard unsaved changes to ' + file.uuid + '?'));
-const canWrite = () => !!inventory && !gitMode() && !busy() && (!current || online);
+const canWrite = () => !!inventory && !gitMode() && !run?.editing_locked && !busy() && (!current || online);
 function controls() {
   const locked = submitting || creating || file?.saving;
   const canRun = current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
@@ -577,7 +577,7 @@ function controls() {
   $('save').disabled = code.readOnly || !dirty();
   $('dirty').hidden = !dirty();
   $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
-    : !file?.loaded ? '' : gitMode() ? 'Read-only · Git' : busy() ? 'Read-only during run'
+    : !file?.loaded ? '' : gitMode() ? 'Read-only · Git' : run?.editing_locked ? 'Read-only during run'
     : !online ? 'Read-only · offline' : file.saved ? 'Saved' : 'Saved on disk';
 }
 function navigation(open) {
@@ -1065,7 +1065,7 @@ function showProgress() {
     : plan && gitMode() && (!run.sync.revision || changed()) ? 'waiting' : plan ? 'ready' : 'idle';
   badge($('state'), state);
   $('progress').textContent = names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
-  const message = run?.busy ? 'Another pipeline is running.' : own ? run.message
+  const message = run?.busy ? 'All execution slots are busy.' : own ? run.message
     : plan ? 'Runs saved blocks. Exporters can write to external systems.' : '';
   if ($('message').textContent !== message) $('message').textContent = message;
   $('message').dataset.state = state;

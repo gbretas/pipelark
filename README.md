@@ -40,7 +40,7 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 | Local files and one process group | Development and small private jobs | Blocks share the service account |
 | Shared volume or EFS | Multiple hosts that need the same files | Mount permissions and concurrent changes |
 | S3 or R2 snapshots | Reproducing a release on independent workers | Explicit upload and restore before a run |
-| [Pipe Studio and three workers](deploy/pool.compose.yaml) | Separate controller and execution environments | SSH identities and matching releases. Studio schedules one run at a time |
+| [Pipe Studio and three workers](deploy/pool.compose.yaml) | Separate controller and execution environments | SSH identities and matching releases. Set concurrency for independent pipelines |
 
 ## Quickstart
 

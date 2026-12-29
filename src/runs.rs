@@ -6,8 +6,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
 
 #[derive(Default, Serialize)]
 struct Run {
@@ -23,12 +24,29 @@ struct Run {
     stop: Option<oneshot::Sender<()>>,
 }
 
-#[derive(Clone, Default)]
-pub struct Runs(Arc<Mutex<Run>>, Arc<tokio::sync::Mutex<()>>);
+#[derive(Clone)]
+pub struct Runs {
+    latest: Arc<Mutex<HashMap<String, Run>>>,
+    permits: Arc<Semaphore>,
+    limit: u32,
+}
+
+impl Default for Runs {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
 
 impl Runs {
-    pub fn edit(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, tokio::sync::TryLockError> {
-        self.1.clone().try_lock_owned()
+    pub fn new(limit: u32) -> Self {
+        Self {
+            latest: Default::default(),
+            permits: Arc::new(Semaphore::new(limit as usize)),
+            limit,
+        }
+    }
+    pub fn edit(&self) -> Result<OwnedSemaphorePermit, TryAcquireError> {
+        self.permits.clone().try_acquire_many_owned(self.limit)
     }
 }
 
@@ -50,8 +68,8 @@ pub async fn start(
         )
             .into_response();
     }
-    let Ok(permit) = runs.edit() else {
-        return (StatusCode::CONFLICT, "Another run is active").into_response();
+    let Ok(permit) = runs.permits.clone().try_acquire_owned() else {
+        return (StatusCode::CONFLICT, "All run slots are busy").into_response();
     };
     let revision = match project.revision().await {
         Ok(r) => r,
@@ -72,27 +90,37 @@ pub async fn start(
         Ok(blocks) => blocks,
         Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
     };
-    let mut current = runs.0.lock().unwrap();
+    let mut latest = runs.latest.lock().unwrap();
+    if latest
+        .get(&id)
+        .is_some_and(|run| matches!(run.state, "running" | "stopping"))
+    {
+        return (StatusCode::CONFLICT, "This pipeline is already running").into_response();
+    }
     let (stop, cancel) = oneshot::channel();
     let partition = crate::partition();
-    *current = Run {
-        pipeline: id.clone(),
-        revision: revision.sha.clone(),
-        partition: partition.clone(),
-        blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
-        attempts: vec![0; blocks.len()],
-        completed: 0,
-        state: "running",
-        message: format!("Starting {id}"),
-        stop: Some(stop),
-    };
-    drop(current);
+    latest.insert(
+        id.clone(),
+        Run {
+            pipeline: id.clone(),
+            revision: revision.sha.clone(),
+            partition: partition.clone(),
+            blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
+            attempts: vec![0; blocks.len()],
+            completed: 0,
+            state: "running",
+            message: format!("Starting {id}"),
+            stop: Some(stop),
+        },
+    );
+    drop(latest);
     tokio::spawn(async move {
         let _permit = permit;
         let snapshot = revision;
         let project = &snapshot.project;
         let progress = |block: &str, event| {
-            let mut run = runs.0.lock().unwrap();
+            let mut latest = runs.latest.lock().unwrap();
+            let run = latest.get_mut(&id).unwrap();
             let index = run.completed;
             match event {
                 BlockEvent::Attempt(attempt) => {
@@ -115,7 +143,8 @@ pub async fn start(
         };
         let state = outcome.0;
         {
-            let mut run = runs.0.lock().unwrap();
+            let mut latest = runs.latest.lock().unwrap();
+            let run = latest.get_mut(&id).unwrap();
             run.stop = None;
             (run.state, run.message) = outcome;
         }
@@ -135,8 +164,8 @@ pub async fn cancel(
     if !headers.get("x-pipelark").is_some_and(|v| v == "stop") {
         return StatusCode::FORBIDDEN;
     }
-    let mut run = runs.0.lock().unwrap();
-    if run.pipeline == id
+    let mut latest = runs.latest.lock().unwrap();
+    if let Some(run) = latest.get_mut(&id)
         && run.partition == partition
         && let Some(stop) = run.stop.take()
     {
@@ -152,16 +181,17 @@ pub async fn status(
     State((project, runs)): State<(Project, Runs)>,
     Path(id): Path<String>,
 ) -> Response {
-    let run = runs.0.lock().unwrap();
-    let mut data = if run.pipeline == id {
-        serde_json::json!(&*run)
-    } else {
-        serde_json::json!(Run::default())
-    };
+    let latest = runs.latest.lock().unwrap();
+    let current = latest.get(&id);
+    let mut data = serde_json::json!(current.unwrap_or(&Run::default()));
+    let available = runs.permits.available_permits();
+    data["editing_locked"] = serde_json::json!(available < runs.limit as usize);
+    data["busy"] = serde_json::json!(
+        available == 0 && !current.is_some_and(|r| matches!(r.state, "running" | "stopping"))
+    );
     data["sync"] = serde_json::json!(&*project.sync.lock().unwrap());
     data["git_branch"] = serde_json::json!(std::env::var("PIPELARK_GIT_BRANCH").ok());
-    data["busy"] =
-        serde_json::json!(run.pipeline != id && matches!(run.state, "running" | "stopping"));
+
     ([(header::CACHE_CONTROL, "no-store")], Json(data)).into_response()
 }
 
