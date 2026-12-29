@@ -1,5 +1,6 @@
 mod access;
 mod alerts;
+mod calendar;
 mod cli;
 mod code_mode;
 mod connections;

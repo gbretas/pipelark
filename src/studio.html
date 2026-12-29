@@ -314,8 +314,11 @@ dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line)
 #scheduleReview p { line-height:1.55 }
 #ackSchedule { margin-top:10px }
 #scheduleDialog { width:min(476px,94vw) }
-#scheduleDialog input[type=time], #defaults { padding:9px; background:var(--bg); border:1px solid var(--line); color:var(--ink); border-radius:7px }
+#scheduleDialog select, #scheduleDialog input:is([type=time],[type=date],[type=number]), #defaults { padding:9px; background:var(--bg); border:1px solid var(--line); color:var(--ink); border-radius:7px }
 #defaults { width:100%; margin:8px 0; font:13px/1.6 var(--mono); resize:vertical }
+#repeatKind { width:100%; margin:6px 0 12px }
+#monthlyFields, #intervalFields { margin:0 0 14px; flex-wrap:wrap }
+#dayInterval, #monthDay { width:78px }
 #weekdays { display:flex; gap:4px; margin:8px 0 16px }
 #weekdays button { flex:1; min-width:0; padding:0; font-size:12px }
 #weekdays button[aria-pressed=true] { background:var(--green); color:var(--teal); border-color:#35685e }
@@ -709,7 +712,22 @@ pipelark dev --cwd sales-demo</textarea>
     <p id="scheduleInfo"></p>
     <label class="row"><input id="holdOnFailure" type="checkbox"> Require review after failure or cancellation</label>
     <small>Hold later starts until you check the destination and confirm review. Applies to scheduled runs.</small>
-    <label>Repeat on</label><div id="weekdays"></div>
+    <label for="repeatKind">Repeat</label>
+    <select id="repeatKind">
+      <option value="weekly">Every day or selected weekdays</option>
+      <option value="monthly">Day of the month</option>
+      <option value="last_day">Last day of every month</option>
+      <option value="interval">Every N days</option>
+    </select>
+    <div id="weekdays"></div>
+    <div id="monthlyFields" hidden>
+      <label>Day <input id="monthDay" type="number" min="1" max="31" required></label>
+      <small>Months without this date are skipped.</small>
+    </div>
+    <div id="intervalFields" class="row" hidden>
+      <label>Every <input id="dayInterval" type="number" min="1" max="65535" required> days</label>
+      <label>Starting on <input id="anchorDate" type="date" min="0001-01-01" max="9999-12-31" required></label>
+    </div>
     <div class="row spread"><label>Start times</label><button type="button" id="addTime">+ Add time</button></div>
     <div id="times"></div>
     <div class="row spread"><label for="defaults">Saved parameters</label><button id="savedFields" type="button">Edit fields</button></div>
@@ -2130,7 +2148,11 @@ async function loadSchedule(p, refresh = false) {
     $('scheduleBox').hidden = false;
     $('scheduleState').textContent = schedule.enabled ? 'Active' : schedule.times.length ? 'Paused' : 'Off';
     $('scheduleState').dataset.state = schedule.enabled ? 'completed' : 'waiting';
-    const days = schedule.days.length === 7 ? 'Daily' : schedule.days.map(i => weekdays[i]).join(' ');
+    const rule = schedule.calendar;
+    const days = rule?.kind === 'last_day' ? 'Last day of each month'
+      : rule?.kind === 'monthly' ? 'Monthly on day ' + rule.day
+      : rule?.kind === 'interval' ? (rule.every === 1 ? 'Daily' : 'Every ' + rule.every + ' days') + ' from ' + rule.start
+      : schedule.days.length === 7 ? 'Daily' : schedule.days.map(i => weekdays[i]).join(' ');
     $('scheduleSummary').textContent = (schedule.times.length ? days + ' · ' + schedule.times.join(', ') : 'No start times') + ' · ' + zone;
     const queue = result.queue || schedule.queue;
     const review = queue?.review_minute;
@@ -2262,7 +2284,19 @@ function addTime(value) {
 $('addTime').onclick = () => addTime('');
 $('closeSchedule').onclick = () => $('scheduleDialog').close();
 $('scheduleDialog').onclose = () => loadSchedule(current, true);
+function updateRepeatFields() {
+  const kind = $('repeatKind').value;
+  $('weekdays').hidden = kind !== 'weekly';
+  $('monthlyFields').hidden = $('monthDay').disabled = kind !== 'monthly';
+  $('intervalFields').hidden = $('dayInterval').disabled = $('anchorDate').disabled = kind !== 'interval';
+}
+$('repeatKind').onchange = updateRepeatFields;
 $('scheduleEdit').onclick = () => {
+  $('repeatKind').value = schedule.calendar?.kind ?? 'weekly';
+  $('monthDay').value = schedule.calendar?.day ?? 1;
+  $('dayInterval').value = schedule.calendar?.every ?? 2;
+  $('anchorDate').value = schedule.calendar?.start ?? '';
+  updateRepeatFields();
   $('scheduleInfo').textContent = current.uuid + ' · ' + zone;
   $('enabled').checked = schedule.enabled;
   $('holdOnFailure').checked = schedule.hold_on_failure === true;
@@ -2272,7 +2306,7 @@ $('scheduleEdit').onclick = () => {
   weekdays.forEach((name,i) => {
     const day = element('button','',name);
     day.type = 'button';
-    day.setAttribute('aria-pressed', schedule.revision ? schedule.days.includes(i) : true);
+    day.setAttribute('aria-pressed', schedule.revision && !schedule.calendar ? schedule.days.includes(i) : true);
     day.onclick = () => day.setAttribute('aria-pressed',day.getAttribute('aria-pressed') !== 'true');
     $('weekdays').append(day);
   });
@@ -2283,6 +2317,7 @@ $('scheduleEdit').onclick = () => {
 async function saveSchedule(next) {
   const clearsQueue = !next.enabled || !schedule.enabled ||
     JSON.stringify([...new Set(next.times)].sort()) !== JSON.stringify(schedule.times) ||
+    JSON.stringify(next.calendar) !== JSON.stringify(schedule.calendar) ||
     JSON.stringify(next.days) !== JSON.stringify(schedule.days) ||
     JSON.stringify(next.parameters) !== JSON.stringify(schedule.parameters);
   if (clearsQueue && (pendingStarts.length || recovering())) {
@@ -2296,8 +2331,8 @@ async function saveSchedule(next) {
   $('saveSchedule').disabled = $('scheduleToggle').disabled = true;
   try {
     ++scheduleRequest;
-    const {enabled, times, days, parameters, revision, acknowledge_minute, hold_on_failure} = next;
-    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, parameters, revision, acknowledge_minute, hold_on_failure, expected_pending:clearsQueue ? pendingStarts : []}));
+    const {enabled, times, days, calendar, parameters, revision, acknowledge_minute, hold_on_failure} = next;
+    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, calendar, parameters, revision, acknowledge_minute, hold_on_failure, expected_pending:clearsQueue ? pendingStarts : []}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);
@@ -2315,10 +2350,13 @@ $('scheduleForm').onsubmit = event => {
     if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) throw Error();
   } catch { $('scheduleError').textContent = 'Enter a JSON object.'; return; }
   const times = [...$('times').querySelectorAll('input')].map(input => input.value);
-  const days = weekdays.map((_,i) => i).filter(i => $('weekdays').children[i].getAttribute('aria-pressed') === 'true');
-  if (times.length && !days.length) { $('scheduleError').textContent = 'Choose at least one day.'; return; }
+  const kind = $('repeatKind').value;
+  const calendar = kind === 'weekly' ? undefined : kind === 'monthly' ? {kind,day:$('monthDay').valueAsNumber}
+    : kind === 'interval' ? {kind,every:$('dayInterval').valueAsNumber,start:$('anchorDate').value} : {kind};
+  const days = calendar ? [] : weekdays.map((_,i) => i).filter(i => $('weekdays').children[i].getAttribute('aria-pressed') === 'true');
+  if (!calendar && times.length && !days.length) { $('scheduleError').textContent = 'Choose at least one day.'; return; }
   if ($('enabled').checked && !times.length) { $('scheduleError').textContent = 'Add a start time.'; return; }
-  saveSchedule({...schedule,enabled:$('enabled').checked,hold_on_failure:$('holdOnFailure').checked,times,days,parameters});
+  saveSchedule({...schedule,enabled:$('enabled').checked,hold_on_failure:$('holdOnFailure').checked,times,days,calendar,parameters});
 };
 
 function switchTab(history) {

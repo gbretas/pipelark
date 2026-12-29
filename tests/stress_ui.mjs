@@ -331,6 +331,17 @@ async function exercise(context) {
   await visible('#scheduleToggle:text-is("Resume")');
   await click('#scheduleEdit');
   assert.deepEqual(JSON.parse(await find('#defaults').inputValue()), {batch:42});
+  for (const kind of ['monthly', 'last_day', 'interval', 'weekly']) {
+    await find('#repeatKind').selectOption(kind);
+    if (kind === 'monthly') await find('#monthDay').fill('29');
+    if (kind === 'interval') await find('#anchorDate').fill('2028-02-29');
+    await click('#saveSchedule');
+    await find('#scheduleDialog').waitFor({state:'hidden'});
+    await click('#scheduleEdit');
+    assert.equal(await find('#repeatKind').inputValue(), kind);
+    if (kind === 'monthly') assert.equal(await find('#monthDay').inputValue(), '29');
+    if (kind === 'interval') assert.equal(await find('#anchorDate').inputValue(), '2028-02-29');
+  }
   await click('#closeSchedule');
   pass(94, 'history isolation, failed block navigation and typed schedule defaults');
 
