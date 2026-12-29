@@ -19,9 +19,9 @@ read-only MCP access.
 [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) ·
 [Coming from Mage](#coming-from-mage)
 
-> **Developer Preview** · Start with the included demo or a disposable project.
+> **Beta candidate** · Start with the included demo or a disposable project.
 > Native [schedules](docs/teams.md#manage-a-local-schedule) require a single Studio
-> process. The development branch queues busy starts for up to 24 hours.
+> process. This candidate queues busy starts for up to 24 hours.
 > The published preview skips missed starts. Keep production schedules on
 > their existing runner while validating migrations.
 
