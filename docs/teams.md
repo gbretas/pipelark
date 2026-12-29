@@ -215,6 +215,21 @@ nor resumes workers. Use idempotent writes where possible.
   ahead, correct it, then pause and resume the schedule. Check History first:
   minutes already used while the clock was ahead can run again.
 
+### Reconcile a delayed start
+
+History records the original `scheduled_minute` (Unix minutes) on start
+and terminal events. Pipe Studio shows this as **Scheduled for** in UTC.
+Match the pipeline and minute to the queue, then use `partition` to look
+up the write at the destination. Manual and older events have no scheduled
+minute. The event timestamp records when the worker was started or finished,
+which may be later than the scheduled minute.
+
+For example, in MCP Code Mode, use
+`history.filter(e => e.pipeline === "daily_sales" && e.scheduled_minute === 30000000)`.
+A start without a terminal result can mean an interrupted controller or
+a lost history write. A failed run can already have committed data. Confirm
+the actual destination state in both cases before rerunning.
+
 ### Inspect a schedule
 
 Send `GET /api/schedule/{id}` with `X-Pipelark: 1` and the same team

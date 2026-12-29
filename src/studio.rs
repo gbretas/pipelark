@@ -482,7 +482,11 @@ pub async fn serve(project: Project) -> Result<()> {
     let app = Router::new()
         .route(
             "/api/schedule/{id}",
-            get(crate::schedule::settings).put(crate::schedule::settings),
+            get(|state, path, access| crate::schedule::settings(state, path, access, None)).put(
+                |state, path, access, body: Json<crate::schedule::Schedule>| {
+                    crate::schedule::settings(state, path, access, Some(body))
+                },
+            ),
         )
         .route("/", get(|| async { Html(page()) }))
         .route("/mcp", post(crate::mcp::http))

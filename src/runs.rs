@@ -94,7 +94,7 @@ pub async fn start(
         )
             .into_response();
     }
-    admit(runs, id, revision, permit, access, values)
+    admit(runs, id, revision, permit, access, values, None)
 }
 
 pub fn admit(
@@ -104,6 +104,7 @@ pub fn admit(
     permit: OwnedSemaphorePermit,
     access: Option<axum::Extension<crate::access::Access>>,
     values: Option<Json<serde_json::Map<String, serde_json::Value>>>,
+    scheduled_minute: Option<i64>,
 ) -> Response {
     let mut overrides = runs
         .schedule
@@ -170,7 +171,7 @@ pub fn admit(
         let outcome = tokio::select! {
             biased;
             _ = cancel => ("cancelled",format!("Stopped {id}")),
-            result = project.execute(&id,blocks,&partition,overrides,progress) => match result {
+            result = project.execute(&id,blocks,&partition,scheduled_minute,overrides,progress) => match result {
                 Ok(())=>("completed",format!("Completed {id}")),
                 Err(e)=>("failed",format!("{id} · {e:#}")),
             }

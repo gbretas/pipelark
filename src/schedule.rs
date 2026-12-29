@@ -288,8 +288,16 @@ impl Store {
             }
             (minute, before.last_uncertain)
         };
-        let status =
-            runs::admit(runs.clone(), id.to_owned(), revision, permit, None, None).status();
+        let status = runs::admit(
+            runs.clone(),
+            id.to_owned(),
+            revision,
+            permit,
+            None,
+            None,
+            Some(minute),
+        )
+        .status();
         let mut state = self.state.lock().unwrap();
         let q = &mut state.entries.get_mut(id).unwrap().queue;
         q.last_uncertain = previous;
@@ -328,12 +336,8 @@ pub async fn settings(
     State((project, runs)): State<(Project, Runs)>,
     Path(id): Path<String>,
     access: Option<Extension<Access>>,
-    method: axum::http::Method,
     update: Option<Json<Schedule>>,
 ) -> Response {
-    if (method == axum::http::Method::PUT) != update.is_some() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
     let Some(store) = runs.schedule else {
         return StatusCode::NOT_FOUND.into_response();
     };

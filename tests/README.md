@@ -99,3 +99,15 @@ temporary PostgreSQL server on an isolated loopback network. It revokes
 write access, pauses the server before and during a query, restores a dump
 to a separate database and verifies both histories. It needs Docker pause
 support. No host database or project is mounted.
+
+### Interrupted scheduled writes
+
+```sh
+docker run --rm --network none -i --entrypoint python pipelark:local -B - < tests/stress_partial_write.py
+```
+
+The Studio image starts with a queued minute seven minutes in the past.
+The synthetic loader commits a SQLite row, then the worker exits abruptly
+or the controller is killed. The test restarts Studio with the same state,
+waits for another scheduling pass, checks the destination for a single row
+and compares the original minute and partition across CLI, HTTP and MCP.

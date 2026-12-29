@@ -55,6 +55,7 @@ struct Trace<'a> {
     project: &'a Project,
     pipeline: &'a str,
     partition: &'a str,
+    scheduled_minute: Option<i64>,
     started: std::time::Instant,
     state: &'static str,
     completed: usize,
@@ -66,7 +67,7 @@ impl Trace<'_> {
     fn emit(&self, state: &str) {
         let event = serde_json::json!({
             "pipeline": self.pipeline, "partition": self.partition, "state":state,
-            "revision":self.project.revision, "completed": self.completed,
+            "scheduled_minute":self.scheduled_minute, "revision":self.project.revision, "completed": self.completed,
             "block":self.block, "attempts":self.attempts,
             "timestamp_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
             "duration_ms": self.started.elapsed().as_millis()
@@ -108,6 +109,7 @@ impl Project {
         id: &str,
         blocks: Vec<plan::Block>,
         partition: &str,
+        scheduled_minute: Option<i64>,
         overrides: serde_json::Map<String, serde_json::Value>,
         mut progress: impl FnMut(&str, BlockEvent),
     ) -> Result<()> {
@@ -115,6 +117,7 @@ impl Project {
             project: self,
             pipeline: id,
             partition,
+            scheduled_minute,
             started: std::time::Instant::now(),
             state: "cancelled",
             completed: 0,
@@ -493,6 +496,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     id,
                     blocks,
                     &partition(),
+                    None,
                     Default::default(),
                     |b, event| match event {
                         BlockEvent::Attempt(attempt) => {

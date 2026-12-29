@@ -23,6 +23,7 @@ struct Event {
     block: Option<String>,
     attempts: u64,
     timestamp_ms: u64,
+    scheduled_minute: Option<i64>,
     duration_ms: u64,
 }
 
@@ -120,7 +121,10 @@ pub fn record(root: &Path, event: Value) -> Result<()> {
     events.truncate(LIMIT);
     let mut next = NamedTempFile::new_in(dir)?;
     next.write_all(&serde_json::to_vec(&events)?)?;
-    next.persist(path)?;
+    next.as_file().sync_all()?;
+    next.persist(&path)?;
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 

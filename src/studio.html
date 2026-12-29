@@ -1602,7 +1602,8 @@ async function loadHistory() {
       const heading = element('span', 'row spread');
       const state = element('span', 'status');
       const live = running() && event.partition === run.partition;
-      badge(state, event.state === 'running' && !live ? 'started' : event.state);
+      const unresolved = event.state === 'running' && !live;
+      badge(state, unresolved ? 'started' : event.state);
       heading.append(state, icon('right'));
       const meta = element('span', 'row spread');
       const date = new Date(event.timestamp_ms);
@@ -1612,8 +1613,10 @@ async function loadHistory() {
       summary.title = date.toLocaleString('en');
       const info = element('dl');
       details(info, { Completed:event.completed, Attempts:event.attempts, 'Last block':event.block,
+        ...(event.scheduled_minute != null ? {'Scheduled for':new Date(event.scheduled_minute * 60000).toISOString()} : {}),
         Revision:event.revision, Partition:event.partition });
-      entry.append(summary, info);
+      if (unresolved) entry.append(element('p', 'muted', 'No final result recorded. Check the worker and destination before retrying.'));
+      entry.prepend(summary, info);
       panel.append(entry);
       if (['completed','failed','cancelled'].includes(event.state) && Number.isFinite(event.duration_ms)) {
         finished.push({event, entry, time});
