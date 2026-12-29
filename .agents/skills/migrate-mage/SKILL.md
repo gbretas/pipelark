@@ -37,7 +37,12 @@ to change schedules, deploy, run blocks or write to external destinations.
    needs access or configuration. Include schedules, trigger arguments,
    timezone, retry policy, sensors, external dependencies, downstream writes
    and data storage in the decision. Inventory existing Python `@test`
-   decorators. A failed output check can repeat a write if retries are enabled.
+   decorators. Record whether the original runner executes them. In Mage
+   AI 0.9.78, compare `mage run PROJECT PIPELINE` and the same command with
+   `--test` only on disposable copies with isolated outputs. Native Pipelark
+   runs those checks automatically. Verify a failing case cannot reach a
+   downstream exporter. Reconcile any difference before switching.
+   A failed output check can repeat a write if retries are enabled.
    Review side effects before authorizing execution. A successful plan proves graph support
    only. Confirm project-wide retries and the runtime's `DEFAULT_EXECUTOR_TYPE`
    in the original environment. Reconstruct each trigger's `execution_date`,

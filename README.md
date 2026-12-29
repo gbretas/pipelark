@@ -345,7 +345,10 @@ It does not install packages, verify credentials or test business results.
 The native worker and Mage AI 0.9.78 matched the expected results in
 [13 synthetic migration cases](benchmarks/README.md#migration-parity),
 including pandas corrections, nullable values and failed validation before export.
-Replay your own data against disposable destinations before switching runners.
+**Check validation settings before migrating.** Pipelark runs Python
+`@test` checks automatically. The Mage AI 0.9.78 CLI skips them by default.
+Use `mage run PROJECT PIPELINE --test` on a disposable copy to compare
+validation behavior. Verify the settings of your scheduled runner separately.
 
 Standard block decorators and the documented [repository and secret helpers](docs/languages.md)
 work natively. Other Mage SDK imports, stored variables, saved triggers,

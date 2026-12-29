@@ -100,8 +100,36 @@ def replay(home, engine, case, rows, policy="shared"):
     raise RuntimeError(f'{case} {engine.name}: {proc.stdout.decode(errors="replace")[-1500:]}')
 
 
+def check_validation_mode(home, engine, *flags):
+    root = home / 'project'
+    setup(root, 3)
+    with (root / 'transformers/total_amount.py').open('a') as block:
+        block.write("""
+@test
+def reject_total(total, *args, **kwargs):
+    assert total < 3, 'synthetic total exceeds budget'
+""")
+    sink = home / 'report.json'
+    env = dict(HOME=str(home), PATH=str(MAGE.parent) + os.pathsep + os.defpath,
+               PIPELARK_PYTHON=sys.executable, PIPELARK_RUNTIME='native',
+               MAGE_DATA_DIR=str(home / 'mage_data'), RESULT=str(sink),
+               READY=str(home / 'ready'), PYTHONNOUSERSITE='1', LANG='en_US.UTF-8')
+    proc = subprocess.run([engine, 'run', root, 'orders', *flags], cwd=home, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+    if engine == MAGE and not flags:
+        if not proc.returncode and sink.exists() and json.loads(sink.read_text()) == [3, 2]:
+            return
+    elif proc.returncode and not sink.exists() and b'synthetic total exceeds budget' in proc.stdout:
+        return
+    raise RuntimeError(f'Unexpected validation behavior for {engine.name} {flags}: {proc.stdout[-500:]!r}')
+
+
 def main():
     with TemporaryDirectory() as tmp:
+        check_validation_mode(Path(tmp) / 'native_checks', PIPELARK)
+        check_validation_mode(Path(tmp) / 'mage_default', MAGE)
+        check_validation_mode(Path(tmp) / 'mage_checks', MAGE, '--test')
+        print('Validation policy verified. Only Mage CLI without --test reached the exporter.', flush=True)
         for case, rows, expected in [(k, *v) for k, v in CASES.items()] + OUTPUTS:
             reference = None if case not in CASES or expected is None else dict(
                 columns=['id','revision','cents','region'], types=['string','int64','Int64','string'],

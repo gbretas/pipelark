@@ -693,3 +693,14 @@ filesystem locking, EFS failover or external transactions. No production
 cutover was performed. Apply the [per-pipeline gates](#production-cutover-per-pipeline)
 with a named operator, an agreed recovery objective and representative
 inputs before changing a live schedule.
+
+### Validation policy after Beta 10
+
+The downloaded Apple Silicon Beta 10 executable and Mage AI 0.9.78 passed
+the 13 [migration comparisons](../benchmarks/README.md#migration-parity)
+with networking disabled. An additional negative control showed that an
+invalid total reached the synthetic exporter under the default Mage CLI.
+Both Mage with `--test` and native Pipelark rejected the same total before
+export. For each cutover, record the actual validation policy of the source
+scheduler and compare both accepted and rejected deliveries. This check
+does not establish production schedule parity or undo earlier side effects.

@@ -63,6 +63,14 @@ command on macOS. It disables network access for both CLIs and their children.
 sandbox-exec -p '(version 1)(allow default)(deny network*)' "$envdir/env/bin/python" -B benchmarks/parity.py
 ```
 
+The script also checks a deliberate policy difference separately from
+the 13 cases. A synthetic transformer returns a total of three and has
+an `@test` that rejects totals of three or more. The Mage AI 0.9.78 CLI
+without flags wrote the result to the disposable output. With `--test`,
+Mage and native Pipelark Beta 10 both reported the specific assertion
+and left the output absent. This describes CLI behavior only. A check
+cannot reverse a write already made by the block it validates.
+
 [The comparison](parity.py) ran 13 synthetic cases against the native
 engine at `0b8faf8` and Mage AI 0.9.78. Each engine ran the same four-block
 graph in a separate disposable project with its own output file. Both
