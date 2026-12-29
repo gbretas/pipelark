@@ -50,6 +50,68 @@ Open [Pipe Studio](http://127.0.0.1:7788) and stop it with Ctrl+C.
 Use `pipelark local` to start a separate persistent workspace without
 selecting a project. Neither `local` nor `init` accepts `--cwd`.
 
+## Operate a running Pipe Studio
+
+Start native Pipe Studio with `pipelark dev --cwd ./sales-demo`. From a
+second terminal, use `pipelark studio <action> [pipeline] [--input] [--json]`.
+Studio selects the workspace and enforces its [team permissions](teams.md).
+The client works from any directory and does not accept `--cwd`.
+
+```sh
+pipelark studio pipelines.list
+pipelark studio pipelines.plan daily_sales
+printf '%s\n' '{"parameters":{"batch_size":100}}' | pipelark studio runs.start daily_sales --input
+pipelark studio runs.status daily_sales
+pipelark studio runs.history --json
+```
+
+`runs.start` submits work to Studio. Check `runs.status` for the outcome.
+To stop a run, copy its current `partition` from the status response
+and replace the example value below. Stopping a run cannot undo writes.
+
+```sh
+printf '%s\n' '{"partition":"pipelark_123_456"}' | pipelark studio runs.stop daily_sales --input
+```
+
+With `--input`, supply one JSON object on stdin. Pass `action` and `pipeline`
+only on the command line. Keep secrets out of parameters and settings.
+
+| Action and arguments | JSON fields for `--input` |
+| --- | --- |
+| `runs.active`, `runs.history`, `runs.status <id>` | None |
+| `runs.start <id>` | Optional `parameters` object. In Git mode, include the `revision` returned by `pipelines.plan`. |
+| `runs.stop <id>` | `partition` of the run to stop |
+| `pipelines.list`, `pipelines.check`, `pipelines.plan <id>` | None |
+| `pipelines.create <id>` | Optional `input` object with `language` and, for SQL, a `connection` alias |
+| `blocks.show <id>` | `{"input":{"block":"orders"}}` |
+| `blocks.edit <id>` | `input` with `block` and `edit`, as shown below |
+| `schedules.get <id>` | None |
+| `schedules.set <id>` | Pass the [schedule](teams.md#manage-a-local-schedule) `settings` object as `input`, retaining its numeric `revision`. |
+| `alerts.get`, `ssh.list` | None |
+| `alerts.set` | `input` with `stall_seconds` and the `email` or `phone` for each configured [alert channel](alerts.md) |
+| `ssh.generate` | `{"input":{"name":"sales-controller"}}` |
+| `ssh.register` | `input` with `name`, `key`, `host`, `user`, numeric `port`, `project` and the [verified host public key](ssh-keys.md#register-a-worker) in `host_key` |
+| `git.sync` | None. Updates the configured checkout. |
+
+For `blocks.edit`, copy the exact `original` and `revision` from `blocks.show`
+and supply the full replacement `code`. Replace the placeholders in this
+example before sending it. [Git publishing](deployment.md#publish-block-edits)
+pushes the change immediately when enabled.
+
+```json
+{"input":{"block":"orders","edit":{"original":"...","revision":null,"code":"..."}}}
+```
+
+The client sends one POST to `http://127.0.0.1:7788/api/operate`. Set
+`PIPELARK_STUDIO_PORT` to a different local port (1–65535), for example
+when using an SSH tunnel. For team access, set `PIPELARK_TOKEN_FILE` to
+the path of a private file outside the project containing the raw token.
+The client adds the Bearer header. Never pass a token as an argument.
+
+The client writes errors to stderr and exits with a nonzero status. It
+follows no redirects and makes no automatic retries. If the 90-second
+timeout expires, check Studio before repeating an operation.
+
 ## Command reference
 
 Existing scripts can keep passing a project path. Use either a positional
@@ -73,7 +135,7 @@ project.
 ## Output for scripts
 
 `pipelines list`, `pipelines check`, `pipelines show`, `pipelines edit`,
-`runs list`, `status` and `agent-config` already print
+`runs list`, `studio` actions, `status` and `agent-config` already print
 JSON to stdout. The optional `--json` flag makes that choice explicit
 and preserves the same output as `inspect`, `history`, `status` and
 `agent-config`. Use `pipelines plan <id> --json` for the executor, versions and graph. Other commands reject `--json`. The stdio MCP server

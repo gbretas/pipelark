@@ -1,3 +1,4 @@
+use crate::studio::operations;
 use crate::{Project, access::Access, control, inventory, storage, studio};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ pub fn writable() -> bool {
         && (std::env::var_os("PIPELARK_GIT_BRANCH").is_none() || studio::git_write())
 }
 
-pub fn tools() -> Value {
+pub fn tools(studio: bool) -> Value {
     let mut schema = json!({"tools":[
         {"name":"search","description":"Find available fields for execute by keyword, or omit query for all.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}},
         {"name":"execute","description":"Run a synchronous JavaScript expression against visible pipelines, history, status and optional plan. Example: history.filter(e => e.state === 'failed'). No I/O or mutations of the project.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"code":{"type":"string","maxLength":8192},"pipeline":{"type":"string","description":"Load this pipeline's plan"}},"required":["code"],"additionalProperties":false}}
@@ -30,7 +31,59 @@ pub fn tools() -> Value {
         input["properties"]["block"] = json!({"type":"string"});
         input["properties"]["edit"] = json!({"type":"object","additionalProperties":false,"required":["original","code","revision"],"properties":{"code":{"type":"string"},"original":{"type":"string"},"revision":{"type":["string","null"]}}});
     }
+    if studio && operations::operate() {
+        let tool = &mut schema["tools"][1];
+        tool["description"] = json!(
+            "Evaluate a read-only JS expression, or submit one structured Studio action. Use search for parameters and permissions. Actions can start real workloads. Do not combine action with code or block."
+        );
+        tool["annotations"] =
+            json!({"readOnlyHint":false,"destructiveHint":true,"openWorldHint":true});
+        let input = &mut tool["inputSchema"];
+        input.as_object_mut().unwrap().remove("required");
+        let mut variants = vec![json!({"required":["code"]}), json!({"required":["action"]})];
+        if writable() {
+            variants.push(json!({"required":["pipeline","block"]}));
+        }
+        input["oneOf"] = json!(variants);
+        input["properties"]["action"] = json!({"type":"string","enum":actions().iter().map(|a|a.split_whitespace().next().unwrap()).collect::<Vec<_>>()});
+        for field in ["parameters", "input"] {
+            input["properties"][field] = json!({"type":"object"});
+        }
+        input["properties"]["partition"] = json!({"type":"string"});
+        input["properties"]["revision"] = json!({"type":["string","null"]});
+    }
     schema
+}
+
+fn actions() -> Vec<&'static str> {
+    let mut fields = vec![
+        "runs.active lists live jobs, progress, stage_ms, stalled and can_stop",
+        "runs.history lists the latest 50 events",
+        "runs.status requires pipeline",
+        "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
+        "runs.stop requires pipeline and exact partition, does not undo writes",
+        "schedules.get requires pipeline, returns settings and queue",
+        "schedules.set requires pipeline and input containing settings from schedules.get with revision, enabled, days, times and parameters",
+        "pipelines.list returns visible pipelines and permissions",
+        "pipelines.plan requires pipeline",
+        "pipelines.check validates local sources offline",
+    ];
+    if writable() {
+        fields.extend([
+            "pipelines.create requires pipeline and optional input {language,connection}",
+            "blocks.show requires pipeline and input {block}",
+            "blocks.edit requires pipeline and input {block,edit:{original,code,revision}}",
+        ]);
+    }
+    if operations::admin() {
+        fields.extend(["alerts.get shows configured delivery channels",
+        "alerts.set requires input {stall_seconds,email?,phone?} for configured channels",
+        "ssh.list shows public keys and workers",
+        "ssh.generate requires input {name} for a new Ed25519 key",
+        "ssh.register requires input {name,key,host,user,port,project,host_key} with verified public host key",
+        "git.sync fast-forwards the configured branch"]);
+    }
+    fields
 }
 
 static ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
@@ -56,12 +109,16 @@ pub async fn call(
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
         let mut fields = vec![
             "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?, edit?, publish?, run?, schedule?}>",
-            "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, timestamp_ms, scheduled_minute, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. A running event alone does not confirm a live worker.",
+            "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, timestamp_ms, scheduled_minute, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. A running event alone does not confirm a live worker.",
             "status: {history_available, runtime, role, version, branch, revision, last_event, history_backend, sync_required, mcp_write, git_write, block_limit_seconds}",
             "plan: null or {pipeline, revision, executor, toolchains, blocks: Array<{uuid, kind, language, extension, upstream, timeout}>}. Supply pipeline to execute.",
         ];
         if writable() {
             fields.push("execute({pipeline,block}) reads {original,revision}. execute({pipeline,block,edit:{original,revision,code}}) saves or pushes to Git. Requires edit and Git publish privileges.");
+        }
+        if runs.is_some() && operations::operate() {
+            fields.push("action: execute({action, pipeline?, input?, parameters?, revision?, partition?}) separately from JavaScript");
+            fields.extend(actions());
         }
         return Ok(json!(
             fields
@@ -71,6 +128,17 @@ pub async fn call(
         ));
     }
     ensure!(params["name"] == "execute", "Unknown Code Mode tool");
+    if args.get("action").is_some() {
+        ensure!(operations::operate(), "Studio operations are disabled");
+        let runs = runs.context("Connect to Pipe Studio over HTTP for live actions")?;
+        return operations::call(
+            (project.clone(), runs.clone()),
+            access.cloned().map(axum::Extension),
+            args.clone(),
+            true,
+        )
+        .await;
+    }
     if writable() && args.get("block").is_some() {
         ensure!(
             args.as_object().is_some_and(|o| o

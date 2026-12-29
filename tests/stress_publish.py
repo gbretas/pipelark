@@ -80,6 +80,7 @@ def exercise(home):
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     env['PIPELARK_BIND'] = f'127.0.0.1:{port}'
+    env.update(PIPELARK_MCP_OPERATE='1', PIPELARK_MCP_ADMIN='1', PIPELARK_STUDIO_PORT=str(port))
     state = home / 'schedule'
     state.mkdir(mode=0o700)
     env.update(PIPELARK_SCHEDULE_FILE=str(state / 'state.json'),
@@ -120,6 +121,14 @@ def exercise(home):
         assert run(BIN, 'sync', 'dev', cwd=b) == result['published']
         assert json.loads(run(*show, cwd=b))['original'] == update['code']
         print('Studio published via HTTP and rejected stale editor state')
+        path = '/mcp'
+        synced = request('POST', dict(jsonrpc='2.0', id=3, method='tools/call',
+                         params=dict(name='execute', arguments=dict(action='git.sync'))))
+        assert json.loads(synced['result']['content'][0]['text'])['revision'] == result['published']
+        assert json.loads(run(BIN, 'studio', 'git.sync'))['revision'] == result['published']
+        run(BIN, 'studio', 'runs.start', 'daily_sales', '--input',
+            data=json.dumps({'revision':first}), error='412')
+        print('Studio CLI and MCP agree on Git sync and reject a stale run')
         path = '/api/inspect'
         version = request('GET')['version']
         assert version == json.loads(replies[0])['result']['serverInfo']['version']

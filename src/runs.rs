@@ -260,6 +260,9 @@ pub fn admit(
         }
     }
     drop(latest);
+    let accepted = Json(
+        serde_json::json!({"pipeline":id,"partition":partition,"revision":revision.sha,"status":202}),
+    );
     tokio::spawn(async move {
         let _permit = permit;
         let _locks = locks;
@@ -350,7 +353,7 @@ pub fn admit(
             notify(&id, &partition, state, access.recipients(&id)).await;
         }
     });
-    StatusCode::ACCEPTED.into_response()
+    (StatusCode::ACCEPTED, accepted).into_response()
 }
 
 pub async fn cancel(

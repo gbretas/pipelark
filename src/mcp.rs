@@ -76,7 +76,7 @@ async fn respond(project: &Project, transport: &mut Transport, line: &str) -> Op
         {
             return Some(error(id, -32002, "Server not initialized"));
         }
-        "tools/list" => crate::code_mode::tools(),
+        "tools/list" => crate::code_mode::tools(studio),
         "tools/call" => match crate::code_mode::call(project, access, runs, params).await {
             Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
             Err(e) => tool_error(&e.to_string()),

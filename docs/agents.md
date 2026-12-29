@@ -15,7 +15,7 @@ Start native Pipe Studio with `pipelark local` or `pipelark serve PROJECT`. Choo
 
 Pipe Studio supports stateless JSON responses through MCP 2025-11-25.
 [Code Mode](#code-mode) offers only `search` and `execute` on both transports.
-Use Pipe Studio or the CLI to run a pipeline. [Block edits](#edit-a-block) are opt-in.
+Enable [Studio actions](#studio-actions) for an agent that needs to run pipelines. [Block edits](#edit-a-block) are opt-in.
 With [team access](teams.md), set the client's Authorization header to
 `Bearer <token>`. Never put the token in the URL. Keep the endpoint local. It shares Pipe Studio's trust boundary.
 
@@ -83,6 +83,46 @@ error. If history is unavailable, `status.history_available` is false,
 `status.last_event` is null and `history` is empty. Check availability before
 interpreting an empty list as evidence that no runs occurred.
 Use trusted local clients only. A subprocess shares the service OS identity.
+
+## Studio actions
+
+On main after Beta 3, start native Studio with `PIPELARK_MCP_OPERATE=1`
+to enable structured operations on the HTTP endpoint. Stdio has no live
+controller. Keep the endpoint private and give the agent its own team token.
+A run can invoke trusted code with external side effects. A scheduled run
+can do that later, even after the client disconnects.
+
+Call `search` with `{"query":"runs."}` to discover commands. Send one JSON
+object per `execute` call. The action path accepts no JavaScript. For example,
+on the disposable demo, submit the first request and then the second.
+
+```json
+{"action":"runs.start","pipeline":"daily_sales","parameters":{"unit":"EUR"}}
+```
+
+```json
+{"action":"runs.active"}
+```
+
+Keep the returned partition for `runs.stop`. Check `runs.history` for its
+outcome. In Git mode first read `pipelines.plan` and include its complete
+`revision` in the start request. After a network error, check for an accepted
+run before resubmitting. Read `schedules.get`, change `settings.enabled`,
+`times`, `days` or `parameters`, then send the whole settings object as
+`input` to `schedules.set`. Preserve its revision.
+
+The [Studio CLI reference](cli.md#operate-a-running-pipe-studio) lists the
+same actions and input fields. The following switches are independent.
+
+- `PIPELARK_MCP_OPERATE=1` enables live controls. Team grants apply, including
+  both run and schedule permissions for reading and editing schedules.
+- `PIPELARK_MCP_WRITE=1` enables source access and edits. With live controls
+  it also permits creating local pipelines. Git writes require the separate
+  publishing switch and team publish permission.
+- `PIPELARK_MCP_ADMIN=1` adds alerts, SSH identities and Git refresh to live
+  controls for single-operator installations only. Enabling this trusts the
+  agent to register remote workers and change notification destinations.
+  Private keys and delivery passwords stay on the controller.
 
 ## Edit a block
 

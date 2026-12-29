@@ -16,6 +16,7 @@ mod schedule;
 mod source;
 mod storage;
 mod studio;
+mod studio_client;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::process::Stdio;
@@ -246,6 +247,7 @@ impl Project {
             .kill_on_drop(true)
             .env_remove("PIPELARK_ACCESS_FILE")
             .env_remove("PIPELARK_NOTIFY")
+            .env_remove("PIPELARK_TOKEN_FILE")
             .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
             .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
             .env_remove("PIPELARK_ALERTS_FILE")
@@ -393,6 +395,7 @@ async fn remote_worker(
         .args([id, partition])
         .env_remove("PIPELARK_ACCESS_FILE")
         .env_remove("PIPELARK_NOTIFY")
+        .env_remove("PIPELARK_TOKEN_FILE")
         .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
         .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
         .env_remove("PIPELARK_ALERTS_FILE")
@@ -468,6 +471,9 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     {
         return remote_worker(root, id, partition, revision.first().map(String::as_str)).await;
     }
+    if args.first().is_some_and(|s| s == "studio") {
+        return studio_client::run(&args[1..]).await;
+    }
     if args.first().is_some_and(|s| s == "workspace") {
         if args.len() == 1 || matches!(args[1].as_str(), "--help" | "-h") {
             println!(
@@ -504,6 +510,9 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             "PIPELARK_PYTHON",
             "PIPELARK_TOOLCHAINS",
             "PIPELARK_MAX_RUNS",
+            "PIPELARK_MCP_OPERATE",
+            "PIPELARK_MCP_WRITE",
+            "PIPELARK_MCP_ADMIN",
             "PIPELARK_TWILIO_TOKEN_FILE",
             "PIPELARK_SMTP_PASSWORD_FILE",
             "PIPELARK_ALERTS_FILE",

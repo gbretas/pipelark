@@ -14,6 +14,9 @@ use serde_json::json;
 use std::{env, fs, io::Write, path::PathBuf};
 use tempfile::NamedTempFile;
 
+#[path = "operations.rs"]
+pub mod operations;
+
 type App = (Project, runs::Runs);
 
 pub fn local_workspace() -> Result<PathBuf> {
@@ -316,6 +319,8 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
             data["role"] = json!(env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into()));
             data["runtime"] = json!(project.runtime);
             data["block_limit_seconds"] = json!(project.block_limit);
+            data["mcp_operate"] = json!(operations::operate());
+            data["mcp_admin"] = json!(operations::operate() && operations::admin());
             data["mcp_write"] = json!(crate::code_mode::writable());
             data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(
@@ -520,6 +525,7 @@ pub async fn serve(project: Project) -> Result<()> {
         )
         .route("/", get(|| async { Html(page()) }))
         .route("/mcp", post(crate::mcp::http))
+        .route("/api/operate", post(operations::http))
         .route("/api/inspect", get(inspect))
         .route("/api/check", post(check))
         .route("/api/history", get(history))

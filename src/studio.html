@@ -768,7 +768,7 @@ export PIPELARK_ENVIRONMENT=staging</textarea>
           <button id="copyConfig">Copy JSON</button>
         </div>
         <p id="agentAccess"></p>
-        <small>Code Mode exposes <code>search</code> and <code>execute</code>. Use Studio or the CLI to start runs.</small>
+        <small>Code Mode exposes <code>search</code> and <code>execute</code>. Search for <code>runs.start</code> to check live controls.</small>
         <div class="row actions"><button id="closeAgent">Done</button></div>
       </section>
     </div>
@@ -1618,7 +1618,10 @@ function renderSettings() {
   $('settingsSchedule').textContent = $('scheduleEdit').textContent;
   $('policySetup').hidden = !loaded || inventory.team_access;
   $('agentAccess').textContent = !loaded ? 'Check your workspace access before connecting.'
-    : (inventory.mcp_write ? 'Block editing is enabled on this server. Pipeline permissions apply.' : 'Agents have read-only access.')
+    : (inventory.mcp_operate ? 'Agents can start and stop runs and manage schedules. ' : '')
+      + (inventory.mcp_admin ? 'Operator actions include SSH, Git sync and alert settings. ' : '')
+      + (inventory.mcp_write ? 'Block editing is enabled. ' : '')
+      + (inventory.mcp_write || inventory.mcp_operate ? 'Pipeline permissions apply.' : 'Agents have read-only access.')
       + (inventory.team_access ? ' Configure bearer authentication in your client’s secure header settings.' : '');
   for (const button of sections) {
     button.disabled = !loaded && !['workspaceSettings','agentDialog'].includes(button.getAttribute('aria-controls'));

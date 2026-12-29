@@ -6,6 +6,7 @@ Usage: pipelark <command> [options]
 
 Projects
   init <directory>       Create a new project with the daily_sales demo
+  studio <action>        Operate a running Studio (studio --help)
   dev                    Start Pipe Studio at http://127.0.0.1:7788
   local                  Start Pipe Studio in its own persistent workspace
   workspace pull|push    Transfer a project snapshot (workspace --help)
