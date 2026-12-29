@@ -116,7 +116,7 @@ separate accounts and controllers for projects that do not trust each other.
 
 ### Lost controller connection
 
-On main after Beta 8, upgrade the **executors first**. Pause schedules and
+Starting in Beta 9, upgrade the **executors first**. Pause schedules and
 drain active runs before switching versions. The new controller requires
 a heartbeat acknowledgment after Python initialization and before sending
 the first block. A Beta 8 executor cannot provide it. An older controller
