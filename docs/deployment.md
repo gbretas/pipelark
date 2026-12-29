@@ -148,6 +148,14 @@ SSH directory read-only at
 verified `known_hosts` entries readable by the container user. Keep credentials
 outside both repositories. Project code can read files mounted into the service.
 
+### Check edits before publishing
+
+Studio, CLI and MCP compile an edited Python block with the configured
+Python interpreter before pushing it to Git. This checks syntax without
+executing the block. A syntax error reports the line number and leaves
+the remote branch unchanged. Local drafts can still be saved. To validate
+incoming commits or other blocks, configure the required pipelines below.
+
 ### Require pipelines to pass before syncing
 
 In Beta 8, opt in to native checks for the pipelines that must
