@@ -52,15 +52,38 @@ impl Project {
         mut progress: impl FnMut(&str, BlockEvent),
     ) -> Result<()> {
         eprintln!("Running {id} in {partition}");
+        let native = match env::var("PIPELARK_RUNTIME").as_deref() {
+            Ok("native") => true,
+            Ok("mage") | Err(env::VarError::NotPresent) => false,
+            _ => bail!("PIPELARK_RUNTIME must be native or mage"),
+        };
+        let inputs: Vec<_> = blocks
+            .iter()
+            .map(|b| (&b.uuid, &b.upstream_blocks))
+            .collect();
+        let payload = if native {
+            let (defaults, specs) = plan::native_parameters(&self.root, id, &blocks)?;
+            serde_json::to_string(&(overrides, inputs, defaults, specs))?
+        } else {
+            serde_json::to_string(&(overrides, inputs))?
+        };
         let mut worker = self
             .python()
             .args([
                 "-c",
-                concat!(
-                    include_str!("../secret_files.py"),
-                    "\n",
-                    include_str!("../worker.py")
-                ),
+                if native {
+                    concat!(
+                        include_str!("../secret_files.py"),
+                        "\n",
+                        include_str!("../native.py")
+                    )
+                } else {
+                    concat!(
+                        include_str!("../secret_files.py"),
+                        "\n",
+                        include_str!("../worker.py")
+                    )
+                },
             ])
             .env_remove("PIPELARK_INTERNAL_TOKEN")
             .env_remove("DEFAULT_OWNER_PASSWORD")
@@ -71,12 +94,8 @@ impl Project {
             .spawn()
             .context("Could not start Python. Set PIPELARK_PYTHON to your project interpreter")?;
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
-        let inputs: Vec<_> = blocks
-            .iter()
-            .map(|b| (&b.uuid, &b.upstream_blocks))
-            .collect();
-        let parameters = format!("{}\n", serde_json::to_string(&(overrides, inputs))?);
-        input.write_all(parameters.as_bytes()).await?;
+        input.write_all(payload.as_bytes()).await?;
+        input.write_all(b"\n").await?;
         let mut replies =
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();
         ensure!(

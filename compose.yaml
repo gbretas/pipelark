@@ -11,6 +11,7 @@ services:
       - PIPELARK_SECRET_FILES
       - PIPELARK_LOCAL_FILES
       - PIPELARK_VARIABLES
+      - PIPELARK_RUNTIME
     ports:
       - "127.0.0.1:6789:6789"
     volumes:

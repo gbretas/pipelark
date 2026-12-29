@@ -4,6 +4,7 @@
 !secret_files.py
 !server.py
 !worker.py
+!native.py
 !src/
 src/**
 !src/*.rs

@@ -8,6 +8,34 @@ the blocks in a Python environment with the project's own dependencies.
 project with static Python pipelines. The editor, terminal, native actions
 and variable storage come from the installed Mage package.
 
+## Run without Mage
+
+For a standalone CLI, build the Rust binary and select the native Python
+worker. Use Python 3.11 with the packages imported by your blocks.
+
+```sh
+cargo build --release --locked
+PIPELARK_RUNTIME=native target/release/pipelark run /path/to/project orders
+```
+
+The Docker equivalent includes Python and the binary. Add your block
+dependencies separately. The minimal image omits Git and the editor.
+
+```sh
+docker build --target native -t pipelark:standalone .
+docker run --rm --network none -v "$PROJECT:/project:ro" pipelark:standalone run /project orders
+```
+
+Native mode runs static Python loaders, transformers, exporters and custom
+blocks using standard project folders. It injects decorators, supports
+ordinary decorator imports, reads inline pipeline variables and passes
+outputs in memory. It runs existing output checks. Shared objects can be
+mutated by consumers. It does not persist outputs or provide Mage SDKs,
+secret helpers, stored global variables, saved triggers or retry policies.
+Review imports and side effects before switching. There is no automatic
+fallback after execution starts. The default compatibility worker and the
+web editor still require Mage.
+
 ## Open a local workspace
 
 With Git, stable Rust and uv installed, run these commands in the checkout.

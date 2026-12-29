@@ -255,3 +255,37 @@ fn enabled(v: &Value) -> bool {
         _ => true,
     }
 }
+
+pub fn native_parameters(
+    root: &Path,
+    id: &str,
+    blocks: &[Block],
+) -> Result<(Value, HashMap<String, Value>)> {
+    let mut project: Value =
+        serde_yaml_ng::from_str(&fs::read_to_string(root.join("metadata.yaml"))?)?;
+    project.apply_merge()?;
+    let mut doc: Value = serde_yaml_ng::from_str(&fs::read_to_string(
+        root.join("pipelines").join(id).join("metadata.yaml"),
+    )?)?;
+    doc.apply_merge()?;
+    ensure!(
+        !enabled(&project["retry_config"]["retries"]),
+        "Project retries require the Mage runtime"
+    );
+    let mut specs = HashMap::new();
+    for b in blocks {
+        ensure!(
+            !enabled(&b.meta["retry_config"]["retries"]),
+            "Block retries require the Mage runtime"
+        );
+        let mut spec = b.meta.clone();
+        spec["uuid"] = Value::String(b.uuid.clone());
+        specs.insert(b.uuid.clone(), spec);
+    }
+    let defaults = doc["variables"].clone();
+    ensure!(
+        defaults.is_null() || defaults.is_mapping(),
+        "Expected a variables mapping"
+    );
+    Ok((defaults, specs))
+}

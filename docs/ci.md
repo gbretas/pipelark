@@ -12,7 +12,7 @@ One read-only Ubuntu job runs these commands in order.
 node --check src/editor.js
 cargo fmt --all --check
 cargo build --locked
-uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py secret_files.py
+uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py native.py secret_files.py
 uv pip compile --python 3.11 --universal --no-annotate --no-header pyproject.toml -o requirements.txt
 git diff --exit-code -- requirements.txt
 ```

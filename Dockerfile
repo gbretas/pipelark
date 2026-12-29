@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM rust:1-slim-bookworm AS rust-build
 WORKDIR /build
-COPY Cargo.toml Cargo.lock secret_files.py server.py worker.py ./
+COPY Cargo.toml Cargo.lock secret_files.py server.py worker.py native.py ./
 COPY src/ src/
 ARG TARGETARCH
 # Rebuild the embedded sources even when a checkout predates the cached target.
@@ -10,6 +10,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     touch src/main.rs \
     && cargo build --locked --release --bin pipelark \
     && install -m 755 target/release/pipelark /usr/local/bin/pipelark
+
+FROM python:3.11-slim-bookworm AS native
+ENV PIPELARK_RUNTIME=native PYTHONDONTWRITEBYTECODE=1
+COPY --from=rust-build /usr/local/bin/pipelark /usr/local/bin/
+COPY LICENSE NOTICE /usr/local/share/doc/pipelark/
+WORKDIR /tmp
+USER 1000:1000
+ENTRYPOINT ["pipelark"]
+CMD ["--help"]
 
 FROM python:3.11-slim-bookworm AS python-build
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/
