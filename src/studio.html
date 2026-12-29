@@ -2317,7 +2317,7 @@ $('scheduleEdit').onclick = () => {
 async function saveSchedule(next) {
   const clearsQueue = !next.enabled || !schedule.enabled ||
     JSON.stringify([...new Set(next.times)].sort()) !== JSON.stringify(schedule.times) ||
-    JSON.stringify(next.calendar) !== JSON.stringify(schedule.calendar) ||
+    ['kind', 'day', 'every', 'start'].some(k => next.calendar?.[k] !== schedule.calendar?.[k]) ||
     JSON.stringify(next.days) !== JSON.stringify(schedule.days) ||
     JSON.stringify(next.parameters) !== JSON.stringify(schedule.parameters);
   if (clearsQueue && (pendingStarts.length || recovering())) {

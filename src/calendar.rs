@@ -76,7 +76,11 @@ mod tests {
             assert!(!unsafe { libc::gmtime_r(&stamp, &mut date) }.is_null());
             let (y, m, d) = (date.tm_year + 1900, date.tm_mon + 1, date.tm_mday);
             assert_eq!(alternate.matches(y, m, d), offset % 2 == 0);
-            if (Calendar::LastDay {}).matches(y, m, d) {
+            let tomorrow = stamp + 86400;
+            assert!(!unsafe { libc::gmtime_r(&tomorrow, &mut date) }.is_null());
+            let last = (Calendar::LastDay {}).matches(y, m, d);
+            assert_eq!(last, date.tm_mday == 1);
+            if last {
                 endings += 1;
             }
             if m == 2 && (Calendar::Monthly { day: 29 }).matches(y, m, d) {
