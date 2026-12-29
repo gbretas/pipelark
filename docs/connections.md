@@ -1,0 +1,106 @@
+# Native SQL connections
+
+Give each SQL block a connection alias. The operator selects the database
+through the worker environment. The same pipeline can use different databases
+in development and production without changing its SQL or metadata.
+
+## Configure a connection
+
+Set `PIPELARK_CONNECTIONS` to a JSON object before starting `pipelark run`,
+`pipelark serve` or the MCP server. Each entry has exactly two fields.
+`driver` selects the adapter and `env` names the environment variable that
+holds its connection settings. Only the aliases used by the pipeline need
+to be configured.
+
+```sh
+export PIPELARK_CONNECTIONS='{
+  "sales": {"driver": "sqlite", "env": "SALES_DB"},
+  "warehouse": {"driver": "postgresql", "env": "WAREHOUSE_DSN"},
+  "orders": {"driver": "mysql", "env": "ORDERS_OPTIONS"},
+  "analytics": {"driver": "sqlalchemy", "env": "ANALYTICS_URL"}
+}'
+export SALES_DB=/absolute/path/to/sales.sqlite
+```
+
+Install the packages for your selected drivers in the interpreter selected
+by `PIPELARK_PYTHON`. SQLite works with Python's standard library.
+
+| Driver | Python dependency | Value of the referenced variable |
+| --- | --- | --- |
+| `sqlite` | [sqlite3](https://docs.python.org/3.11/library/sqlite3.html) | Absolute file path or `:memory:`. A missing file can be created. Each in-memory database lasts one block. |
+| `postgresql` | [Psycopg 3](https://www.psycopg.org/psycopg3/docs/basic/usage.html) (`psycopg[binary]`) | PostgreSQL connection URI or libpq connection string. |
+| `mysql` | [PyMySQL](https://pymysql.readthedocs.io/en/latest/modules/connections.html) | JSON object with `host`, `user`, `password` and `database`. Optional fields are numeric `port` and a CA certificate path in `ssl_ca`. Providing the CA enables certificate and hostname verification. |
+| `sqlalchemy` | [SQLAlchemy](https://docs.sqlalchemy.org/en/20/core/engines.html) plus a synchronous dialect and driver | SQLAlchemy URL for the installed dialect. Use this adapter for other databases. |
+
+Inject the referenced values through the deployment environment or use
+[secret references](secrets.md) in `PIPELARK_SECRET_FILES`. For example,
+`{"WAREHOUSE_DSN":"/run/secrets/warehouse_dsn"}` reads the entire DSN from a file.
+Keep credentials out of Git, block files, run variables and the alias map.
+Use `serve PROJECT` for a configured workspace. The isolated `local` command
+clears inherited connection settings. Run history has [separate storage](agent-storage.md).
+
+## Bind values
+
+In `pipelines/<pipeline>/metadata.yaml`, set the [block language](languages.md)
+to `sql` and use only `connection` in its configuration.
+
+```yaml
+type: python
+variables:
+  region: south
+blocks:
+  - uuid: regional_orders
+    type: data_loader
+    language: sql
+    configuration:
+      connection: sales
+    upstream_blocks: []
+```
+
+Put one UTF-8 statement in `data_loaders/regional_orders.sql`. SQLite and
+[SQLAlchemy](https://docs.sqlalchemy.org/en/20/core/sqlelement.html#sqlalchemy.sql.expression.text)
+use `:name` placeholders.
+
+```sql
+SELECT id, amount FROM orders WHERE region = :region
+```
+
+[PostgreSQL](https://www.psycopg.org/psycopg3/docs/basic/params.html) and
+[MySQL](https://pymysql.readthedocs.io/en/latest/modules/cursors.html#pymysql.cursors.Cursor.execute)
+use `%(name)s`. Write `%%` for a literal percent sign with these drivers.
+
+```sql
+SELECT id, amount FROM orders WHERE region = %(region)s
+```
+
+Use unquoted placeholders for values. Keep identifiers and SQL syntax in
+the file. Pipelark passes parameters separately to the driver and does no
+template expansion.
+
+- Scalar run variables bind by name. Objects and arrays in run variables are skipped.
+- Upstream outputs bind as `input_0`, `input_1` and so on in `upstream_blocks`
+  order. These names take precedence over matching run variables. Lists,
+  tuples and dictionaries become JSON text and must be JSON-serializable.
+- Queries return a list of dictionaries, including `[]` for zero rows.
+  Give each result column a unique name. Statements without a result set
+  return `{"rowcount": n}` using the driver's count, which can be `-1` when unknown.
+
+## Operational limits
+
+The native worker resolves aliases and imports drivers before the first
+block runs. It opens a fresh connection when each SQL block starts. A plan
+does not verify credentials, connectivity or SQL syntax.
+
+- The worker loads the entire result into memory. Limit large queries.
+  Convert driver-specific values such as decimals, timestamps or binary
+  data before passing them to a block that requires JSON.
+- Use one statement and one result set per block. Scripts, bulk execution
+  and temporary tables shared between blocks are unsupported. The driver
+  controls which statements it accepts.
+- Successful blocks commit independently. Errors trigger rollback where
+  supported. Some DDL commits implicitly. Cancellation and downstream
+  failures cannot undo completed writes. Check the database before retrying.
+- Use trusted projects and least-privilege accounts. Aliases do not isolate
+  secrets from other code in the worker. Pipelark suppresses driver error
+  details. Review logging in drivers, on the database server and in downstream
+  blocks before processing sensitive data.

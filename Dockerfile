@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 FROM rust:1-slim-bookworm AS rust-build
 WORKDIR /build
-COPY Cargo.toml Cargo.lock secret_files.py server.py worker.py native.py ./
+COPY Cargo.toml Cargo.lock secret_files.py server.py worker.py native.py sql_blocks.py ./
 COPY src/ src/
 ARG TARGETARCH
 # Rebuild the embedded sources even when a checkout predates the cached target.

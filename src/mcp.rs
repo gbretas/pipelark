@@ -1,4 +1,4 @@
-use crate::{Project, control};
+use crate::{Project, access::Access, control};
 use axum::{
     Json,
     extract::State,
@@ -74,7 +74,12 @@ fn tool_error(message: &str) -> Value {
     json!({"content": [{"type": "text", "text": message}], "isError": true})
 }
 
-async fn call(project: &mut Project, params: &Value) -> Result<Value, &'static str> {
+async fn call(
+    access: Option<&Access>,
+    studio: bool,
+    project: &mut Project,
+    params: &Value,
+) -> Result<Value, &'static str> {
     let name = params["name"].as_str().ok_or("Expected a tool name")?;
     if !TOOLS.iter().any(|(tool, _)| *tool == name) {
         return Err("Unknown tool");
@@ -136,9 +141,21 @@ async fn call(project: &mut Project, params: &Value) -> Result<Value, &'static s
             project.runtime = runtime.into();
         }
     }
+    if let Some(a) = access
+        && name == "plan"
+        && !a.allows(args["pipeline"].as_str().unwrap_or_default(), "view")
+    {
+        return Ok(tool_error("Access denied"));
+    }
     let operation = if name == "configure" { "status" } else { name };
     match control::call(project, operation, args).await {
-        Ok(data) => {
+        Ok(mut data) => {
+            if let Some(a) = access {
+                crate::studio::scope(&mut data, a);
+            }
+            if studio && name == "status" {
+                data["mcp_write"] = json!(false);
+            }
             let mut result = json!({
                 "content": [{"type": "text", "text": data.to_string()}],
                 "isError": false
@@ -158,14 +175,14 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 
 enum Transport {
     Stdio { initialized: bool },
-    Studio,
+    Studio(Option<Access>),
 }
 
 async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -> Option<Value> {
     let Ok(request) = serde_json::from_str::<Value>(line) else {
         return Some(error(&Value::Null, -32700, "Parse error"));
     };
-    let studio = matches!(transport, Transport::Studio);
+    let studio = matches!(transport, Transport::Studio(_));
     if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
         return Some(error(&Value::Null, -32600, "Invalid request"));
     }
@@ -207,14 +224,18 @@ async fn respond(project: &mut Project, transport: &mut Transport, line: &str) -
         "tools/call" if studio && params["name"].as_str().is_some_and(writes) => {
             return Some(error(id, -32602, "Studio MCP is read-only"));
         }
-        "tools/call" => match call(project, params).await {
-            Ok(mut result) => {
-                if studio && params["name"] == "status" && result["isError"] == false {
-                    result["structuredContent"]["mcp_write"] = json!(false);
-                    result["content"][0]["text"] = json!(result["structuredContent"].to_string());
-                }
-                result
-            }
+        "tools/call" => match call(
+            match transport {
+                Transport::Studio(a) => a.as_ref(),
+                _ => None,
+            },
+            studio,
+            project,
+            params,
+        )
+        .await
+        {
+            Ok(result) => result,
             Err(message) => return Some(error(id, -32602, message)),
         },
         _ => return Some(error(id, -32601, "Method not found")),
@@ -238,6 +259,7 @@ pub async fn serve(mut project: Project) -> anyhow::Result<()> {
 // Stateless Streamable HTTP. The Studio listener supplies the project and origin checks.
 pub async fn http(
     State((mut project, _)): State<(Project, crate::runs::Runs)>,
+    access: Option<axum::Extension<Access>>,
     headers: HeaderMap,
     body: String,
 ) -> Response {
@@ -260,7 +282,13 @@ pub async fn http(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    match respond(&mut project, &mut Transport::Studio, &body).await {
+    match respond(
+        &mut project,
+        &mut Transport::Studio(access.map(|a| a.0)),
+        &body,
+    )
+    .await
+    {
         None => StatusCode::ACCEPTED.into_response(),
         Some(value) if matches!(value["error"]["code"].as_i64(), Some(-32700 | -32600)) => {
             (StatusCode::BAD_REQUEST, Json(value)).into_response()

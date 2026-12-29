@@ -46,7 +46,7 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
             .iter()
             .map(|b| {
                 json!({
-                    "uuid": b.uuid, "kind":b.kind(), "upstream": b.upstream_blocks, "timeout": b.timeout
+                    "uuid": b.uuid, "kind":b.kind(), "language":b.language(), "extension":plan::extension(b.language()).ok(), "upstream": b.upstream_blocks, "timeout": b.timeout
                 })
             })
             .collect();

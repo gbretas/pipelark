@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="376" viewBox="0 0 1280 376" role="img" aria-labelledby="title desc">
-  <title id="title">Pipelark — Python pipelines for you and your agents</title>
+  <title id="title">Pipelark — Pipelines for you and your agents</title>
   <desc id="desc">A teal lark banks upward over a branching flight path on a graphite sky.</desc>
   <defs>
     <radialGradient id="sky" cx="78%" cy="44%" r="66%">
@@ -109,5 +109,5 @@
     <path d="M418 28H437V42Q444 25 464 27V47Q438 44 438 71V104H418Z"/>
     <path d="M475 -2H495V59L523 28H547L517 60L549 104H525L503 74L495 82V104H475Z"/>
   </g>
-  <text x="84" y="290" fill="#c1d5d6" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="30" letter-spacing="-.4">Python pipelines for you and your agents.</text>
+  <text x="84" y="290" fill="#c1d5d6" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="30" letter-spacing="-.4">Pipelines for you and your agents.</text>
 </svg>

@@ -26,9 +26,9 @@ default deployment needs no external Docker network or database service.
    docker compose logs -f pipelark
    ```
 
-3. Once Studio is ready, open [http://127.0.0.1:7788](http://127.0.0.1:7788).
+3. Once Pipe Studio is ready, open [http://127.0.0.1:7788](http://127.0.0.1:7788).
    Use that exact address for the gateway's host and origin checks.
-   Studio is single-user and has no login. Keep the container network
+   Pipe Studio is single-user and has no login. Keep the container network
    private. The default target includes Python, Git and the native worker.
    Install extra block dependencies in a derived image.
 

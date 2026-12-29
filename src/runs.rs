@@ -36,6 +36,7 @@ pub async fn start(
     State((project, runs)): State<(Project, Runs)>,
     Path(id): Path<String>,
     headers: HeaderMap,
+    access: Option<axum::Extension<crate::access::Access>>,
     values: Option<Json<serde_json::Map<String, serde_json::Value>>>,
 ) -> Response {
     if !headers.get("x-pipelark").is_some_and(|v| v == "run") {
@@ -112,9 +113,16 @@ pub async fn start(
                 Err(e)=>("failed",format!("{id} · {e:#}")),
             }
         };
-        let mut run = runs.0.lock().unwrap();
-        run.stop = None;
-        (run.state, run.message) = outcome;
+        let state = outcome.0;
+        {
+            let mut run = runs.0.lock().unwrap();
+            run.stop = None;
+            (run.state, run.message) = outcome;
+        }
+        drop(_permit);
+        if let Some(axum::Extension(access)) = access {
+            notify(&id, &partition, state, access.recipients(&id)).await;
+        }
     });
     StatusCode::ACCEPTED.into_response()
 }
@@ -155,4 +163,33 @@ pub async fn status(
     data["busy"] =
         serde_json::json!(run.pipeline != id && matches!(run.state, "running" | "stopping"));
     ([(header::CACHE_CONTROL, "no-store")], Json(data)).into_response()
+}
+
+async fn notify(id: &str, partition: &str, state: &str, recipients: Vec<String>) {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let Some(program) = std::env::var_os("PIPELARK_NOTIFY") else {
+        return;
+    };
+    if recipients.is_empty() || !std::path::Path::new(&program).is_absolute() {
+        return;
+    }
+    let event = serde_json::json!({"pipeline":id,"partition":partition,"state":state,"recipients":recipients,"environment":std::env::var("PIPELARK_ENVIRONMENT").ok()});
+    let send = async {
+        let mut child = tokio::process::Command::new(program)
+            .env_clear()
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        if let Some(mut input) = child.stdin.take() {
+            input.write_all(event.to_string().as_bytes()).await?;
+        }
+        child.wait().await
+    };
+    if !matches!(tokio::time::timeout(std::time::Duration::from_secs(10),send).await,Ok(Ok(status)) if status.success())
+    {
+        eprintln!("Notification delivery failed for {id}");
+    }
 }

@@ -1,0 +1,36 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Let one workload role assume a reader role for one Secrets Manager secret.
+
+Parameters:
+  WorkloadRoleArn:
+    Type: String
+    Description: Full ARN of the existing IAM role that runs Pipelark.
+    AllowedPattern: 'arn:aws[a-z0-9-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+'
+  SecretArn:
+    Type: String
+    Description: Full ARN of the existing secret, including its six-character suffix.
+    AllowedPattern: 'arn:aws[a-z0-9-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}'
+
+Resources:
+  SecretReader:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Ref WorkloadRoleArn
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadOneSecret
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SecretArn
+
+Outputs:
+  ReaderRoleArn:
+    Value: !GetAtt SecretReader.Arn

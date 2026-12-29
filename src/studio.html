@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pipelark Studio</title>
+<title>Pipe Studio</title>
 <link rel="icon" href="data:,">
 <style>
 :root {
@@ -296,7 +296,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
 </svg>
 <button id="shade" tabindex="-1" aria-label="Close pipelines"></button>
 <aside id="sidebar">
-  <div class="brand row"><svg aria-hidden="true"><use href="#bird"/></svg>Pipelark<span class="eyebrow">Studio</span>
+  <div class="brand row"><svg aria-hidden="true"><use href="#bird"/></svg>Pipe<span class="eyebrow">Studio</span>
     <button id="closeNav" class="icon" aria-label="Close pipelines"><svg><use href="#close"/></svg></button>
   </div>
   <label class="row search"><svg><use href="#searchIcon"/></svg>
@@ -375,7 +375,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
       <div id="planMessage" class="center"><p id="planText" role="status"></p><button id="retryPlan" hidden>Reload plan</button></div>
     </section>
     <div class="lower">
-      <section id="editor" aria-label="Python editor">
+      <section id="editor" aria-label="Block editor">
         <div class="row pane-head">
           <svg class="file"><use href="#fileIcon"/></svg><span id="filename" class="clip mono">Python</span>
           <span id="dirty" title="Unsaved changes" hidden></span>
@@ -389,11 +389,11 @@ dialog .notice { margin-top:14px; border-radius:6px }
           <pre id="gutter" aria-hidden="true"></pre>
           <div id="writing">
             <pre id="paint" aria-hidden="true"></pre>
-            <textarea id="code" aria-label="Python source" wrap="off" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" readonly></textarea>
+            <textarea id="code" aria-label="Block source" wrap="off" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" readonly></textarea>
           </div>
         </div>
         <footer class="row foot">
-          <span id="fileState" class="clip" role="status"></span><span id="position"></span><span>Spaces 4</span><span>Python</span>
+          <span id="fileState" class="clip" role="status"></span><span id="position"></span><span>Spaces 4</span><span id="languageLabel"></span>
         </footer>
       </section>
       <section id="monitor" aria-label="Run monitor">
@@ -420,13 +420,27 @@ dialog .notice { margin-top:14px; border-radius:6px }
     </div>
   </div>
 </main>
+<dialog id="signIn" aria-labelledby="signInTitle">
+  <form id="accessForm">
+    <h2 id="signInTitle">Team access</h2>
+    <p>Enter your access token for this environment. It stays in memory until you reload this page.</p>
+    <input type="password" id="accessToken" aria-label="Access token" autocomplete="off" required>
+    <button class="primary">Sign in</button>
+  </form>
+</dialog>
 <dialog id="createDialog" aria-labelledby="createTitle">
   <form id="createForm">
     <h2 id="createTitle">New pipeline</h2>
-    <p>Start with a single Python data loader.</p>
+    <p>Choose a language for the first data loader.</p>
     <label for="pipelineName">Pipeline ID</label>
     <input id="pipelineName" required maxlength="96" pattern="[a-zA-Z0-9_]+" title="Use letters, numbers and underscores" placeholder="daily_orders" autofocus autocomplete="off" spellcheck="false" autocapitalize="off">
     <small>Use letters, numbers and underscores.</small>
+    <label for="language">Language</label>
+    <select id="language" style="padding:8px;background:var(--panel);color:inherit">
+      <option value="python">Python</option><option value="go">Go</option><option value="rust">Rust</option>
+      <option value="typescript">TypeScript</option><option value="shell">Shell</option><option value="sql">SQL</option>
+    </select>
+    <input id="connection" aria-label="SQL connection alias" placeholder="Connection alias" hidden>
     <div id="createError" class="notice" role="alert"></div>
     <div class="row actions"><button type="button" class="ghost" id="cancelCreate">Cancel</button><button id="submitCreate" class="primary">Create pipeline</button></div>
   </form>
@@ -496,13 +510,27 @@ function badge(item, state, attempts = 0) {
   if (item.textContent !== text) item.textContent = text;
   item.dataset.state = state;
 }
+let bearer = '';
+$('accessForm').onsubmit = event => {
+  event.preventDefault();
+  bearer = $('accessToken').value.trim();
+  $('accessToken').value = '';
+  $('signIn').close();
+  inspect();
+};
+$('language').onchange = () => {
+  $('connection').hidden = $('language').value !== 'sql';
+  $('connection').required = !$('connection').hidden;
+};
 async function api(path, method = 'GET', body, action = 'studio', revision) {
   const headers = { 'X-Pipelark': action };
+  if (bearer) headers.Authorization = 'Bearer ' + bearer;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (revision) headers['X-Pipelark-Revision'] = revision;
   const response = await fetch(path, {
     method, headers, body, mode:'same-origin', redirect:'error', cache:'no-store'
   });
+  if (response.status === 401 && !$('signIn').open) $('signIn').showModal();
   if (!response.ok) {
     const reason = await response.text();
     throw Error(reason || (response.status === 409 ? 'The worker is busy or the run has changed.' : 'Request failed (' + response.status + ').'));
@@ -520,11 +548,11 @@ const busy = () => active(run) || run?.busy;
 const running = () => active(run) && run.pipeline === current?.uuid;
 const changed = () => !!run?.sync?.revision && run.sync.revision !== plan?.revision;
 const canLeave = () => !file?.saving && !submitting && !creating &&
-  (!dirty() || confirm('Discard unsaved changes to ' + file.uuid + '.py?'));
+  (!dirty() || confirm('Discard unsaved changes to ' + file.uuid + '?'));
 const canWrite = () => !!inventory && !gitMode() && !busy() && (!current || online);
 function controls() {
   const locked = submitting || creating || file?.saving;
-  const canRun = plan && online && !busy() && !dirty() && !locked &&
+  const canRun = current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
     (!gitMode() || (run.sync.revision && !changed()));
   $('new').disabled = $('createFirst').disabled = !canWrite() || locked || inspecting;
   $('new').title = gitMode() ? 'Git mode is read-only' : 'Create a pipeline';
@@ -533,14 +561,14 @@ function controls() {
   $('start').hidden = !current || running();
   $('start').disabled = !canRun;
   $('start').title = dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
-    : plan?.revision ? 'Run ' + short(plan.revision) : 'Run saved Python files';
+    : plan?.revision ? 'Run ' + short(plan.revision) : 'Run saved block files';
   $('stop').hidden = !running();
   $('stop').disabled = locked || run?.state !== 'running' || !online;
   $('update').disabled = $('checkSource').disabled = !current || submitting;
   variables.disabled = submitting || running();
   $('reloadCode').disabled = !file || locked;
   $('save').hidden = gitMode();
-  code.readOnly = !file?.loaded || !canWrite() || !!locked;
+  code.readOnly = current?.edit === false || !file?.loaded || !canWrite() || !!locked;
   $('save').disabled = code.readOnly || !dirty();
   $('dirty').hidden = !dirty();
   $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
@@ -564,11 +592,11 @@ function listPipelines() {
   const nav = $('pipelines');
   nav.replaceChildren();
   for (const p of items) {
-    if (!p.uuid.toLowerCase().includes(query)) continue;
+    if (![p.uuid,...(p.groups || [])].some(v=>v.toLowerCase().includes(query))) continue;
     const button = element('button', 'pipeline');
     button.setAttribute('aria-current', p.uuid === current?.uuid);
     button.append(icon('flow'), element('span', 'clip', p.uuid));
-    button.title = p.uuid + ' · ' + (p.reason || countLabel(p.executable_blocks));
+    button.title = [...(p.groups || []),p.uuid].join(' / ') + ' · ' + (p.reason || countLabel(p.executable_blocks));
     if (p.verdict === 'plannable') button.append(element('small', '', p.executable_blocks));
     else {
       const warning = icon('issue');
@@ -601,7 +629,7 @@ function selectPipeline(p) {
   $('runSteps').open = false;
   $('execution').scrollTop = 0;
   $('title').textContent = $('title').title = p?.uuid || 'Workspace';
-  document.title = p ? p.uuid + ' · Pipelark Studio' : 'Pipelark Studio';
+  document.title = p ? p.uuid + ' · Pipe Studio' : 'Pipe Studio';
   $('workspace').hidden = !p;
   $('empty').hidden = !!p;
   expand(false);
@@ -614,7 +642,7 @@ function selectPipeline(p) {
   if (!p) {
     $('welcome').textContent = gitMode() ? 'No pipelines in this checkout' : 'Create your first pipeline';
     $('intro').textContent = gitMode() ? 'Add a pipeline to the source repository and reload your workspace.'
-      : 'Start with a Python data loader. Edit the code and run it right here.';
+      : 'Start with a data loader. Edit the code and run it right here.';
     $('createFirst').hidden = gitMode();
     $('retryInspect').hidden = !gitMode();
     return;
@@ -667,7 +695,7 @@ $('createForm').onsubmit = async event => {
   creating = $('submitCreate').disabled = $('cancelCreate').disabled = $('pipelineName').disabled = true;
   controls();
   try {
-    await api('/api/create', 'POST', JSON.stringify({ pipeline }));
+    await api('/api/create', 'POST', JSON.stringify({ pipeline, language:$('language').value, connection:$('connection').value }));
     $('createDialog').close();
     $('search').value = '';
     await inspect(pipeline);
@@ -849,18 +877,21 @@ function clearEditor() {
   $('paint').replaceChildren();
   $('gutter').textContent = '';
   $('filename').title = '';
-  $('filename').textContent = 'Python';
+  $('filename').textContent = 'Block';
+  $('languageLabel').textContent = '';
 }
 async function openBlock(uuid) {
   clearEditor();
-  const target = file = { uuid, path:'/api/block/' + segment(current.uuid) + '/' + segment(uuid) };
+  const block = plan.blocks.find(b=>b.uuid===uuid);
+  $('languageLabel').textContent = block.language;
+  const target = file = { uuid, language:block.language, path:'/api/block/' + segment(current.uuid) + '/' + segment(uuid) };
   for (const [id, card] of cards) {
     card.node.setAttribute('aria-pressed', uuid === id);
     card.step.setAttribute('aria-pressed', uuid === id);
   }
   for (const link of links) link.path.classList.toggle('linked', link.from === uuid || link.to === uuid);
-  $('filename').textContent = $('filename').title = uuid + '.py';
-  $('editorMessage').textContent = 'Loading Python…';
+  $('filename').textContent = $('filename').title = uuid + '.' + block.extension;
+  $('editorMessage').textContent = 'Loading block…';
   controls();
   try {
     if (uuid === '.' || uuid === '..') throw Error('Invalid block name.');
@@ -919,7 +950,7 @@ function highlight() {
   $('gutter').textContent = Array.from({length:lines}, (_, i) => i + 1).join('\n');
   const layer = document.createDocumentFragment();
   let start = 0;
-  if (value.length < 150000) {
+  if (file?.language === 'python' && value.length < 150000) {
     for (const match of value.matchAll(python)) {
       const kind = tokens[match.slice(1).findIndex(part => part !== undefined)];
       layer.append(value.slice(start, match.index), element('span', kind, match[0]));
@@ -995,7 +1026,7 @@ function showSource() {
   $('useRevision').disabled = !!busy() || submitting;
   $('sourceText').textContent = git
     ? 'Git mode is read-only. Runs use a snapshot of the selected commit. Local edits are excluded.'
-    : 'Runs use saved Python files in this workspace. Save your edits before running.';
+    : 'Runs use saved block files in this workspace. Save your edits before running.';
   $('sourceError').textContent = $('statusError').textContent || warning;
   details($('sourceInfo'), git ? {
     Branch:branch, 'Plan revision':plan?.revision || '—', 'Synced revision':available || '—',
@@ -1028,7 +1059,7 @@ function showProgress() {
   badge($('state'), state);
   $('progress').textContent = names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
   const message = run?.busy ? 'Another pipeline is running.' : own ? run.message
-    : plan ? 'Runs saved Python blocks. Exporters can write to external systems.' : '';
+    : plan ? 'Runs saved blocks. Exporters can write to external systems.' : '';
   if ($('message').textContent !== message) $('message').textContent = message;
   $('message').dataset.state = state;
   $('pinned').hidden = !own || !run.revision;

@@ -1,11 +1,91 @@
-"""Resolve operator-selected file mounts before Mage loads its settings."""
+"""Resolve operator-selected secrets before starting a worker or Mage."""
+
+import json
+import os
+from pathlib import Path
+import sys
+
+
+def _secret_text(value):
+    if not isinstance(value, str) or not value or "\0" in value:
+        raise ValueError
+    value.encode("utf-8")
+    return value
+
+
+def _secret_input(data):
+    return _secret_text(data.decode("utf-8").removesuffix("\n").removesuffix("\r"))
+
+
+def _aws_secret(ref, cache):
+    if ref.keys() - {"aws", "region", "json_key"}:
+        raise ValueError
+    try:
+        import boto3
+    except ImportError:
+        raise SystemExit("AWS secret references require boto3 in PIPELARK_PYTHON") from None
+
+    lookup = (ref.get("region"), ref["aws"])
+    if lookup not in cache:
+        client = boto3.client("secretsmanager", region_name=ref.get("region"))
+        cache[lookup] = client.get_secret_value(SecretId=ref["aws"])["SecretString"]
+    value = cache[lookup]
+    if "json_key" in ref:
+        value = json.loads(value)[ref["json_key"]]
+    return value
+
+
+def _open_vault(*, create=False):
+    try:
+        from cryptography.fernet import Fernet
+    except ImportError:
+        raise SystemExit("The local vault requires the cryptography package") from None
+
+    path = Path(os.environ.pop("PIPELARK_VAULT_FILE", ""))
+    key = Path(os.environ.pop("PIPELARK_VAULT_KEY_FILE", ""))
+    if not path.is_absolute() or not key.is_absolute() or path == key:
+        raise SystemExit(
+            "Set distinct absolute PIPELARK_VAULT_FILE and PIPELARK_VAULT_KEY_FILE paths"
+        )
+    if not key.is_file() or key.stat().st_mode & 0o077:
+        raise SystemExit("The vault key must be a private file")
+    cipher = Fernet(key.read_bytes().rstrip(b"\r\n"))
+    if create and path.is_symlink():
+        raise SystemExit("Refusing to write a vault through a symbolic link")
+    if create and not path.exists():
+        return path, cipher, {}
+    if not path.is_file():
+        raise ValueError
+    entries = json.loads(cipher.decrypt(path.read_bytes()))
+    if not isinstance(entries, dict):
+        raise ValueError
+    return path, cipher, entries
+
+
+def _put_secret():
+    from tempfile import NamedTemporaryFile
+
+    if len(sys.argv) != 3 or sys.argv[1] != "put" or not sys.argv[2]:
+        raise SystemExit("Usage: python3 secret_files.py put NAME < private-file")
+    if sys.stdin.isatty():
+        raise SystemExit("Pipe or redirect the value to stdin")
+    try:
+        value = _secret_input(sys.stdin.buffer.read())
+        path, cipher, entries = _open_vault(create=True)
+        entries[sys.argv[2]] = value
+        token = cipher.encrypt(json.dumps(entries).encode("utf-8"))
+        output = NamedTemporaryFile(dir=path.parent, delete=False)
+        try:
+            with output:
+                output.write(token)
+            os.replace(output.name, path)
+        finally:
+            Path(output.name).unlink(missing_ok=True)
+    except Exception:
+        raise SystemExit("Cannot update vault. Check input, paths, permissions and key.") from None
 
 
 def load_secret_files():
-    import json
-    import os
-    from pathlib import Path
-
     is_server = "PIPELARK_INTERNAL_TOKEN" in os.environ
     raw = os.environ.pop("PIPELARK_SECRET_FILES", None)
     if raw is None:
@@ -15,8 +95,11 @@ def load_secret_files():
     except ValueError:
         raise SystemExit("Invalid PIPELARK_SECRET_FILES JSON") from None
     if not isinstance(refs, dict):
-        raise SystemExit("Expected an object mapping environment names to files")
-    for key, location in refs.items():
+        raise SystemExit("Expected an object mapping environment names to secret references")
+    aws = {}
+    vault = None
+    resolved = {}
+    for key, ref in refs.items():
         if key == "DEFAULT_OWNER_PASSWORD" and not is_server:
             continue
         if (
@@ -24,20 +107,40 @@ def load_secret_files():
             or not key.isidentifier()
             or key.startswith("PIPELARK_")
             or key in os.environ
-            or not isinstance(location, str)
-            or not Path(location).is_absolute()
         ):
-            raise SystemExit("Invalid or conflicting secret file mapping")
+            raise SystemExit("Invalid or conflicting secret mapping")
         try:
-            path = Path(location)
-            if not path.is_file():
+            if isinstance(ref, str):
+                path = Path(ref)
+                if not path.is_absolute() or not path.is_file():
+                    raise ValueError
+                resolved[key] = _secret_input(path.read_bytes())
+                continue
+            if not isinstance(ref, dict) or not all(
+                isinstance(item, str) and item for item in ref.values()
+            ):
                 raise ValueError
-            value = path.read_bytes().decode("utf-8").removesuffix("\n").removesuffix("\r")
-            if not value or "\0" in value:
+            if "aws" in ref:
+                value = _aws_secret(ref, aws)
+            elif ref.keys() == {"vault"}:
+                if vault is None:
+                    _, _, vault = _open_vault()
+                value = vault[ref["vault"]]
+            else:
                 raise ValueError
-            os.environ[key] = value
-        except (OSError, ValueError):
-            raise SystemExit(f"Cannot load secret file for {key}") from None
+            resolved[key] = _secret_text(value)
+        except Exception:
+            raise SystemExit(f"Cannot load secret for {key}") from None
+    # A mapped variable must not change the SDK identity during resolution.
+    try:
+        os.environ.update(resolved)
+    except (OSError, ValueError):
+        raise SystemExit("Cannot set secret environment variables") from None
 
 
-load_secret_files()
+if __name__ == "__main__":
+    # The binary prepends this file to each Python entry point via python -c.
+    if sys.argv[0] == "-c":
+        load_secret_files()
+    else:
+        _put_secret()

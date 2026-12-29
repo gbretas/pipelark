@@ -1,0 +1,118 @@
+# Supply secrets to Pipelark
+
+Keep secrets in your existing provider when possible. Set
+`PIPELARK_SECRET_FILES` on the process that starts Pipelark. This JSON map
+contains **references only**. Each key names an environment variable the
+block already reads, such as `os.environ["WAREHOUSE_PASSWORD"]`.
+
+Use `pipelark serve /absolute/project`, `pipelark run` or the MCP process.
+The isolated `local` launcher clears inherited secret settings. Rebuild the
+binary or image after changing [the embedded loader](../secret_files.py).
+Install optional packages in the interpreter selected by `PIPELARK_PYTHON`
+or in a derived image.
+
+## Read-only mounts
+
+Existing absolute file paths work with the Python standard library.
+
+```sh
+export PIPELARK_SECRET_FILES='{"WAREHOUSE_PASSWORD":"/run/secrets/warehouse_password"}'
+```
+
+Mount the file read-only outside the project. Use the path visible **inside**
+the worker. File input is UTF-8 with one trailing line ending removed. If a
+client expects a certificate filename, pass the path directly to that client.
+
+## AWS Secrets Manager
+
+Install `boto3` and grant the workload identity access to the required secret.
+Pipelark uses the [Boto3 credential chain](https://docs.aws.amazon.com/boto3/latest/guide/credentials.html).
+Use a non-interactive IAM role. Keep access keys out of the map.
+
+```sh
+export PIPELARK_SECRET_FILES='{
+  "WAREHOUSE_DSN": {"aws":"orders/warehouse","region":"us-east-1","json_key":"dsn"}
+}'
+```
+
+`aws` takes a name or complete secret ARN. Set `region` or configure the SDK
+default region. The loader fetches the current `SecretString` once per
+region and identifier at startup. Omit `json_key` for the entire string or
+select one top-level string field from a JSON object. Binary secrets are
+unsupported. Field selection happens in Python. IAM grants access to the
+whole secret. For a [native SQL connection](connections.md), set the
+connection's `env` field to `WAREHOUSE_DSN` to use the example above.
+
+### Optional reader role
+
+The template grants access to **one** existing secret through a dedicated
+role. Skip it if the workload already has the required read access.
+
+1. Deploy [aws-reader.yaml](../deploy/aws-reader.yaml) in the secret's
+   account with [IAM acknowledgement](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/control-access-with-iam.html)
+   (`CAPABILITY_IAM`). Supply the existing workload's IAM role ARN as
+   `WorkloadRoleArn` and the complete secret ARN, including its suffix, as
+   `SecretArn`. The template creates one role and no keys or secrets.
+2. Allow the workload role to call `sts:AssumeRole` on the stack output
+   `ReaderRoleArn`. The reader grants only `secretsmanager:GetSecretValue`
+   on `SecretArn`. For a customer-managed KMS key, separately authorize
+   [`kms:Decrypt` on that key](https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html).
+3. Configure the SDK to assume the reader role. For an ECS task, put this
+   [profile](https://docs.aws.amazon.com/sdkref/latest/guide/feature-assume-role-credentials.html)
+   in the worker's AWS config file, substitute the output ARN and set
+   `AWS_PROFILE=pipelark-reader` in the worker environment.
+
+   ```ini
+   [profile pipelark-reader]
+   role_arn = <ReaderRoleArn>
+   credential_source = EcsContainer
+   ```
+
+## Optional local vault
+
+Install `cryptography` for the writer and the runtime. The vault is one
+authenticated [Fernet](https://cryptography.io/en/latest/fernet/) token
+containing the encrypted JSON map of names to values.
+
+1. Provision an external Fernet key through your key manager. Its file
+   must contain 32 random bytes encoded as URL-safe base64 and allow only
+   owner access (mode `0400` or `0600`). Keep the key separate from the
+   vault and its backups. Anyone with both can read and change all entries.
+2. Choose an existing private directory outside the checkout for the vault.
+   From the Pipelark checkout, use the standalone writer with a protected
+   input file or a pipe from your secret provider.
+
+   ```sh
+   export PIPELARK_VAULT_FILE=/var/lib/pipelark/private/orders.vault
+   export PIPELARK_VAULT_KEY_FILE=/run/secrets/pipelark-vault-key
+   python3 secret_files.py put orders < /run/secrets/orders-token
+   ```
+
+   Only the entry name goes on the command line. The writer refuses terminal
+   input, reads UTF-8 from stdin with one trailing line ending removed and
+   prints no value. It creates the vault on first use or authenticates the
+   existing vault before replacing it atomically with a private encrypted
+   file. Use one writer at a time. Repeat `put` to rotate an entry.
+3. Pass both absolute paths to Pipelark and map the entry to a variable.
+   Mount the key and vault read-only for the runtime.
+
+   ```sh
+   export PIPELARK_SECRET_FILES='{"API_TOKEN":{"vault":"orders"}}'
+   ```
+
+## Runtime boundaries
+
+- Combine mounts, AWS and vault references in **one** JSON object. Each
+  example above replaces the previous map. Use ASCII environment identifiers
+  outside the reserved `PIPELARK_` prefix. Existing variables are never
+  overwritten. Missing references, empty values and NUL bytes stop startup.
+- Workers resolve references before block imports and SQL connection setup.
+  The Mage server also resolves them at startup. Only the server loads
+  `DEFAULT_OWNER_PASSWORD`. New runs pick up rotations. Restart long-lived
+  processes and refresh any file mounts pinned to an older file.
+- [Compose](deployment.md) needs a private override for mounts and any AWS
+  profile settings. Make files readable by the runtime user (UID 1000).
+  Keep values out of Git, images, run variables, logs and MCP requests.
+- [Trusted code](../SECURITY.md) and subprocesses can read the environment.
+  A process with the same file access or IAM role can also query the source.
+  Isolate workloads with different access requirements.

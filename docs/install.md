@@ -17,12 +17,12 @@ Run this command from the root of the Pipelark clone as your regular user.
 
 The script builds `target/release/pipelark` with `cargo build --release --locked`.
 
-Run `target/release/pipelark local` to open Studio on
+Run `target/release/pipelark local` to open Pipe Studio on
 [127.0.0.1:7788](http://127.0.0.1:7788). It creates a separate workspace
 in `~/.local/share/pipelark/studio` and inherits only HOME, PATH, LANG and
 PIPELARK_PYTHON. Select a trusted interpreter. To work on an existing
 project, use `target/release/pipelark serve /absolute/project`. This inherits
-the calling environment. Studio assumes a trusted, single-user machine.
+the calling environment. Pipe Studio assumes a trusted, single-user machine.
 It has no login screen. Never expose it on a shared network. The native
 path does not install Mage, Node or a database.
 
@@ -32,7 +32,7 @@ Create a new directory outside the checkout. The command refuses an
 existing path. The generated `daily_sales` pipeline uses only Python's
 standard library. It reads three fictional orders, calculates revenue and
 unique customers in separate blocks and combines both in a summary.
-No files are exported. Open the terminal running Studio to see the report.
+No files are exported. Open the terminal running Pipe Studio to see the report.
 
 ```sh
 target/release/pipelark init ../sales-demo

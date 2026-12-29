@@ -1,0 +1,90 @@
+# Mix block languages in a native pipeline
+
+Keep `type: python` at the pipeline level. Set `language` on each block in
+`pipelines/<pipeline>/metadata.yaml`. Use the lowercase names below. A missing
+or empty language defaults to Python. Mixed pipelines require the native runtime.
+
+| Language | File | What the worker needs |
+| --- | --- | --- |
+| `python` | `.py` | Python 3.11 and the packages your block imports |
+| `rust` | `.rs` | `rustc` with a linker. One entry file compiled as Rust 2021 without Cargo |
+| `go` | `.go` | `go` with a local toolchain. One `package main` file and locally available dependencies |
+| `typescript` | `.ts` | `node` with built-in type stripping enabled, such as Node.js 24. Use erasable types. Node skips type checking and ignores `tsconfig.json` |
+| `shell` | `.sh` | `sh` and any commands used by the script. Write POSIX shell syntax |
+| `sql` | `.sql` | A named [connection](connections.md) in `configuration.connection` and its Python driver |
+
+Use the block UUID as the filename stem. The block type selects the directory
+(`data_loaders/`, `transformers/`, `data_exporters/` or `custom/`). Install the
+tools on the worker's `PATH`, including inside the image for Docker deployments.
+
+## Pass a Python result to TypeScript
+
+In `pipelines/quote/metadata.yaml`, declare the dependency in `upstream_blocks`.
+
+```yaml
+uuid: quote
+type: python
+variables:
+  quantity: 3
+blocks:
+  - uuid: price
+    type: data_loader
+    language: python
+    upstream_blocks: []
+  - uuid: total
+    type: transformer
+    language: typescript
+    upstream_blocks: [price]
+```
+
+In `data_loaders/price.py`, return a Python dictionary.
+
+```python
+@data_loader
+def price():
+    return {"cents": 250}
+```
+
+The worker sends this JSON object to `transformers/total.ts` on stdin.
+
+```json
+{"inputs":[{"cents":250}],"variables":{"quantity":3}}
+```
+
+Read stdin once and write the result to stdout in `transformers/total.ts`.
+
+```ts
+import { readFileSync } from 'node:fs'
+
+const { inputs, variables } = JSON.parse(readFileSync(0, 'utf8'))
+const cents: number = inputs[0].cents * variables.quantity
+console.log(JSON.stringify({ cents }))
+```
+
+Each direct consumer of `total` receives `{"cents":750}` as one input.
+
+## Data and execution
+
+Rust, Go, TypeScript and shell run as local processes in the project root.
+Each receives one UTF-8 JSON object followed by a newline and EOF. `inputs`
+contains one value per upstream block in declared order, or `[]` for a loader
+with no parents. `variables` merges pipeline defaults, `PIPELARK_VARIABLES` and
+run overrides in that order. Keep secrets out of variables and logs.
+
+Exit successfully and write exactly one UTF-8 JSON value to stdout. Use
+`null` for no result and stderr for logs. An array stays one value, including
+a single-element array. Empty output, extra log lines on stdout, invalid JSON
+or a nonzero exit status fail the block. The worker buffers inputs and outputs
+in memory. Convert data frames, dates and other non-JSON values before passing
+them to an external process.
+
+Python blocks keep their decorators, positional inputs, runtime keyword
+arguments and `@test` checks. Python-to-Python values stay in memory without
+JSON conversion. SQL uses the [connection driver and bound parameters](connections.md).
+
+Before the first block runs, the worker checks local files and required
+executables, compiles Python source and prepares SQL blocks. External source
+errors can still surface when a block runs. Rust and Go build temporary
+executables during the block. Build time counts toward the shorter positive
+limit from `timeout` and `PIPELARK_BLOCK_LIMIT`, in seconds. Stopping the
+worker cannot undo external writes.

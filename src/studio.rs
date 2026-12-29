@@ -1,7 +1,8 @@
+use crate::access::{Access, Policy};
 use crate::{Project, control, inventory, plan, runs, storage};
 use anyhow::{Context, Result, ensure};
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
@@ -32,7 +33,12 @@ pub fn local_workspace() -> Result<PathBuf> {
     Ok(root)
 }
 
-async fn protect(req: Request, next: Next) -> Response {
+async fn protect(
+    State(policy): State<Option<Policy>>,
+    Path(params): Path<std::collections::HashMap<String, String>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let h = req.headers();
     if !h.get(header::HOST).is_some_and(|v| v == "127.0.0.1:7788")
         || h.get(header::ORIGIN)
@@ -44,6 +50,24 @@ async fn protect(req: Request, next: Next) -> Response {
                 || (req.uri().path() != "/mcp" && !h.contains_key("x-pipelark"))))
     {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(policy) = policy
+        && req.uri().path() != "/"
+    {
+        let Some(access) = policy.authorize(h) else {
+            return (StatusCode::UNAUTHORIZED, "Studio access token required").into_response();
+        };
+        if let Some(id) = params.get("id") {
+            let action = match *req.method() {
+                axum::http::Method::PUT => "edit",
+                axum::http::Method::POST => "run",
+                _ => "view",
+            };
+            if !access.allows(id, "view") || !access.allows(id, action) {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
+        req.extensions_mut().insert(access);
     }
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
@@ -67,7 +91,7 @@ fn writable() -> Result<()> {
     Ok(())
 }
 
-fn create(project: &Project, id: &str) -> Result<StatusCode> {
+fn create(project: &Project, id: &str, language: &str, connection: &str) -> Result<StatusCode> {
     writable()?;
     ensure!(
         !id.is_empty()
@@ -89,18 +113,36 @@ fn create(project: &Project, id: &str) -> Result<StatusCode> {
     fs::create_dir_all(&loaders)?;
     let block = format!("load_{id}");
     let mut source = NamedTempFile::new_in(&loaders)?;
-    source.write_all(
-        b"@data_loader\ndef load(**kwargs):\n    return {'message': 'Hello from Pipelark'}\n",
-    )?;
+    let ext = plan::extension(language)?;
+    let mut config = String::new();
+    let example = match language {
+        "go" => "package main\nimport \"fmt\"\nfunc main() { fmt.Println(42) }\n",
+        "rust" => "fn main() { println!(\"42\"); }\n",
+        "typescript" => "const value: number = 42;\nconsole.log(JSON.stringify(value));\n",
+        "shell" => "printf '%s\\n' 42\n",
+        "sql" => {
+            ensure!(
+                !connection.is_empty()
+                    && connection
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
+                "Enter a connection alias"
+            );
+            config = format!("    configuration:\n      connection: '{connection}'\n");
+            "SELECT 42 AS value;\n"
+        }
+        _ => "@data_loader\ndef load(**kwargs):\n    return {'message': 'Hello from Pipelark'}\n",
+    };
+    source.write_all(example.as_bytes())?;
     let temp = tempfile::tempdir_in(&pipelines)?;
     fs::write(
         temp.path().join("metadata.yaml"),
         format!(
-            "uuid: '{id}'\nname: '{id}'\ntype: python\nblocks:\n  - uuid: {block}\n    name: {block}\n    type: data_loader\n    language: python\n    upstream_blocks: []\n    downstream_blocks: []\n"
+            "uuid: '{id}'\nname: '{id}'\ntype: python\nblocks:\n  - uuid: {block}\n    name: {block}\n    type: data_loader\n    language: {language}\n{config}    upstream_blocks: []\n    downstream_blocks: []\n"
         ),
     )?;
     source
-        .persist_noclobber(loaders.join(format!("{block}.py")))
+        .persist_noclobber(loaders.join(format!("{block}.{ext}")))
         .context("Cannot create loader. Check for a conflicting name.")?;
     fs::rename(temp.path(), target)?;
     Ok(StatusCode::NO_CONTENT)
@@ -120,10 +162,13 @@ fn block_path(project: &Project, id: &str, uuid: &str) -> Result<PathBuf> {
         "custom" => "custom".to_owned(),
         kind => format!("{kind}s"),
     };
-    let path = project.root.join(folder).join(format!("{uuid}.py"));
+    let path = project
+        .root
+        .join(folder)
+        .join(format!("{uuid}.{}", plan::extension(block.language())?));
     ensure!(
         path.canonicalize()? == path && path.is_file(),
-        "Expected a regular local Python file"
+        "Expected a regular local block file"
     );
     Ok(path)
 }
@@ -134,9 +179,36 @@ struct Edit {
     original: String,
 }
 
-fn save(project: &Project, id: &str, uuid: &str, edit: Edit) -> Result<StatusCode> {
+fn save(
+    project: &Project,
+    id: &str,
+    uuid: &str,
+    edit: Edit,
+    access: Option<&Access>,
+) -> Result<StatusCode> {
     writable()?;
     let path = block_path(project, id, uuid)?;
+    if let Some(a) = access {
+        let inventory = inventory::report(&project.root)?;
+        for row in inventory["pipelines"]
+            .as_array()
+            .context("Missing inventory")?
+        {
+            let other = row["uuid"].as_str().context("Missing pipeline ID")?;
+            if other == id || (a.allows(other, "view") && a.allows(other, "edit")) {
+                continue;
+            }
+            let blocks = plan::load(&project.root, other)
+                .context("Cannot verify shared block permissions")?;
+            ensure!(
+                !blocks
+                    .iter()
+                    .any(|b| b.uuid == uuid
+                        && block_path(project, other, uuid).is_ok_and(|p| p == path)),
+                "Cannot edit a shared block without access to all its pipelines"
+            );
+        }
+    }
     let mut temp = NamedTempFile::new_in(path.parent().unwrap())?;
     temp.write_all(edit.code.as_bytes())?;
     temp.as_file()
@@ -149,15 +221,63 @@ fn save(project: &Project, id: &str, uuid: &str, edit: Edit) -> Result<StatusCod
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn inspect(State((project, _)): State<App>) -> Response {
+pub fn scope(data: &mut serde_json::Value, access: &Access) {
+    if let Some(rows) = data
+        .get_mut("pipelines")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        rows.retain(|row| {
+            row["uuid"]
+                .as_str()
+                .is_some_and(|id| access.allows(id, "view"))
+        });
+        for row in rows.iter_mut() {
+            let id = row["uuid"].as_str().unwrap().to_owned();
+            row["groups"] = json!(access.groups(&id));
+            row["edit"] = json!(access.allows(&id, "edit"));
+            row["run"] = json!(access.allows(&id, "run"));
+        }
+        let total = rows.len();
+        let ready = rows.iter().filter(|p| p["verdict"] == "plannable").count();
+        data["summary"] = json!({"total":total,"plannable":ready,"not_plannable":total-ready});
+        data["config_files"] = json!([]);
+    }
+    if let Some(rows) = data
+        .get_mut("events")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        rows.retain(|row| {
+            row["pipeline"]
+                .as_str()
+                .is_some_and(|id| access.allows(id, "view"))
+        });
+    }
+    if let Some(event) = data.get_mut("last_event")
+        && !event["pipeline"]
+            .as_str()
+            .is_some_and(|id| access.allows(id, "view"))
+    {
+        *event = json!(null);
+    }
+}
+
+async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
     respond(inventory::report(&project.root).map(|mut data| {
+        if let Some(Extension(a)) = access {
+            scope(&mut data, &a);
+        }
         data["git_branch"] = json!(env::var("PIPELARK_GIT_BRANCH").ok());
         Json(data)
     }))
 }
 
-async fn history(State((project, _)): State<App>) -> Response {
-    respond(storage::recent(&project.root).map(Json))
+async fn history(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
+    respond(storage::recent(&project.root).map(|mut data| {
+        if let Some(Extension(a)) = access {
+            scope(&mut data, &a);
+        }
+        Json(data)
+    }))
 }
 
 async fn graph(State((project, _)): State<App>, Path(id): Path<String>) -> Response {
@@ -171,16 +291,30 @@ async fn graph(State((project, _)): State<App>, Path(id): Path<String>) -> Respo
 #[derive(Deserialize)]
 struct NewPipeline {
     pipeline: String,
+    language: Option<String>,
+    #[serde(default)]
+    connection: String,
 }
 
 async fn create_pipeline(
     State((project, runs)): State<App>,
+    access: Option<Extension<Access>>,
     Json(body): Json<NewPipeline>,
 ) -> Response {
+    if let Some(Extension(a)) = access
+        && !a.allows(&body.pipeline, "create")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let Ok(_guard) = runs.edit() else {
         return (StatusCode::CONFLICT, "A run or edit is active").into_response();
     };
-    respond(create(&project, &body.pipeline))
+    respond(create(
+        &project,
+        &body.pipeline,
+        body.language.as_deref().unwrap_or("python"),
+        &body.connection,
+    ))
 }
 
 async fn read_block(
@@ -202,12 +336,13 @@ async fn read_block(
 async fn save_block(
     State((project, runs)): State<App>,
     Path((id, uuid)): Path<(String, String)>,
+    access: Option<Extension<Access>>,
     Json(edit): Json<Edit>,
 ) -> Response {
     let Ok(_guard) = runs.edit() else {
         return (StatusCode::CONFLICT, "A run or edit is active").into_response();
     };
-    respond(save(&project, &id, &uuid, edit))
+    respond(save(&project, &id, &uuid, edit, access.as_deref()))
 }
 
 pub async fn serve(project: Project) -> Result<()> {
@@ -216,6 +351,15 @@ pub async fn serve(project: Project) -> Result<()> {
         matches!(bind.as_str(), "127.0.0.1:7788" | "0.0.0.0:7788"),
         "Invalid bind address"
     );
+    let policy = crate::access::load()?;
+    if let Some(path) = env::var_os("PIPELARK_ACCESS_FILE") {
+        ensure!(
+            !PathBuf::from(path)
+                .canonicalize()?
+                .starts_with(&project.root),
+            "Keep access policy outside the project"
+        );
+    }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let app = Router::new()
         .route("/", get(|| async { Html(include_str!("studio.html")) }))
@@ -229,8 +373,8 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/_pipelark/status/{id}", get(runs::status))
         .route("/_pipelark/cancel/{id}/{partition}", post(runs::cancel))
         .with_state((project, runs::Runs::default()))
-        .layer(middleware::from_fn(protect));
-    eprintln!("Pipelark Studio ready at http://127.0.0.1:7788");
+        .layer(middleware::from_fn_with_state(policy, protect));
+    eprintln!("Pipe Studio ready at http://127.0.0.1:7788");
     eprintln!("Read-only MCP at http://127.0.0.1:7788/mcp");
     axum::serve(listener, app).await?;
     Ok(())

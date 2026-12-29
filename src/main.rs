@@ -1,3 +1,4 @@
+mod access;
 mod control;
 mod gateway;
 mod history;
@@ -77,6 +78,19 @@ impl Drop for Trace<'_> {
     }
 }
 
+#[cfg(unix)]
+struct WorkerGroup(i32);
+
+#[cfg(unix)]
+impl Drop for WorkerGroup {
+    fn drop(&mut self) {
+        // The worker is the leader of a private process group, including its compilers.
+        unsafe {
+            libc::killpg(self.0, libc::SIGKILL);
+        }
+    }
+}
+
 impl Project {
     fn python(&self) -> Command {
         let mut cmd = Command::new(&self.python);
@@ -143,15 +157,23 @@ impl Project {
             let (defaults, specs) = plan::native_parameters(&self.root, id, &blocks)?;
             serde_json::to_string(&(overrides, inputs, defaults, specs))?
         } else {
+            ensure!(
+                blocks.iter().all(|b| b.language() == "python"),
+                "Mixed pipelines require the native runtime"
+            );
             serde_json::to_string(&(overrides, inputs))?
         };
-        let mut worker = self
-            .python()
+        let mut command = self.python();
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut worker = command
             .args([
                 "-c",
                 if native {
                     concat!(
                         include_str!("../secret_files.py"),
+                        "\n",
+                        include_str!("../sql_blocks.py"),
                         "\n",
                         include_str!("../native.py")
                     )
@@ -163,6 +185,8 @@ impl Project {
                     )
                 },
             ])
+            .env_remove("PIPELARK_ACCESS_FILE")
+            .env_remove("PIPELARK_NOTIFY")
             .env_remove("PIPELARK_INTERNAL_TOKEN")
             .env_remove("DEFAULT_OWNER_PASSWORD")
             .arg(&self.root)
@@ -171,6 +195,8 @@ impl Project {
             .stdout(Stdio::piped())
             .spawn()
             .context("Could not start Python. Set PIPELARK_PYTHON to your project interpreter")?;
+        #[cfg(unix)]
+        let _group = worker.id().map(|pid| WorkerGroup(pid as i32));
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
         input.write_all(payload.as_bytes()).await?;
         input.write_all(b"\n").await?;
@@ -230,7 +256,14 @@ async fn main() -> Result<()> {
         use std::os::unix::process::CommandExt;
         let mut cmd = std::process::Command::new(env::current_exe()?);
         cmd.env_clear().arg("serve").arg(studio::local_workspace()?);
-        for key in ["HOME", "PATH", "LANG", "PIPELARK_PYTHON"] {
+        for key in [
+            "HOME",
+            "PATH",
+            "LANG",
+            "PIPELARK_PYTHON",
+            "PIPELARK_ACCESS_FILE",
+            "PIPELARK_ENVIRONMENT",
+        ] {
             if let Some(value) = env::var_os(key) {
                 cmd.env(key, value);
             }
@@ -262,7 +295,7 @@ async fn main() -> Result<()> {
     let root = PathBuf::from(args.get(1).context(usage)?).canonicalize()?;
     ensure!(
         root.join("metadata.yaml").is_file() && root.join("pipelines").is_dir(),
-        "Expected an existing Mage project"
+        "Expected a project with metadata.yaml and pipelines/"
     );
     let project = Project {
         runtime: env::var("PIPELARK_RUNTIME").unwrap_or_else(|_| "native".into()),
@@ -304,7 +337,13 @@ async fn main() -> Result<()> {
             }
             match project.runtime.as_str() {
                 "native" => studio::serve(project).await,
-                "mage" => gateway::serve(project).await,
+                "mage" => {
+                    ensure!(
+                        env::var_os("PIPELARK_ACCESS_FILE").is_none(),
+                        "Team access requires native Studio"
+                    );
+                    gateway::serve(project).await
+                }
                 _ => bail!("PIPELARK_RUNTIME must be native or mage"),
             }
         }

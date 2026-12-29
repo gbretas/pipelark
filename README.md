@@ -1,18 +1,32 @@
-# ![Pipelark — Python pipelines for you and your agents](docs/hero.svg)
+# ![Pipelark — Pipelines for you and your agents](docs/hero.svg)
 
-**Build in Studio. Run from the terminal. Ask your agent what happened.**
+**Build in Pipe Studio. Run from the terminal. Ask your agent what happened.**
 
 [![CI](https://github.com/gbretas/pipelark/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gbretas/pipelark/actions/workflows/ci.yml)
 [Apache 2.0](LICENSE) · Rust + Python · Self-hosted
 
-Pipelark is a self-hosted Python pipeline orchestrator. One Rust binary
-ships with Studio, a CLI and an MCP server. They share a planner, a Python
+Pipelark is a self-hosted pipeline orchestrator. One Rust binary
+ships with Pipe Studio, a CLI and an MCP server. They share a planner, a Python
 worker and run history. Give your agent read-only access to investigate
 a failure, then ship the fix through Git without redeploying the runner.
 
 [Quickstart](#quickstart) · [CLI demo](#try-a-four-block-pipeline) · [MCP](#connect-an-agent) ·
 [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) ·
 [Coming from Mage](#coming-from-mage)
+
+## One graph, six languages
+
+Load records with **SQL**, transform them in **Python** and pass the result
+to **Go**, **Rust**, **TypeScript** or **Shell**. Choose a loader in Pipe Studio
+or define a [mixed pipeline](docs/languages.md) in Git. The worker needs
+Python and the tools for the languages you select.
+
+- **Databases.** Use [named connections](docs/connections.md) for SQLite,
+  PostgreSQL, MySQL or a SQLAlchemy dialect. Keep credentials out of SQL.
+- **Secrets.** Point to [AWS Secrets Manager or mounted files](docs/secrets.md).
+  An encrypted local vault with a separate key is optional.
+- **Teams.** Group pipelines, grant access by environment and route
+  [run notifications](docs/teams.md) to your own delivery command.
 
 ## Quickstart
 
@@ -26,15 +40,15 @@ cd pipelark
 target/release/pipelark local
 ```
 
-1. Open [Pipelark Studio](http://127.0.0.1:7788). The first launch creates an empty workspace.
-2. Choose **Create pipeline** and name it `orders`. Studio creates an editable Python block in `data_loaders/load_orders.py`.
+1. Open [Pipe Studio](http://127.0.0.1:7788). The first launch creates an empty workspace.
+2. Choose **Create pipeline** and name it `orders`. Pipe Studio creates an editable Python block in `data_loaders/load_orders.py`.
 3. Select **Run pipeline**. Follow block order and status, cancel with **Stop run**, or review the result in **History**.
 
 `./install.sh --native` builds the same binary. To override `python3`, set
 `PIPELARK_PYTHON` to the absolute path of your project's interpreter.
 The [default Docker build](docs/deployment.md) also runs natively.
 
-> **Early preview.** Studio has no login. Keep it on loopback with one trusted
+> **Early preview.** Pipe Studio starts without a login unless you configure [team access](docs/teams.md). Keep it on loopback with one trusted
 > operator. Blocks run with your OS permissions. Cancelling a run stops the
 > worker but cannot undo external writes. See [Security](SECURITY.md).
 
@@ -57,22 +71,22 @@ pipelark history "$PROJECT"
 `orders` feeding both `revenue` and `customers`. The final block, `summary`,
 combines their outputs and prints **2 customers · 85 USD**.
 
-To explore the demo in Studio, stop the first server with Ctrl+C and run
+To explore the demo in Pipe Studio, stop the first server with Ctrl+C and run
 `target/release/pipelark serve ../sales-demo` in that terminal. For your own
 project, replace `../sales-demo` with the folder containing `metadata.yaml`
 and `pipelines/`.
 
 ## Connect an agent
 
-Open **Connect agent · MCP** in Studio. Copy `http://127.0.0.1:7788/mcp`
+Open **Connect agent · MCP** in Pipe Studio. Copy `http://127.0.0.1:7788/mcp`
 into a local MCP client using **Streamable HTTP**. The endpoint starts and
-stops with Studio and reads the same project. No second process is needed.
+stops with Pipe Studio and reads the same project. No second process is needed.
 
 > Did the last `daily_sales` run finish? Which blocks feed `summary`?
 
 | MCP access | Tools |
 | --- | --- |
-| Studio URL or default stdio | `inspect`, `plan`, `status`, `history` |
+| Pipe Studio URL or default stdio | `inspect`, `plan`, `status`, `history` |
 | Trusted [stdio clients](docs/agents.md) with `PIPELARK_MCP_WRITE=1` | Also `configure`, `sync`, `run` |
 
 History shows the last 50 events with duration, attempts, last block and
@@ -82,7 +96,7 @@ Storage is local by default, with optional [PostgreSQL](docs/agent-storage.md).
 
 ## Ship pipeline changes without redeploying
 
-Stop any local Studio session first. Use a dedicated, clean clone of your
+Stop any local Pipe Studio session first. Use a dedicated, clean clone of your
 pipeline repository with the project at its root, `main` checked out and
 read access to `origin`.
 
@@ -94,7 +108,7 @@ target/release/pipelark serve "$PROJECT"
 ```
 
 The server checks `origin` every 60 seconds by default and only fast-forwards
-clean checkouts. Studio makes code read-only. Each plan and run uses a temporary
+clean checkouts. Pipe Studio makes code read-only. Each plan and run uses a temporary
 snapshot of one accepted commit. **If `main` moves after the loader starts,
 the exporter still runs the loader's revision.**
 
@@ -107,9 +121,9 @@ Pipelark reads saved files directly.
 
 | Area | Behavior |
 | --- | --- |
-| Execution | Static Python loaders, transformers, exporters and custom blocks run sequentially in dependency order. Existing `@test` checks run before downstream blocks. |
-| Data | One Python process per run. Upstream outputs pass in memory, in declared input order. Consumers share mutable objects. Outputs expire after their last consumer. |
-| Variables | Inline pipeline defaults, then `PIPELARK_VARIABLES` as JSON, then Studio's **Run variables** or MCP overrides for one run. Use non-secret values such as `{"batch_size":500}`. |
+| Execution | Static loaders, transformers, exporters and custom blocks run sequentially in dependency order. Existing `@test` checks run before downstream blocks. |
+| Data | One Python worker per run. Python outputs pass in memory. External programs exchange JSON over stdin and stdout. Consumers share mutable objects. Outputs expire after their last consumer. |
+| Variables | Inline pipeline defaults, then `PIPELARK_VARIABLES` as JSON, then Pipe Studio's **Run variables** or MCP overrides for one run. Use non-secret values such as `{"batch_size":500}`. |
 | Limits | One attempt per block. Set `PIPELARK_BLOCK_LIMIT` in seconds. A shorter positive timeout in block metadata takes precedence. |
 
 ## Coming from Mage
@@ -118,7 +132,7 @@ Use the [migration skill](.agents/skills/migrate-mage/SKILL.md) or start with `i
 block decorators work natively. Mage SDK helpers, stored variables, saved
 triggers, persisted outputs and project or block retries require compatibility mode.
 
-Keep streaming, dynamic fan-out, sensors, callbacks, SQL, R, remote executors
+Keep streaming, dynamic fan-out, sensors, callbacks, legacy Mage SQL templates, R, remote executors
 and pipeline-level retries on their existing runner. Pipelark does not
 automatically migrate schedules, credentials, users or past runs.
 

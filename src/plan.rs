@@ -17,7 +17,25 @@ pub struct Block {
     meta: Value,
 }
 
+pub fn extension(language: &str) -> Result<&'static str> {
+    Ok(match language {
+        "python" => "py",
+        "rust" => "rs",
+        "go" => "go",
+        "typescript" => "ts",
+        "shell" => "sh",
+        "sql" => "sql",
+        _ => anyhow::bail!("Unsupported block language"),
+    })
+}
+
 impl Block {
+    pub fn language(&self) -> &str {
+        self.meta["language"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("python")
+    }
     pub fn kind(&self) -> &str {
         self.meta["type"].as_str().unwrap_or_default()
     }
@@ -192,7 +210,8 @@ fn validate_block(b: &Block) -> Result<()> {
         matches!(
             m["type"].as_str(),
             Some("data_loader" | "transformer" | "data_exporter" | "custom")
-        ) && (m["language"].is_null() || m["language"] == "" || m["language"] == "python")
+        ) && (m["language"].is_null()
+            || m["language"].is_string() && extension(b.language()).is_ok())
             && (config.is_null() || config.is_mapping())
             && config.get("data_integration").is_none()
             && !is_dynamic

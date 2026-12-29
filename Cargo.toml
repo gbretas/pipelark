@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/gbretas/pipelark"
-description = "Self-hosted Python pipeline orchestration for people and agents"
+description = "Self-hosted pipeline orchestration for people and agents"
 publish = false
 
 [dependencies]
@@ -18,3 +18,7 @@ serde_yaml_ng = "0.10"
 tokio = { version = "1", features = ["full"] }
 tempfile = "3"
 getrandom = "0.3"
+sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

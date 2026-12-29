@@ -5,6 +5,7 @@
 !server.py
 !worker.py
 !native.py
+!sql_blocks.py
 !src/
 src/**
 !src/*.rs
