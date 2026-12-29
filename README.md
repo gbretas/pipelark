@@ -186,7 +186,7 @@ volume or [verified snapshots from S3 and R2](docs/workspaces.md).
 
 ## Quickstart
 
-**[Download the Beta 7 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.7)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 8 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.8)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
@@ -286,10 +286,16 @@ the remote branch has moved. Each plan and run uses a temporary
 snapshot of one accepted commit. **If `main` moves after the loader starts,
 the exporter still runs the loader's revision.**
 
-On main after Beta 7, set `PIPELARK_GIT_REQUIRED_PIPELINES=daily_sales`
+In Beta 8, set `PIPELARK_GIT_REQUIRED_PIPELINES=daily_sales`
 to [check selected plans and block files](docs/deployment.md#require-pipelines-to-pass-before-syncing)
 before publishing or accepting a commit. A rejected update leaves the
 previous revision available for runs.
+
+**Restoring a backup?** Start with
+`PIPELARK_ROLE=recovery pipelark dev --cwd /srv/pipelines` to keep the
+restored Git revision and pending starts on hold. Compare the queue to
+committed deliveries before pausing or restarting. Follow the
+[recovery procedure](docs/deployment.md#inspect-a-stale-backup-before-starting-the-scheduler).
 
 Keep [credentials](.agents/skills/migrate-mage/references/credentials.md)
 and persistent outputs outside the snapshot. Update the Python environment

@@ -3,13 +3,13 @@
 ## Prebuilt binaries
 
 For Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon Macs, download
-the [Beta 7 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.7/install-binary.sh)
+the [Beta 8 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.8/install-binary.sh)
 and review it before running. It needs curl, tar and sha256sum or shasum.
 It checks the pinned SHA-256 and version, then replaces the executable
 in `~/.local/bin` or `PIPELARK_BIN_DIR`. No Rust build is required.
 
 ```sh
-curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.7/install-binary.sh
+curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.8/install-binary.sh
 sh install-binary.sh
 "$HOME/.local/bin/pipelark" --version
 "$HOME/.local/bin/pipelark" local
@@ -21,11 +21,21 @@ project dependencies, Git or the optional PostgreSQL client. The binaries
 are unsigned. For unattended installs, pin the reviewed installer in your
 image. The release page also provides individual archives and checksums.
 
-## Upgrading to Beta 7
+## Upgrading to Beta 8
 
 Pause schedules and drain runs before switching all services to the same
 version. Back up the schedule file, history and active project revision.
-The new [review policy](teams.md#manage-a-local-schedule) is optional.
+For a restored backup, use [recovery mode](deployment.md#inspect-a-stale-backup-before-starting-the-scheduler)
+before starting the normal controller. Use the same paths and Git checkout.
+Confirm which queued minutes have already reached the destination.
+
+For rollback to [Beta 7](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.7),
+stop Beta 8, restore compatible paused state and the previous executable,
+and remove the recovery role and `PIPELARK_GIT_REQUIRED_PIPELINES` setting.
+Beta 7 does not enforce these controls. Check the accepted revision and
+destination before allowing any new starts.
+
+The [review policy](teams.md#manage-a-local-schedule) introduced in Beta 7 is optional.
 Beta 6 cannot read schedule files containing `hold_on_failure`, even when
 false. Before rollback, reconcile committed writes and pending minutes.
 Restore compatible state with schedules paused and verify the destination

@@ -150,7 +150,7 @@ outside both repositories. Project code can read files mounted into the service.
 
 ### Require pipelines to pass before syncing
 
-On main after Beta 7, opt in to native checks for the pipelines that must
+In Beta 8, opt in to native checks for the pipelines that must
 remain runnable. This lets a project keep incomplete migration drafts.
 Set the same list in each controller and every standalone publisher.
 The standard Compose service forwards this variable.
@@ -296,7 +296,7 @@ the original `PIPELARK_PROJECT_ID` or the original project path if unset.
 
 ### Inspect a stale backup before starting the scheduler
 
-Available on main after Beta 7. Start the restored **native** controller
+Available since Beta 8. Start the restored **native** controller
 in recovery mode first, especially if a backup contains an enabled schedule.
 Keep the original controller stopped and isolate the replacement from live
 destinations. Restore the original environment and paths. In Git mode include

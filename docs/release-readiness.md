@@ -456,3 +456,46 @@ disabled editing and execution. A direct start returned HTTP 409. Confirming
 Pause changed one queued start to one cancellation. This is operator-assisted
 recovery. It does not reconstruct missing events, infer committed outputs
 or establish a production recovery time.
+
+## Beta 8 evidence
+
+[Beta 8](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.8)
+targets `6e87d7abfe121191d2841d3f70bc28a2709bfbeb`.
+[CI](https://github.com/gbretas/pipelark/actions/runs/52583061229),
+[commit checks](https://github.com/gbretas/pipelark/actions/runs/52583061492)
+and [packaging](https://github.com/gbretas/pipelark/actions/runs/52583417090)
+passed. All three downloaded archives matched SHA-256. The installer
+regenerated from them matched the published script byte for byte.
+
+- **Packages.** A temporary Apple Silicon install and the downloaded Ubuntu
+  ARM64 archive passed CLI, Studio and MCP version checks and rejected a
+  missing secret alias without revealing the mapped value. Ubuntu x86-64
+  ran these checks on the packaging runner. The installed Mac binary passed
+  20 browser scenarios. The operator and HTTP MCP observed the same four
+  terminal states including failure and cancellation.
+- **Scheduling.** In an offline container with one occupied slot, two
+  minutes waited. A viewer could not pause the schedule. An authorized
+  pause cancelled one minute. After resume and restart, the remaining
+  minute ran once. The two completed partitions had four history events.
+- **Recovery.** With the installed Mac binary, the stale queue exercise
+  completed in 0.448 s including the next delivery. The destination had
+  both expected rows. In a separate local exercise Beta 7 wrote two events,
+  Beta 8 inspected them in recovery mode and appended two in combined mode.
+  Beta 7 read all four and appended two more. The schedule remained paused
+  and retained its settings. See [rollback instructions](install.md#upgrading-to-beta-8).
+- **Services.** Separate web, executor and scheduler loss left cancelled,
+  failed and unknown outcomes respectively. Each required review before
+  the next delivery. No interrupted write was replayed. A PostgreSQL
+  history restore took 0.25 s for the small event backup. The restored
+  database accepted another partition independently.
+- **Compatibility.** The clean checkout passed 13 offline comparisons
+  against Mage, 20 synthetic migration scenarios, 20 database scenarios
+  across PostgreSQL and MySQL, and 20 SDK cases each in standalone and
+  bridged stdio. Disposable SSH Git checks covered read-only access,
+  revocation, key rotation, interrupted sync, MCP recovery and revert.
+
+These are isolated exercises on synthetic data. Separate service containers
+shared one physical host. No cloud warehouse, live destination, EFS recovery
+or production service objective was verified. Recovery requires an operator
+to reconcile committed deliveries. Keep unsupported [Mage workloads](../README.md#coming-from-mage)
+on their existing runtime until the per-pipeline gates are satisfied.
