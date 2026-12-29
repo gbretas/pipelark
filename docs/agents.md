@@ -21,7 +21,7 @@ With [team access](teams.md), set the client's Authorization header to
 
 ## Connect a stdio client to the running Studio
 
-On main after Beta 4, a client that only supports stdio can connect to
+From Beta 5, a client that only supports stdio can connect to
 the same Studio instance. Start Studio first, then configure the client.
 
 ```json

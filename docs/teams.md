@@ -198,7 +198,7 @@ The scheduler requires native Pipe Studio on macOS or Linux.
   changes during dispatch, only a `409` conflict returns the start to the
   queue. Manual requests still return conflicts directly.
 
-**Interrupted scheduled runs require review in builds after Beta 4.**
+**Interrupted scheduled runs require review starting in Beta 5.**
 Before dispatch, the scheduler removes the minute from the queue and
 persists it as `last_uncertain`. It keeps that marker until it observes
 a terminal outcome. If the controller dies during this interval, later

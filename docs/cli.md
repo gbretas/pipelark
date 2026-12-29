@@ -131,7 +131,7 @@ project.
 | `dev` | `serve .` | Start Pipe Studio and its HTTP MCP endpoint (read-only by default) in native mode |
 | `status` | `status .` | Runtime, Git revision, history backend and latest event |
 | `sync <branch>` | `sync . <branch>` | Fetch from origin and fast-forward a [dedicated checkout](deployment.md#optional-git-sync) |
-| `mcp --studio` | Local Studio bridge | Use the running [Studio MCP endpoint](agents.md#connect-a-stdio-client-to-the-running-studio) over stdio (after Beta 4) |
+| `mcp --studio` | Local Studio bridge | Use the running [Studio MCP endpoint](agents.md#connect-a-stdio-client-to-the-running-studio) over stdio (from Beta 5) |
 | `mcp` | `mcp .` | Start a stdio MCP server, read-only by default |
 | `agent-config` | `agent-config --http` | Print Pipe Studio’s [Code Mode URL](agents.md) as client JSON |
 
