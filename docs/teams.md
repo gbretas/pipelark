@@ -286,6 +286,18 @@ up the write at the destination. Manual and older events have no scheduled
 minute. The event timestamp records when the worker was started or finished,
 which may be later than the scheduled minute.
 
+In source builds after Beta 10, the scheduler checks retained history at
+startup before dispatching. A queued pipeline and minute already present
+in that history enter **Review required**, even if only the start event
+survived. Confirming review consumes that minute without rerunning it.
+If the history check fails, dispatch waits and retries every five seconds.
+
+This check covers the 24-hour catch-up window. A missing file counts as
+empty history. Expired events, a different workspace identity or restoring
+both history and queue from an old backup can hide a previous write.
+Restore with the scheduler stopped and reconcile against the destination
+in recovery mode before resuming. Keep destination-side duplicate protection.
+
 After Beta 9, native blocks can also use the
 [original scheduled minute](languages.md#stable-keys-for-scheduled-writes-after-beta-9)
 to deduplicate a replay after restoring an older queue snapshot.

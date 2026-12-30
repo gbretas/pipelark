@@ -324,21 +324,35 @@ def scheduled_replay(root):
     env = dict(os.environ, PIPELARK_SCHEDULE_FILE=str(schedule), TZ='UTC',
                PIPELARK_STATE_DIR=str(root.parent / 'state'))
     partitions = set()
-    for slot, amount in [(minute, 42), (minute, 99), (minute+1, 84)]:
+    if os.environ['DRIVER'] == 'postgresql':
+        env['PIPELARK_PG_SERVICE'] = 'stress'
+    for slot, amount in [(minute, 42), (minute, 98), (minute, 99), (minute+1, 84)]:
+        # Simulate loss of both queue and history to exercise sink-side deduplication.
+        if amount == 99:
+            env.pop('PIPELARK_PG_SERVICE', None)
+            env['PIPELARK_STATE_DIR'] = str(root.parent / 'restored-state')
         seed = dict(enabled=True, days=list(range(7)), times=[time.strftime('%H:%M', time.gmtime(slot*60))],
                     parameters=dict(amount=amount), last=slot, queue=dict(checked_through=slot, pending=[slot]))
         schedule.write_text(json.dumps(dict(probe=seed)))
         schedule.chmod(0o600)
+        settings = {k: env[k] for k in ('PIPELARK_STATE_DIR', 'PIPELARK_PG_SERVICE') if k in env}
         server = subprocess.Popen(['pipelark', 'serve', root], env=env)
         try:
             for _ in range(100):
                 assert server.poll() is None
-                events = cli(root, 'history', PIPELARK_STATE_DIR=env['PIPELARK_STATE_DIR'])['events']
+                if amount == 98:
+                    if json.loads(schedule.read_text())['probe']['queue'].get('last_uncertain') == slot:
+                        break
+                events = cli(root, 'history', **settings)['events']
                 if events and events[0]['partition'] not in partitions and events[0]['state'] != 'running':
                     break
                 time.sleep(.08)
             else:
                 raise AssertionError('Missing terminal event after queue restore')
+            if amount == 98:
+                assert {e['partition'] for e in cli(root, 'history', **settings)['events']} == partitions
+                assert sql('SELECT * FROM slots') == [(minute, 42)]
+                continue
             assert events[0]['state'] == 'completed' and events[0]['scheduled_minute'] == slot
             partitions.add(events[0]['partition'])
             assert sql('SELECT * FROM slots ORDER BY slot') == ([(minute, 42)] if slot == minute

@@ -718,3 +718,17 @@ This isolates process loss from transport failure. Repeat on the candidate
 executor hosts with SSH, a durable test destination and the intended
 transaction boundaries before cutover. Acknowledging a stop does not
 reconcile the first write.
+
+### Restored schedules with retained history
+
+In the post-Beta 10 Linux ARM64 drill, restoring only the schedule after
+a worker failure held the recorded minute for review. The SQLite table in
+[the partial write drill](../tests/stress_partial_write.py) had no unique
+key and retained one row. The [database drill](../tests/stress_databases.py)
+used PostgreSQL history for PostgreSQL and local history for MySQL. Both
+held the recorded minute even when a parameter changed.
+
+Removing the history as well allowed another partition for the same
+minute. Only the destination key kept the original amount of 42 instead
+of appending 99. The next minute delivered 84. Confirm history retention,
+project identity and the destination's correction policy before cutover.

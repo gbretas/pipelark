@@ -400,7 +400,13 @@ impl Store {
     }
 
     #[cfg(unix)]
-    async fn dispatch_one(&self, project: &Project, runs: &Runs, id: &str) -> Result<()> {
+    async fn dispatch_one(
+        &self,
+        project: &Project,
+        runs: &Runs,
+        id: &str,
+        previous: &crate::storage::ScheduledSlots,
+    ) -> Result<()> {
         if !runs.can_start(id) {
             return Ok(());
         }
@@ -439,6 +445,12 @@ impl Store {
                 state.entries.get_mut(id).unwrap().queue = before;
                 return Err(error);
             }
+            if previous.contains(&(id.to_owned(), minute)) {
+                eprintln!(
+                    "History already contains {id} at minute {minute}. Review the destination before releasing the queue."
+                );
+                return Ok(());
+            }
             minute
         };
         let status = runs::admit(
@@ -470,11 +482,27 @@ impl Store {
 
     #[cfg(unix)]
     pub async fn watch(self, project: Project, runs: Runs) {
+        // One snapshot per scheduler lifetime. Normal admissions use the persisted queue.
+        let previous = loop {
+            match crate::storage::scheduled_since(
+                &project.workspace,
+                now_seconds() / 60 - WINDOW_MINUTES,
+            )
+            .await
+            {
+                Ok(slots) => break slots,
+                Err(error) => {
+                    eprintln!("Scheduled starts paused. Cannot check run history: {error}")
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        };
         loop {
             match self.ready(&runs) {
                 Ok(ids) => {
                     for id in ids {
-                        if let Err(error) = self.dispatch_one(&project, &runs, &id).await {
+                        if let Err(error) = self.dispatch_one(&project, &runs, &id, &previous).await
+                        {
                             eprintln!("Cannot dispatch scheduled start for {id}: {error}");
                             break;
                         }
