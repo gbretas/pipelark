@@ -51,7 +51,7 @@ def deliveries(smtp, secure, https):
         mail.__enter__.return_value = mail
         mail.reset_mock()
         mode = SMTP | {"tls": "tls", "port": 465} if i % 2 else SMTP
-        state = ("stalled", "failed", "unknown")[i % 3]
+        state = ("stalled", "failed", "unknown", "cancelled")[i % 4]
         block = None if state == "unknown" else "load_orders"
         partition = f"pipelark_{i}"
         assert send({"smtp": mode, "sms": SMS}, state, partition, block) == 0

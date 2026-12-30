@@ -141,6 +141,16 @@ async function exercise(context) {
   await state('ready');
   pass(81, 'invalid plan repaired on disk, reload without navigation');
 
+  await click('#openSettings');
+  await click('[aria-controls="alertSettings"]');
+  await visible('#notifyCancelled');
+  assert.equal(await find('#notifyCancelled').isChecked(), false);
+  await click('#notifyCancelled');
+  await click('#deliveryForm button');
+  await visible('#deliveryHint:text("Saved.")');
+  assert.equal(JSON.parse(readFileSync(join(home, 'alerts.json'), 'utf8')).notify_cancelled, true);
+  await page.keyboard.press('Escape');
+
   await click('#connectAgent');
   assert.equal(await find('#agentUrl').inputValue(), origin + '/mcp');
   assert(!(await find('#agentUrl').isEditable()));
@@ -366,6 +376,8 @@ async function exercise(context) {
 
 try {
   seed();
+  env.PIPELARK_ALERTS_FILE = join(home, 'alerts.json');
+  writeFileSync(env.PIPELARK_ALERTS_FILE, '{"stall_seconds":900}', {mode:0o600});
   mkdirSync(join(home, 'schedules'), {mode:0o700});
   server = spawn(bin, ['serve', project], {
     cwd: home, env: { ...env, PIPELARK_SCHEDULE_FILE:join(home, 'schedules', 'state.json'), PIPELARK_BIND: new URL(origin).host }, stdio: ['ignore', 'ignore', 'pipe'],

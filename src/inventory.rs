@@ -32,7 +32,7 @@ pub(crate) fn reason(error: &anyhow::Error) -> &'static str {
         ),
         (
             "Use Mage for pipelines with callbacks",
-            "Callbacks require review. Check success and failure handlers.",
+            "Callbacks require review. Check success, failure and cancellation handlers before replacing notifications.",
         ),
         (
             "Use Mage for pipelines with conditionals",

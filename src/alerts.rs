@@ -36,6 +36,8 @@ struct Sms {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(default)]
+    notify_cancelled: bool,
     stall_seconds: u64,
     smtp: Option<Smtp>,
     sms: Option<Sms>,
@@ -82,7 +84,7 @@ pub async fn settings(State((p, _)): State<(Project, Runs)>) -> Response {
     match file(&p.workspace) {
         Ok(Some((_, c))) => {
             let queue = crate::outbox::status(&p, &target(&c)).ok();
-            Json(json!({"enabled":true,"config":{"stall_seconds":c.stall_seconds,"smtp":c.smtp.map(|s|json!({"to":s.to})),"sms":c.sms.map(|s|json!({"to":s.to}))},
+            Json(json!({"enabled":true,"config":{"stall_seconds":c.stall_seconds,"notify_cancelled":c.notify_cancelled,"smtp":c.smtp.map(|s|json!({"to":s.to})),"sms":c.sms.map(|s|json!({"to":s.to}))},
           "queue":queue,
           "smtp_secret":env::var_os("PIPELARK_SMTP_PASSWORD_FILE").is_some(),
           "sms_secret":env::var_os("PIPELARK_TWILIO_TOKEN_FILE").is_some()}))
@@ -100,6 +102,7 @@ pub async fn settings(State((p, _)): State<(Project, Runs)>) -> Response {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Update {
+    notify_cancelled: Option<bool>,
     stall_seconds: u64,
     email: Option<String>,
     phone: Option<String>,
@@ -115,6 +118,9 @@ pub async fn save(State((p, _)): State<(Project, Runs)>, Json(update): Json<Upda
         return StatusCode::UNPROCESSABLE_ENTITY;
     }
     config.stall_seconds = update.stall_seconds;
+    if let Some(enabled) = update.notify_cancelled {
+        config.notify_cancelled = enabled;
+    }
     if let Some(smtp) = config.smtp.as_mut() {
         let Some(to) = update.email.filter(|v| {
             v.len() <= 254
@@ -161,6 +167,9 @@ pub fn send(p: &Project, id: &str, partition: &str, state: &str, block: Option<&
         }
         _ => return,
     };
+    if state == "cancelled" && !config.notify_cancelled {
+        return;
+    }
     let event = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"stall_seconds":config.stall_seconds});
     let channels = u8::from(config.smtp.is_some()) | (u8::from(config.sms.is_some()) << 1);
     if crate::outbox::enqueue(p, event, target(&config), channels).is_err() {
@@ -195,7 +204,8 @@ pub async fn deliver(p: &Project, item: &crate::outbox::Alert) -> u8 {
         config.sms = None;
     }
     let mut payload = item.event.clone();
-    payload["config"] = json!(config);
+    payload["config"] =
+        json!({"smtp":config.smtp, "sms":config.sms, "stall_seconds":config.stall_seconds});
     let mut cmd = tokio::process::Command::new(&p.python);
     cmd.env_clear()
         .args(["-I", "-c", include_str!("../alerts.py")])

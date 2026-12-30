@@ -8,6 +8,7 @@ run variables, block output, exception text and logs.
 | State | What to check |
 | --- | --- |
 | `failed` | Open History for the partition and check which writes completed before retrying. |
+| `cancelled` | Optional. Verify any writes made before the stop was confirmed. |
 | `stalled` | No block progress was reported for the configured interval. A long block can still be healthy. Check the worker before stopping it. |
 | `unknown` | Studio shows this in the dashboard when a controller disconnects. Check the worker and destination before retrying. |
 
@@ -16,6 +17,24 @@ the run fails. A disconnected controller cannot send its own warning.
 An alert does not cancel or retry a run. These destinations apply across
 the workspace, independently of [team notifications](teams.md#route-run-notifications).
 Choose recipients authorized to see identifiers from every pipeline.
+
+### Cancellation notices
+
+Enable **Notify on cancelled runs** in Pipe Studio or send
+`notify_cancelled: true` with the required fields in `alerts.set` via
+CLI or MCP. It defaults to false. Omitting it on update keeps the current
+setting. A stop request alone does not send a notice. The controller
+queues one event when a Studio run ends as cancelled. An unconfirmed
+remote stop that ends as failed uses the failure path instead.
+
+Before rolling back to a build without this setting, drain pending
+cancellation notices and remove the `notify_cancelled` key from the file.
+Older controllers reject unknown keys, even when the value is false.
+
+During migration, compare each Mage callback with the actual action you
+need. These notices do not run callback code, capture custom snapshots
+or recreate a Slack thread. Keep the original schedule paused during
+a handover and check for overlapping team notifications.
 
 ## Configure delivery
 
@@ -26,6 +45,7 @@ Choose recipients authorized to see identifiers from every pipeline.
 ```json
 {
   "stall_seconds": 900,
+  "notify_cancelled": false,
   "smtp": {
     "host": "smtp.example.org",
     "port": 587,

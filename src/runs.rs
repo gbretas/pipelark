@@ -370,7 +370,7 @@ pub fn admit(
         };
         drop(locks);
         drop(_permit);
-        if state == "failed" {
+        if matches!(state, "failed" | "cancelled") {
             crate::alerts::send(project, &id, &partition, state, last_block.as_deref());
         }
         if let Some(axum::Extension(access)) = access {

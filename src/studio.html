@@ -471,6 +471,8 @@ dialog .notice { margin-top:14px; border-radius:6px }
 .ops {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:12px;align-items:end;margin:18px 0}
 .ops label {display:grid;gap:6px;color:var(--soft);font-size:12px;min-width:0}
 .ops .wide {grid-column:1/-1}
+.ops label.row {display:flex;align-items:center}
+.ops input[type=checkbox] {width:auto}
 .ops input,#sshIdentity {background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:7px;font:13px var(--mono);padding:9px;width:100%;min-width:0}
 #sqlConnections .preferences {display:grid;gap:10px;margin:10px 0}
 #sshHosts dl,#addHost {margin:16px 0}
@@ -837,6 +839,7 @@ pipelark dev --cwd sales-demo</textarea>
           <label>No progress for (seconds)<input id="stallSeconds" type="number" min="1" max="604800" required></label>
           <label id="emailLabel">Email recipient<input type="email" id="emailTo" required></label>
           <label id="smsLabel">SMS recipient<input type="tel" id="smsTo" placeholder="+12025550100" required></label>
+          <label class="row"><input id="notifyCancelled" type="checkbox"> Notify on cancelled runs</label>
           <button class="primary">Save alerts</button>
         </form>
         <dl id="channels" hidden></dl>
@@ -1781,6 +1784,7 @@ async function loadDelivery() {
     if (!data.enabled) { hint.textContent = 'Delivery off · Live warnings after 15 minutes without progress.'; return; }
     const {stall_seconds, smtp, sms} = data.config;
     $('stallSeconds').value = stall_seconds;
+    $('notifyCancelled').checked = data.config.notify_cancelled === true;
     $('emailLabel').hidden = $('emailTo').disabled = !smtp;
     $('smsLabel').hidden = $('smsTo').disabled = !sms;
     $('emailTo').value = smtp?.to || '';
@@ -1814,7 +1818,7 @@ async function loadDelivery() {
 }
 $('deliveryForm').onsubmit = async e => {
   e.preventDefault();
-  const data = {stall_seconds:$('stallSeconds').valueAsNumber};
+  const data = {stall_seconds:$('stallSeconds').valueAsNumber, notify_cancelled:$('notifyCancelled').checked};
   if (!$('emailTo').disabled) data.email = $('emailTo').value;
   if (!$('smsTo').disabled) data.phone = $('smsTo').value.trim();
   try {

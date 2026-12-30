@@ -69,3 +69,27 @@ sys.exit(2 if 'smtp' in channels else 0)
         wait(lambda: json.loads(queue.read_text()) == [])
         assert (home/'attempts').read_text().splitlines() == ['smtp,sms','sms','sms']
     print('PASS operator retry, recipient binding and stale retry rejection')
+
+    with server(home, 'write', restore=True, config=settings) as (cli, mcp, bridge):
+        (home/'project/data_loaders/orders.py').write_text(
+            '@data_loader\ndef load(**kwargs):\n    import time\n    time.sleep(20)\n')
+        def cancel():
+            run = cli('runs.start', 'daily_sales')
+            mcp('runs.stop', 'daily_sales', partition=run['partition'])
+            wait(lambda: cli('runs.status', 'daily_sales')['state'] == 'cancelled')
+            return run['partition']
+
+        assert not mcp('alerts.get')['config']['notify_cancelled']
+        cancel()
+        assert not json.loads(queue.read_text())
+        update = dict(stall_seconds=900, email='to@example.org', phone='+12025550101')
+        bridge('alerts.set', input=dict(update, notify_cancelled=True))
+        cli('alerts.set', input=update)
+        assert mcp('alerts.get')['config']['notify_cancelled']
+        partition = cancel()
+        wait(retry_saved)
+        item, = json.loads(queue.read_text())
+        assert item['event']['state'] == 'cancelled'
+        assert item['event']['partition'] == partition
+        assert (home/'attempts').read_text().splitlines()[3:] == ['smtp,sms']
+    print('PASS opt-in cancellation, legacy update, single event and SMS-only retry')
