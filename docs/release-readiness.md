@@ -52,6 +52,38 @@ Restore the previous known-good release and configuration. Confirm the
 last successful partition directly at the destination before re-enabling
 exactly one scheduler. Never infer that a failed worker made no writes.
 
+## Candidate validation at 9ed1b15
+
+CI and Conventional Commits passed on the main commit. A clean source
+archive built offline with the locked dependencies. The CLI, Studio and
+MCP reported 0.1.0-beta.10. Use the commit to distinguish this build from
+the earlier release with the same version string.
+
+- A capacity conflict left one queued minute. Pausing cancelled it, and
+  resuming and restarting preserved the completed delivery. Viewer edits
+  and a missing secret alias were rejected without exposing its value.
+- The browser exercise passed 20 cases. A second pass checked schedule
+  names across calendar edits and matched four terminal runs across
+  Studio, CLI and MCP, including failure, cancellation and the visible P95.
+- Two local Git clones exchanged edits through all three clients. A stale
+  edit and a broken Python revision were rejected. A scheduled run used
+  the accepted revision despite uncommitted changes.
+- All 13 synthetic migration comparisons passed against Mage 0.9.78.
+  For a million CSV rows, six measured fresh CLI runs per engine after
+  warm-up gave median totals of 412.45 ms for Pipelark and 1,571.55 ms
+  for Mage. With Studio already running, 20 measured submissions per
+  client reached visible history in 471.09 ms at P95 through the CLI and
+  473.26 ms through MCP. Each run checked the committed SQLite report.
+  These local sequential runs cannot establish production capacity.
+
+The Linux build from the identical source tree used disposable PostgreSQL
+16 and MySQL 8.0 for the replay cases below. A separate PostgreSQL backup
+restored three queued terminal events. Resending them to ClickHouse after
+a simulated connection failure preserved three distinct rows including
+both schedule names and a manual run. This small restore used existing
+roles. It does not cover a site outage, live warehouse credentials,
+business reconciliation or operator approval for a cutover.
+
 ## Shared storage recovery at f139ce3
 
 Two Ubuntu ARM64 VMs on one Mac used NFS 4.1 with a 12-second lease and
@@ -753,7 +785,10 @@ key and retained one row. The [database drill](../tests/stress_databases.py)
 used PostgreSQL history for PostgreSQL and local history for MySQL. Both
 held the recorded minute even when a parameter changed.
 
-Removing the history as well allowed another partition for the same
-minute. Only the destination key kept the original amount of 42 instead
-of appending 99. The next minute delivered 84. Confirm history retention,
-project identity and the destination's correction policy before cutover.
+At 9ed1b15, restoring a stale queue after losing history still held the
+minute for review on both databases. The schedule directory retained its
+hidden minute record. With a fresh directory and no history, the same
+minute ran again. Only the destination key and conflict policy preserved
+42 when the repeated delivery supplied 99. The next minute delivered 84.
+Back up the entire schedule directory, including hidden files. Reconcile
+the destination before releasing a hold or starting from a stale backup.

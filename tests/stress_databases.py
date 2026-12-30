@@ -328,13 +328,15 @@ def history_loss(root):
     root.parent.chmod(0o700)
     minute = int(time.time() // 60) - 3
     for phase in ('running', 'completed'):
-        schedule = root.parent / (phase + '.json')
+        schedule = root.parent / phase / 'schedule.json'
+        schedule.parent.mkdir(mode=0o700)
         seed = dict(enabled=True, days=list(range(7)), times=[time.strftime('%H:%M', time.gmtime(minute*60))],
                     parameters={}, last=minute, queue=dict(checked_through=minute, pending=[minute]))
         schedule.write_text(json.dumps(dict(probe=seed)))
         schedule.chmod(0o600)
         project = 'reject-' + phase
-        env = dict(os.environ, PIPELARK_PROJECT_ID=project, PIPELARK_SCHEDULE_FILE=str(schedule), TZ='UTC')
+        env = dict(os.environ, PIPELARK_PG_SERVICE='stress', PIPELARK_PROJECT_ID=project,
+                   PIPELARK_SCHEDULE_FILE=str(schedule), TZ='UTC')
         server = subprocess.Popen(['pipelark', 'serve', root], env=env)
         try:
             for _ in range(100):
@@ -349,7 +351,7 @@ def history_loss(root):
             else:
                 raise AssertionError('Missing history review hold')
             assert sql('SELECT amount FROM deliveries') == ([] if phase == 'running' else [(1,)])
-            events = cli(root, 'history', PIPELARK_PROJECT_ID=project)['events']
+            events = cli(root, 'history', PIPELARK_PG_SERVICE='stress', PIPELARK_PROJECT_ID=project)['events']
             assert [event['state'] for event in events] == ([] if phase == 'running' else ['running'])
         finally:
             server.terminate()
@@ -369,11 +371,17 @@ def scheduled_replay(root):
     partitions = set()
     if os.environ['DRIVER'] == 'postgresql':
         env['PIPELARK_PG_SERVICE'] = 'stress'
-    for slot, amount in [(minute, 42), (minute, 98), (minute, 99), (minute+1, 84)]:
-        # Simulate loss of both queue and history to exercise sink-side deduplication.
-        if amount == 99:
+    for scenario, slot, amount in [('initial', minute, 42), ('queue', minute, 98),
+                                   ('no_history', minute, 97), ('total_loss', minute, 99),
+                                   ('next', minute+1, 84)]:
+        # Retain the minute record after losing history, then lose the entire directory.
+        if scenario == 'no_history':
             env.pop('PIPELARK_PG_SERVICE', None)
             env['PIPELARK_STATE_DIR'] = str(root.parent / 'restored-state')
+        if scenario == 'total_loss':
+            schedule = root.parent / 'restored' / 'schedule.json'
+            schedule.parent.mkdir(mode=0o700)
+            env['PIPELARK_SCHEDULE_FILE'] = str(schedule)
         seed = dict(enabled=True, days=list(range(7)), times=[time.strftime('%H:%M', time.gmtime(slot*60))],
                     parameters=dict(amount=amount), last=slot, queue=dict(checked_through=slot, pending=[slot]))
         schedule.write_text(json.dumps(dict(probe=seed)))
@@ -383,7 +391,7 @@ def scheduled_replay(root):
         try:
             for _ in range(100):
                 assert server.poll() is None
-                if amount == 98:
+                if scenario in ('queue', 'no_history'):
                     if json.loads(schedule.read_text())['probe']['queue'].get('last_uncertain') == slot:
                         break
                 events = cli(root, 'history', **settings)['events']
@@ -392,8 +400,12 @@ def scheduled_replay(root):
                 time.sleep(.08)
             else:
                 raise AssertionError('Missing terminal event after queue restore')
-            if amount == 98:
-                assert {e['partition'] for e in cli(root, 'history', **settings)['events']} == partitions
+            if scenario in ('queue', 'no_history'):
+                report = json.loads(subprocess.check_output(
+                    ['pipelark', 'studio', 'schedules.get', 'probe'], env=env, timeout=5))
+                assert report['queue']['review_minute'] == slot
+                retained = {e['partition'] for e in cli(root, 'history', **settings)['events']}
+                assert retained == (partitions if scenario == 'queue' else set())
                 assert sql('SELECT * FROM slots') == [(minute, 42)]
                 continue
             assert events[0]['state'] == 'completed' and events[0]['scheduled_minute'] == slot
