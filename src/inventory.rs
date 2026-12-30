@@ -134,6 +134,7 @@ fn scan(
         if id == "__pycache__" || id.starts_with('.') || !dir.symlink_metadata()?.is_dir() {
             continue;
         }
+        let mut exporters = Vec::new();
         let (blocks, reason) = if regular_file(&dir.join("metadata.yaml")) {
             match metadata.as_ref().map_err(reason).and_then(|project| {
                 crate::plan::inspect(root, &id, project, native).map_err(|err| reason(&err))
@@ -143,6 +144,9 @@ fn scan(
                         let sources: Vec<_> = plan
                             .iter()
                             .map(|b| {
+                                if b.kind() == "data_exporter" {
+                                    exporters.push(b.uuid.clone());
+                                }
                                 json!({
                                     "uuid": b.uuid, "type": b.kind(), "language": b.language(),
                                     "connection": b.has_connection()
@@ -162,13 +166,17 @@ fn scan(
                 Some("Missing, inaccessible or non-regular metadata.yaml"),
             )
         };
-        reports.push(json!({
+        let mut row = json!({
             "uuid": id,
             "verdict": if blocks.is_some() { "plannable" } else { "not_plannable" },
             "executable_blocks": blocks,
             "reason": reason,
             "triggers_file": regular_file(&dir.join("triggers.yaml")),
-        }));
+        });
+        if !exporters.is_empty() {
+            row["exporters_to_review"] = json!(exporters);
+        }
+        reports.push(row);
     }
 
     let config_files: Vec<_> = [
@@ -244,7 +252,8 @@ pub async fn check_selected(project: &crate::Project, only: &[&str]) -> Result<s
     report["summary"]["source_issues"] = json!(findings.len());
     report["source_issues"] = json!(findings);
     report["limitations"] = json!([
-        "Checks local native plans, block files, Python compilation and SQL alias presence only. Dependencies, data, credentials and external systems are not tested."
+        "Checks local native plans, block files, Python compilation and SQL alias presence only. Dependencies, data, credentials and external systems are not tested.",
+        "Before replay, verify committed rows, audits and watermarks for each exporter. Only declared data_exporter blocks in valid plans are listed. Other blocks can also write."
     ]);
     Ok(report)
 }

@@ -463,6 +463,23 @@ The [CI run](https://github.com/gbretas/pipelark/actions/runs/52575191234)
 and [commit check](https://github.com/gbretas/pipelark/actions/runs/52575191304)
 are separate from the local recovery and browser exercises.
 
+## Export failure after commit
+
+On [4bc770a](https://github.com/gbretas/pipelark/commit/4bc770a),
+a local variation of the [transfer exercise](../benchmarks/transfer.py)
+raised an exception immediately after the MySQL commit for the corrections
+batch. Each engine ran load, failed export, replay and empty input twice
+against separate disposable MySQL instances. All four deliberate failures
+returned an error after the destination had already reached 55,000 keys.
+All 16 invocations matched the expected ordered rows and audit counts.
+
+The revision-aware upsert protected orders. An audit insert per attempt
+recorded the 20,000 input changes twice after replay. With a unique batch
+key and a no-op on conflict in the same transaction, the audit recorded
+that batch once. This [replay check](reconciliation.md#before-replaying-a-write)
+used identical input on retry. It did not test reused keys with different
+payloads, network failure or external delivery guarantees.
+
 ## Database migration rehearsal after Beta 6
 
 At [f7606b1](https://github.com/gbretas/pipelark/commit/f7606b1bbb2fd8ea7d9e9b0b5f86572697518895),

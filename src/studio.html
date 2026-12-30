@@ -794,6 +794,7 @@ pipelark dev --cwd sales-demo</textarea>
         <div class="row spread"><h3>Workspace</h3><span class="status" id="setupState" role="status"></span></div>
         <p id="setupHint"></p>
         <dl id="workspaceInfo"></dl>
+        <p id="exportReview" style="overflow-wrap:anywhere" hidden></p>
         <div class="row actions">
           <button id="settingsCreate" class="primary"><svg><use href="#plus"/></svg>Create pipeline</button>
           <button id="settingsCheck" title="Check saved files without running blocks">Check sources</button>
@@ -1906,6 +1907,11 @@ function renderSettings() {
     Source:gitMode() ? 'Git · ' + gitBranch() : 'Local files',
     Access:inventory.team_access ? 'Team policy' : 'No sign-in'
   });
+  const exporters = loaded && current?.exporters_to_review;
+  $('exportReview').hidden = !exporters?.length;
+  $('exportReview').textContent = exporters?.length
+    ? 'Before replaying ' + current.uuid + ', verify committed rows, audit entries and watermarks for ' + exporters.join(', ') + '. Other blocks can also write.'
+    : '';
   $('settingsCreate').hidden = !create;
   $('settingsCreate').disabled = $('new').disabled;
   $('settingsCheck').hidden = !loaded || !inventory.can_check || !total;
