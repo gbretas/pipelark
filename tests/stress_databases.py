@@ -322,6 +322,40 @@ def interrupt(rows):
     assert sql('SELECT COUNT(DISTINCT session_id) FROM writes') == [(2,)]
 
 
+def history_loss(root):
+    sql('CREATE TABLE deliveries (amount INT NOT NULL)')
+    pipeline(root, 'INSERT INTO deliveries VALUES (1)')
+    root.parent.chmod(0o700)
+    minute = int(time.time() // 60) - 3
+    for phase in ('running', 'completed'):
+        schedule = root.parent / (phase + '.json')
+        seed = dict(enabled=True, days=list(range(7)), times=[time.strftime('%H:%M', time.gmtime(minute*60))],
+                    parameters={}, last=minute, queue=dict(checked_through=minute, pending=[minute]))
+        schedule.write_text(json.dumps(dict(probe=seed)))
+        schedule.chmod(0o600)
+        project = 'reject-' + phase
+        env = dict(os.environ, PIPELARK_PROJECT_ID=project, PIPELARK_SCHEDULE_FILE=str(schedule), TZ='UTC')
+        server = subprocess.Popen(['pipelark', 'serve', root], env=env)
+        try:
+            for _ in range(100):
+                assert server.poll() is None
+                queue = json.loads(schedule.read_text())['probe']['queue']
+                if queue.get('last_accepted') == minute:
+                    report = json.loads(subprocess.check_output(
+                        ['pipelark', 'studio', 'schedules.get', 'probe'], env=env, timeout=5))
+                    if report['queue']['review_minute'] == minute:
+                        break
+                time.sleep(.05)
+            else:
+                raise AssertionError('Missing history review hold')
+            assert sql('SELECT amount FROM deliveries') == ([] if phase == 'running' else [(1,)])
+            events = cli(root, 'history', PIPELARK_PROJECT_ID=project)['events']
+            assert [event['state'] for event in events] == ([] if phase == 'running' else ['running'])
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+
+
 def scheduled_replay(root):
     sql('CREATE TABLE slots (slot BIGINT PRIMARY KEY, amount INT NOT NULL)')
     conflict = ('ON CONFLICT (slot) DO NOTHING' if os.environ['DRIVER'] == 'postgresql'
@@ -389,7 +423,7 @@ def exercise(driver, home):
                  (139, upsert_race), (140, fresh_sessions), (141, bytea_transfer),
                  (142, independent_commits), (150, empty_history), (151, failure_trace),
                  (152, shared_history), (153, concurrent_window), (154, unavailable_service),
-                 (155, metadata_only)]
+                 (155, metadata_only), ('history-loss', history_loss)]
     else:
         os.environ['DB'] = json.dumps(dict(host='127.0.0.1', port=3306, user=user,
                                            database=user, password=password))
@@ -454,6 +488,8 @@ def database(driver, drivers):
                    f"CREATE DATABASE {user} OWNER {user};\n", check=True)
             schema = (Path(__file__).resolve().parents[1] / 'deploy/events.sql').read_text()
             docker(*admin, '-d', user, input=schema + f"""
+                ALTER TABLE public.pipelark_events ADD CONSTRAINT simulate_history_loss
+                    CHECK (project <> 'reject-' || (event->>'state'));
                 GRANT SELECT, INSERT, DELETE ON public.pipelark_events TO {user};
                 GRANT USAGE ON SEQUENCE public.pipelark_events_id_seq TO {user};
                 """, check=True)

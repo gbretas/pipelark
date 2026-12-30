@@ -69,7 +69,7 @@ struct Trace<'a> {
     scheduled_minute: Option<i64>,
     started: std::time::Instant,
     started_ms: u64,
-    state: &'static str,
+    finished: bool,
     completed: usize,
     attempts: usize,
     block: Option<String>,
@@ -80,7 +80,7 @@ struct Trace<'a> {
 }
 
 impl Trace<'_> {
-    fn emit(&self, state: &str) {
+    fn emit(&self, state: &str) -> bool {
         let mut durations = self.stage_ms.clone();
         if let Some(start) = self.stage_start {
             durations.push(start.elapsed().as_millis() as u64);
@@ -104,13 +104,17 @@ impl Trace<'_> {
         });
         if let Err(e) = storage::record(&self.project.workspace, event) {
             eprintln!("Cannot record run history: {e}");
+            return false;
         }
+        true
     }
 }
 
 impl Drop for Trace<'_> {
     fn drop(&mut self) {
-        self.emit(self.state);
+        if !self.finished {
+            self.emit("cancelled");
+        }
     }
 }
 
@@ -181,7 +185,7 @@ impl Project {
         input: RunInput<'_>,
         cancel: impl Future<Output = ()>,
         mut progress: impl FnMut(&str, BlockEvent, Option<u64>),
-    ) -> Result<Outcome> {
+    ) -> (Result<Outcome>, bool) {
         let partition = input.partition;
         let scheduled_minute = input.scheduled_minute;
         let mut trace = Trace {
@@ -191,7 +195,7 @@ impl Project {
             scheduled_minute,
             started: input.started,
             started_ms: input.started_ms,
-            state: "cancelled",
+            finished: false,
             completed: 0,
             attempts: 0,
             block: None,
@@ -200,7 +204,15 @@ impl Project {
             stage_ms: Vec::new(),
             stage_start: None,
         };
-        trace.emit("running");
+        if !trace.emit("running") && scheduled_minute.is_some() {
+            trace.finished = true;
+            return (
+                Err(anyhow::anyhow!(
+                    "Cannot confirm start in history. Worker not started."
+                )),
+                false,
+            );
+        }
         let result = self
             .dispatch(
                 id,
@@ -231,12 +243,13 @@ impl Project {
                 },
             )
             .await;
-        trace.state = match result {
+        let state = match result {
             Ok(Outcome::Completed) => "completed",
             Ok(Outcome::Cancelled) => "cancelled",
             Err(_) => "failed",
         };
-        result
+        trace.finished = true;
+        (result, trace.emit(state))
     }
 
     async fn dispatch(
@@ -814,6 +827,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     },
                 )
                 .await
+                .0
                 .map(|_| ())
         }
         _ => bail!(usage),

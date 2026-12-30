@@ -55,7 +55,9 @@ Run events identify the partition, pipeline, revision, last block, completed
 count, attempt count, Unix timestamp and elapsed milliseconds. A start
 event without a terminal event can indicate an interrupted process.
 History does not contain parameters, results or stderr. Storage errors
-are reported on stderr and do not retry block writes.
+are reported on stderr and do not retry block writes. Scheduled runs
+[hold the affected minute for review](teams.md) when either history write
+cannot be confirmed. Manual runs still use best-effort history.
 
 Use `started_ms` for the Unix time when the controller admitted the run.
 For scheduled runs, `schedule_delay_ms` measures the gap from the original

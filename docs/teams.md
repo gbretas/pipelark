@@ -292,7 +292,20 @@ in that history enter **Review required**, even if only the start event
 survived. Confirming review consumes that minute without rerunning it.
 If the history check fails, dispatch waits and retries every five seconds.
 
-This check covers the 24-hour catch-up window. A missing file counts as
+After startup, scheduled runs also require confirmation of the start
+record before worker dispatch. If recording fails, the worker does not
+start and the scheduled minute stays in **Review required**. If the final
+record cannot be confirmed, the worker may already have committed its
+output. Studio preserves the worker result in live status and holds the
+minute for review even when `hold_on_failure` is off. The hold blocks
+later scheduled and Studio starts for that pipeline across restarts.
+
+Restore history access and check the destination before acknowledging the
+minute. Acknowledgement skips the held minute. Arrange a separate backfill
+only if the destination shows a missing delivery. Direct CLI runs bypass
+the Studio queue and must be coordinated separately.
+
+The startup check covers the 24-hour catch-up window. A missing file counts as
 empty history. Expired events, a different workspace identity or restoring
 both history and queue from an old backup can hide a previous write.
 Restore with the scheduler stopped and reconcile against the destination
