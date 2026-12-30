@@ -10,6 +10,25 @@ pipelark pipelines --help
 pipelark pipelines run --help
 ```
 
+## Start an empty project
+
+```sh
+pipelark init my-pipelines --empty
+cd my-pipelines
+pipelark dev
+```
+
+Open [Pipe Studio](http://127.0.0.1:7788) to create the first pipeline
+when ready. Without `--empty`, the CLI creates the demo below. Both forms
+require a new directory and leave existing projects untouched.
+
+The empty project contains `metadata.yaml`, a root `.gitignore` and a
+comment-only `pipelines/.gitignore`. Commit all three so Git preserves the
+required directory in a fresh checkout. The CLI leaves Git initialization
+and remote selection to you. Use a private remote for internal pipelines.
+Keep secrets and runtime data outside the checkout. Review staged files
+before pushing, even with ignore rules in place.
+
 ## Try the demo
 
 Put the [installed binary](install.md) on your `PATH`. Choose a directory

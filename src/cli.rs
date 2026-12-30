@@ -5,7 +5,7 @@ const HELP: &str = "Pipelark — manage pipelines and run history
 Usage: pipelark <command> [options]
 
 Projects
-  init <directory>       Create a new project with the daily_sales demo
+  init <directory> [--empty]  Create a project with the demo or start empty
   studio <action>        Operate a running Studio (studio --help)
   dev                    Start Pipe Studio at http://127.0.0.1:7788
                          Set PIPELARK_ROLE=recovery to inspect a stopped backup without starts or sync
@@ -73,6 +73,7 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
     let mut words = Vec::new();
     let mut cwd = None;
     let mut help = false;
+    let mut empty = false;
     let mut json = false;
     let mut args = args.iter().map(String::as_str);
     while let Some(arg) = args.next() {
@@ -83,6 +84,10 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
                 return Ok(None);
             }
             "--json" => json = true,
+            "--empty" if words.first() == Some(&"init") => {
+                ensure!(!empty, "Specify --empty only once");
+                empty = true;
+            }
             "--" => {
                 words.extend(args);
                 break;
@@ -134,7 +139,8 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
     } else {
         ""
     };
-    let usage = format!("Usage: pipelark {name}{positional}{argument}");
+    let options = if command == "init" { " [--empty]" } else { "" };
+    let usage = format!("Usage: pipelark {name}{positional}{argument}{options}");
     if help {
         println!("{usage}\n\n{about}");
         if project {
@@ -169,6 +175,9 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
         }
     }
     argv.extend(params.iter().map(|s| s.to_string()));
+    if empty {
+        argv.push("--empty".to_owned());
+    }
     Ok(Some(argv))
 }
 
@@ -191,7 +200,7 @@ fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> 
         ),
         "init" => (
             " <directory>",
-            "Create a new directory with the daily_sales demo.",
+            "Create a new directory with the daily_sales demo. Use --empty for a Git-ready project without pipelines.",
             " ./sales-demo",
         ),
         "local" => (

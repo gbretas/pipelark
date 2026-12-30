@@ -692,15 +692,15 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             return Ok(());
         }
     }
-    let usage = "Usage: pipelark local | pipelark init PROJECT | pipelark <inspect|status|history|agent-config|mcp> PROJECT | pipelark serve PROJECT | pipelark sync PROJECT BRANCH | pipelark <plan|run> PROJECT PIPELINE";
+    let usage = "Usage: pipelark local | pipelark init PROJECT [--empty] | pipelark <inspect|status|history|agent-config|mcp> PROJECT | pipelark serve PROJECT | pipelark sync PROJECT BRANCH | pipelark <plan|run> PROJECT PIPELINE";
     if matches!(args.as_slice(),[cmd] if cmd=="--help" || cmd=="-h") {
         println!("{usage}");
         return Ok(());
     }
-    if let [cmd, root] = args.as_slice()
+    if let [cmd, root, options @ ..] = args.as_slice()
         && cmd == "init"
     {
-        return studio::init(std::path::Path::new(root));
+        return studio::init(std::path::Path::new(root), options == ["--empty"]);
     }
     if let [cmd, root] = args.as_slice()
         && cmd == "inspect"

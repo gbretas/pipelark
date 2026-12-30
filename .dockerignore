@@ -21,3 +21,4 @@ deploy/**
 !deploy/worker-entry.py
 !deploy/worker-sshd.conf
 !alerts.py
+!src/project.gitignore

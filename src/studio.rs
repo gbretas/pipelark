@@ -583,13 +583,26 @@ pub async fn serve(project: Project) -> Result<()> {
     Ok(())
 }
 
-pub fn init(root: &std::path::Path) -> Result<()> {
+pub fn init(root: &std::path::Path, empty: bool) -> Result<()> {
     ensure!(
         !root.try_exists()? && !root.is_symlink(),
         "Choose a new project directory"
     );
     fs::create_dir(root).context("Cannot create project directory")?;
     fs::write(root.join("metadata.yaml"), "project_type: standalone\n")?;
+    if empty {
+        fs::create_dir(root.join("pipelines"))?;
+        fs::write(
+            root.join("pipelines/.gitignore"),
+            "# Keep this directory in Git before the first pipeline is created.\n",
+        )?;
+        fs::write(root.join(".gitignore"), include_str!("project.gitignore"))?;
+        eprintln!(
+            "Created an empty project. Open with pipelark serve '{}'",
+            root.display()
+        );
+        return Ok(());
+    }
     for folder in ["pipelines/daily_sales", "data_loaders", "transformers"] {
         fs::create_dir_all(root.join(folder))?;
     }
