@@ -125,6 +125,20 @@ If a query or commit fails, the worker attempts a rollback, discards the
 connection and stops. It never replays the SQL. If the connection drops
 during a commit, check the database before retrying the run.
 
+### Rotating a mounted database password
+
+With native SQL blocks, each new worker reads the file mapped by
+`PIPELARK_SECRET_FILES`. Keep the alias and path stable. Replace the file
+atomically and verify a new connection from the executor. Changing the
+password while a run is active can leave its existing session able to write.
+
+For immediate revocation, pause new starts, isolate the previous writer
+and verify that its database sessions and outstanding jobs have stopped.
+Check committed output before resuming. With `reuse` enabled, a terminated
+session can fail the next block after an earlier block committed.
+[Review the schedule hold](teams.md#queue-limits-and-recovery) before
+retrying any missing work.
+
 ## Private DNS, TLS and timeouts
 
 Use a private database hostname that resolves from the worker and matches the
