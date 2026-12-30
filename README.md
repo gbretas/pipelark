@@ -247,6 +247,22 @@ The [default Docker build](docs/deployment.md) also runs natively.
 > operator. Blocks run with your OS permissions. Cancelling a run stops the
 > worker but cannot undo external writes. See [Security](SECURITY.md).
 
+## Start an empty project
+
+With the CLI on your `PATH`, choose a directory that does not exist yet.
+
+```sh
+pipelark init my-pipelines --empty
+cd my-pipelines
+git init -b main
+git add .gitignore metadata.yaml pipelines/.gitignore
+git commit -m "chore: initialize empty pipeline project"
+```
+
+Open it locally with `pipelark dev`. The project has no pipelines or
+schedules. See the [CLI guide](docs/cli.md#start-an-empty-project) before
+connecting a private remote.
+
 ## Try a four-block pipeline
 
 From a second terminal in the Pipelark checkout, create a demo in a new
