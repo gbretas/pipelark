@@ -52,6 +52,28 @@ Restore the previous known-good release and configuration. Confirm the
 last successful partition directly at the destination before re-enabling
 exactly one scheduler. Never infer that a failed worker made no writes.
 
+## Native Docker images at d23dfa0
+
+Both Linux ARM64 targets built from the repository Dockerfile reported
+`0.1.0-beta.10` with the native runtime and no importable `mage_ai`.
+The [executor exercise](../tests/stress_workers.py) passed 20 scenarios,
+including 16 SSH executions with four clients and a fresh session after
+an exception. The [Git exercise](../tests/stress_git_ssh.py) verified key
+rotation, rejected writes, a successful push followed by a failed fetch,
+resynchronization without another push and source rollback.
+
+With the Studio image, [PostgreSQL recovery](../tests/stress_recovery.py)
+restored events and permissions in 0.25 seconds and accepted one new
+partition. This measures a small local restore, excluding incident detection,
+operator response and downstream reconciliation.
+
+Using these binaries with the updated Compose configuration, all eight
+combinations of MCP operate, admin and write switches were rendered with
+Compose and passed to isolated Studio containers. Studio inspection and
+MCP tool discovery agreed on operations and editing. Studio exposed admin
+only with both operate and admin enabled. This check covered single-operator
+configuration, not team authorization or an upgrade of a running service.
+
 ## SQL session rotation at d23dfa0
 
 On Linux ARM64, a native SQL pipeline used two writes separated by a
