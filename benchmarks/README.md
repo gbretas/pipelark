@@ -101,8 +101,8 @@ production datasets, other database transactions or external services.
 
 ## CSV to SQLite
 
-[orders.py](orders.py) uses the published macOS ARM64 Beta 3 executable
-(`0d171f0`) and Mage AI 0.9.78 on the same M4 Pro and Python 3.11.18
+[orders.py](orders.py) used a local macOS ARM64 release build
+(`8dbfe6a`, identical source tree to `db46863`) and Mage AI 0.9.78 on the same M4 Pro and Python 3.11.18
 environment as above, with pandas 2.3.3 and SQLite 3.53.1. From the
 repository root, pass the absolute path to the installed binary.
 
@@ -261,8 +261,8 @@ pandas 2.3.3. No Mage installation, credentials or existing server is needed.
 PIPELARK_BIN=/path/to/pipelark python3 -B benchmarks/studio.py
 ```
 
-The [recorded run](studio-results.txt) used the published Beta 8 Apple
-Silicon binary on an M4 Pro and Python 3.11.18. One Studio process listened
+The [recorded run](studio-results.txt) used the same `8dbfe6a` release
+build on an M4 Pro and Python 3.11.18. One Studio process listened
 on an ephemeral loopback port. The script generated a million orders once
 and reused the [CSV to SQLite](#csv-to-sqlite) blocks. Each run started
 a Python worker, imported pandas, loaded the CSV, grouped sales and missing
@@ -275,10 +275,10 @@ Each row measures elapsed milliseconds from immediately before submitting
 
 | Client | Statistic | Accepted | Database closed | Terminal history visible |
 | --- | --- | ---: | ---: | ---: |
-| Studio CLI | Median | 4.21 | 370.52 | 404.67 |
-| Studio CLI | P95 | 4.52 | 398.84 | 439.35 |
-| HTTP MCP | Median | 0.46 | 374.37 | 409.16 |
-| HTTP MCP | P95 | 0.50 | 402.13 | 435.52 |
+| Studio CLI | Median | 4.51 | 381.32 | 419.36 |
+| Studio CLI | P95 | 4.71 | 401.86 | 438.27 |
+| HTTP MCP | Median | 0.49 | 378.10 | 413.79 |
+| HTTP MCP | P95 | 0.52 | 403.17 | 444.04 |
 
 The CLI column includes starting a client process. MCP sends one direct
 HTTP tool call using a new connection. It excludes agent inference, SDK
