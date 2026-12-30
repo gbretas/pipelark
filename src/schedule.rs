@@ -463,7 +463,7 @@ impl Store {
         project: &Project,
         runs: &Runs,
         id: &str,
-        previous: &crate::storage::ScheduledSlots,
+        previous: &crate::storage::LatestMinutes,
     ) -> Result<()> {
         if !runs.can_start(id) {
             return Ok(());
@@ -503,9 +503,10 @@ impl Store {
                 state.entries.get_mut(id).unwrap().queue = before;
                 return Err(error);
             }
-            if previous.contains(&(id.to_owned(), minute)) {
+            // FIFO dispatch cannot normally go backwards, even if retention removed the exact slot.
+            if let Some(latest) = previous.get(id).filter(|&&seen| minute <= seen) {
                 eprintln!(
-                    "History already contains {id} at minute {minute}. Review the destination before releasing the queue."
+                    "Restored minute {minute} for {id} is at or before recorded minute {latest}. Review the destination before releasing the queue."
                 );
                 return Ok(());
             }
@@ -546,7 +547,7 @@ impl Store {
     pub async fn watch(self, project: Project, runs: Runs) {
         // One snapshot per scheduler lifetime. Normal admissions use the persisted queue.
         let previous = loop {
-            match crate::storage::scheduled_since(
+            match crate::storage::latest_minutes_since(
                 &project.workspace,
                 now_seconds() / 60 - WINDOW_MINUTES,
             )
