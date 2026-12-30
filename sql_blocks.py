@@ -164,15 +164,16 @@ def _sql_runner(driver, value, statement, sessions=None, alias=None):
         if value != ':memory:' and not Path(value).is_absolute():
             raise ValueError('Expected an absolute SQLite path or :memory:')
 
-        def connect():
-            db = sqlite3.connect(value)
+        def connect(open_db=sqlite3.connect):
+            db = open_db(value)
             try:
                 if value != ':memory:':
                     # Sync the journal deletion as well as the database pages.
                     db.execute('PRAGMA synchronous=EXTRA').close()
                 return db
             except BaseException:
-                db.close()
+                with suppress(Exception):
+                    db.close()
                 raise
     elif driver == 'postgresql':
         import psycopg

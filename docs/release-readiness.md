@@ -487,6 +487,21 @@ The API interval measures local VM restart, excluding operator review.
 The host remained powered. These observations do not establish a recovery
 objective for physical failures, cloud volumes or network filesystems.
 
+In three additional trials, the schedule and SQLite destination used
+separate virtual disks. The first restart omitted the destination disk.
+The unresolved start held the schedule, rejected a manual run and left
+the mount point empty. After reattaching the original disk and rebooting,
+the first partition was present once. Review released only the next minute.
+The hold came from the retained schedule state. It does not detect a missing
+mount on an otherwise healthy schedule.
+
+A separate Linux ext4 guest measured the cost of opening a connection,
+inserting and committing, then closing it. Median time per transaction
+increased from 0.403 to 0.524 ms for one row and from 0.752 to 0.873 ms
+for 1,000 rows. Each adapter ran one warm-up and seven measured rounds of
+100 transactions per size, alternating order. Batch counts and sums matched.
+These timings exclude scheduling and worker startup.
+
 ## Export failure after commit
 
 On [4bc770a](https://github.com/gbretas/pipelark/commit/4bc770a),
