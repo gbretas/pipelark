@@ -33,6 +33,18 @@ default deployment needs no external Docker network or database service.
    private. The default target includes Python, Git and the native worker.
    Install extra block dependencies in a derived image.
 
+### Enable MCP controls in Compose
+
+The default MCP session is read-only. For a trusted agent to run pipelines
+and manage schedules, set `PIPELARK_MCP_OPERATE=1` in the Compose `.env`.
+Source editing requires its own `PIPELARK_MCP_WRITE=1` switch. Team permissions
+still apply. Only single-operator installations can add `PIPELARK_MCP_ADMIN=1`
+alongside live controls for Git refresh, SSH identities and alert destinations.
+
+Check the shell environment for overrides before starting Compose. After
+draining active runs, use `docker compose up -d pipelark` to apply changed
+settings and reconnect the agent. See [MCP permissions](agents.md).
+
 ### Choose an image target
 
 | Target | Contents |
