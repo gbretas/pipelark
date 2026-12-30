@@ -99,6 +99,22 @@ These probes measure database availability only. The drill kept the
 same host and volumes, with no in-flight writes at restart. It does not
 establish a recovery time for host loss or a cross-database transaction.
 
+### MySQL interruption during a scheduled run
+
+On the same Linux build, a scheduled Python block inserted into InnoDB
+without a unique key. The lab restarted MySQL while the session was open,
+first before commit and then in a separate run after commit. PostgreSQL
+history reported a failed run in both cases. The first write disappeared.
+The second remained visible with the original partition.
+
+With `hold_on_failure` enabled, the [review hold](teams.md#queue-limits-and-recovery)
+survived a Studio restart and blocked manual starts via the MCP bridge.
+After destination inspection and HTTP MCP acknowledgement, only the next
+minute ran. The tables contained one and two deliveries respectively.
+Acknowledgement skipped the uncommitted minute. Recovering its missing
+output requires a separate backfill. Neither trial interrupted the commit
+request itself.
+
 ## Recovery and migration checks at 8dbfe6a
 
 A clean archive built offline with locked dependencies on macOS ARM64.
