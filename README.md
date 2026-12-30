@@ -19,7 +19,7 @@ Start with read-only access. Enable editing and execution separately.
 Pipelark checks permissions, rejects stale edits and holds interrupted
 scheduled runs for review before later starts can proceed.
 
-[Quickstart](#quickstart) · [Benchmarks](#cli-benchmarks) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) ·
+[Quickstart](#quickstart) · [Benchmarks](#cli-benchmarks) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) · [Sign-in](docs/authentication.md) ·
 [Webhooks](docs/webhooks.md) · [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) · [AWS Fargate](docs/ecs.md) ·
 [Coming from Mage](#coming-from-mage)
 
