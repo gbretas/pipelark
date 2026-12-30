@@ -1,0 +1,81 @@
+# Trigger a pipeline by webhook
+
+Pipe Studio can accept an authenticated, empty HTTP POST for a specific
+pipeline. The route is absent by default and in recovery mode. The scheduler
+role has no HTTP listener.
+
+## Enable on a trusted controller
+
+1. Configure [team access](teams.md). Create a separate sender identity
+   with only `view` and `run` grants on the intended pipeline IDs in this
+   environment. Mount the policy outside the project, set
+   `PIPELARK_ACCESS_FILE` and `PIPELARK_ENVIRONMENT`, and store only the
+   token digest in the policy. Have the sender read the bearer token from
+   its secret manager at delivery time.
+2. Create a private, persistent directory outside the checkout. Dedicate it
+   to one project and environment. The Studio service account needs read
+   and write access. Use a filesystem supporting exclusive file creation
+   and directory sync. Preserve it across updates, restores and restarts.
+3. Set both variables on the controller and restart Studio. A partial
+   configuration or missing access policy prevents normal startup.
+
+```sh
+export PIPELARK_WEBHOOK_PIPELINES=daily_sales,weekly_sales
+export PIPELARK_WEBHOOK_DIR=/var/lib/pipelark/webhook-claims
+```
+
+Keep Studio private. Expose only the required webhook paths to the sender
+through a TLS proxy with rate limits. Preserve the Studio loopback Host
+header (for example `127.0.0.1:7788`). The bearer has regular Studio run
+permissions, so exposing other routes could allow manual starts outside
+webhook deduplication. Restrict access to the backing controller.
+
+## Request
+
+Send a stable, unique event ID for each logical delivery. Reuse it for
+every retry, including after a timeout. Each ID accepts 1–128 ASCII
+letters, digits, periods, underscores, colons or hyphens. Namespace IDs
+by producer when several senders share a pipeline. Keep secrets out of
+IDs and redact authorization headers in proxy logs.
+
+```http
+POST /api/webhooks/daily_sales HTTP/1.1
+Host: 127.0.0.1:7788
+Authorization: Bearer <sender-token>
+X-Pipelark: webhook
+Idempotency-Key: billing.batch-123
+Content-Length: 0
+
+```
+
+In Git mode also send `X-Pipelark-Revision` with the full approved active
+commit SHA. Omit it for local projects. Cookies and payloads are rejected.
+The run inherits the same defaults, permissions, concurrency limits and
+review holds as a manual Studio start. Disable any overlapping external
+or time-based trigger before enabling a sender. Pausing a time-based
+schedule alone does not disable manual starts or webhooks.
+
+## Delivery and recovery
+
+- **202** returns the pipeline, partition and revision. Save this receipt
+  and check History for the terminal outcome.
+- **409** with `Event already claimed` means an earlier request reserved
+  the ID. Reconcile History and destination receipts before taking action.
+  A different conflict can indicate an active run or a schedule hold.
+- **429** means capacity is busy. Back off and retry with the same ID.
+  Webhook events do not enter the time-based schedule backlog.
+- **412** means the expected revision differs. Review the new revision.
+  For other failures, investigate before retrying with the same ID.
+
+The controller persists one claim per pipeline and event ID before
+dispatch. A rejected admission can release the claim. An interruption
+between claim and dispatch can leave an unexecuted claim. Even a
+successful start can leave a partially written destination. Never issue
+a fresh ID merely to bypass a previous claim.
+
+Each claim uses one file named after the SHA-256 digest of the pipeline
+ID, a zero byte and the event ID. Claims have no automatic expiry.
+Monitor available inodes and retain claims for the full replay horizon.
+If claim storage is lost or rolled back, keep delivery disabled until
+you reconcile it with the sender and destination. Use idempotent writes
+at the destination as well.
