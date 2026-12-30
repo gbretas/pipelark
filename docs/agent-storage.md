@@ -109,9 +109,9 @@ unless you enable [per-project cleanup](history.md). Back up the table separatel
 ## Optional services
 
 The `cache` profile adds Redis on `127.0.0.1:16379`. The `analytics` profile
-adds ClickHouse HTTP on `127.0.0.1:18123` with user `pipelark`. Pipelark
-currently uses neither service. Any cache client, analytics schema or event
-export must be supplied separately.
+adds ClickHouse HTTP on `127.0.0.1:18123` with user `pipelark`. Redis is available for your own clients. The optional
+[terminal event exporter](#export-terminal-events-to-clickhouse) runs separately
+from Studio.
 
 The example creates both secrets once and enables both profiles. To skip a
 service, omit the commands for its file and the corresponding `--profile` flag.
@@ -130,6 +130,81 @@ service, omit the commands for its file and the corresponding `--profile` flag.
 docker compose -p pipelark-agents -f deploy/compose.agents.yaml \
   --profile cache --profile analytics up -d
 ```
+
+## Export terminal events to ClickHouse
+
+Use this opt-in integration for run analytics on PostgreSQL 14+ history.
+It captures new completed, failed and cancelled runs. It does not invoke
+Mage callbacks, export block outputs, infer row counts or backfill old runs.
+Keep custom business actions on the original runner until reconciled.
+
+1. Apply [terminal-outbox.sql](../deploy/terminal-outbox.sql) after
+   `events.sql` as the trusted history owner. Keep the public schema
+   restricted to trusted creators. Create a separate login for the exporter
+   and grant it only the following queue permissions. Replace `sales-dev`
+   with the exact `PIPELARK_PROJECT_ID` of the writer. Use different project
+   IDs for different environments.
+
+   ```sql
+   GRANT USAGE ON SCHEMA public TO pipelark_export;
+   GRANT SELECT, DELETE ON public.pipelark_terminal_outbox TO pipelark_export;
+   INSERT INTO public.pipelark_export_projects (project) VALUES ('sales-dev');
+   ```
+
+   A trigger inserts the pending event in the history transaction. A queue
+   write error therefore fails the history insert. History cleanup does not
+   delete pending events. Keep the queue and project selection in backups.
+
+2. Apply [terminal-clickhouse.sql](../deploy/terminal-clickhouse.sql) in the
+   default database of a dedicated ClickHouse account. Grant the exporter
+   SELECT and INSERT on `pipelark_terminal_events`. Use a single destination
+   with read-after-write consistency. Every enabled project in this history
+   database goes to that destination. Do not mix tenants.
+
+3. Run the [exporter](../scripts/export_terminal.py) with Python 3.11 and
+   Psycopg 3 on a trusted host. Keep its environment and files separate
+   from all workers. The PostgreSQL service must use a direct connection
+   or session pooling for the advisory lock. The example assumes an existing
+   libpq service and a private password file. Use HTTPS outside loopback.
+
+   ```sh
+   export PIPELARK_EXPORT_PG_SERVICE=pipelark_export
+   export PIPELARK_CLICKHOUSE_URL=http://127.0.0.1:18123
+   export PIPELARK_CLICKHOUSE_USER=pipelark_export
+   export PIPELARK_CLICKHOUSE_PASSWORD_FILE=/run/secrets/export_password
+   python3 scripts/export_terminal.py --limit 100
+   ```
+
+4. Schedule that command with one supervisor. Alert on nonzero exits and
+   on growth in the number or age of pending events. There is no automatic
+   expiry. Monitor available disk space on both databases.
+
+   ```sql
+   SELECT count(*), min(queued_at) FROM public.pipelark_terminal_outbox;
+   ```
+
+The exporter checks the full payload for the project, pipeline and partition
+before sending it and again before removing the pending item. A restart
+can confirm a previous insert even after ClickHouse's deduplication window
+expires. A conflicting payload stops the batch. Inspect the indicated queue
+row and the destination before retrying. Do not discard pending items to
+clear an alert. This is at-least-once delivery. Concurrent writers outside
+the advisory lock, replication lag and independent restores need separate
+reconciliation. Read the logical result with `FINAL`.
+
+```sql
+SELECT event_id, JSONExtractString(payload, 'project') AS project,
+       JSONExtractString(payload, 'event', 'pipeline') AS pipeline,
+       JSONExtractString(payload, 'event', 'state') AS state
+FROM pipelark_terminal_events FINAL LIMIT 20;
+```
+
+For rollback, pause writers, remove the project from
+`public.pipelark_export_projects`, drain its pending rows and stop the
+exporter when no projects remain. Preserve both tables for reconciliation.
+The trigger can remain installed with an empty project list. A worker
+sample marked `before` is partial. Confirm actual writes at the destination
+even if the last event indicates failure or cancellation.
 
 ## Stop and resume
 

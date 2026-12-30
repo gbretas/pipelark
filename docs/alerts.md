@@ -36,6 +36,10 @@ need. These notices do not run callback code, capture custom snapshots
 or recreate a Slack thread. Keep the original schedule paused during
 a handover and check for overlapping team notifications.
 
+For a durable copy of run metadata, see the optional
+[PostgreSQL to ClickHouse exporter](agent-storage.md#export-terminal-events-to-clickhouse).
+Keep notification delivery and business callbacks separate from analytics.
+
 ## Configure delivery
 
 1. Save the JSON below in a private directory outside the workspace and
