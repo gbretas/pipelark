@@ -463,6 +463,45 @@ The [CI run](https://github.com/gbretas/pipelark/actions/runs/52575191234)
 and [commit check](https://github.com/gbretas/pipelark/actions/runs/52575191304)
 are separate from the local recovery and browser exercises.
 
+## Abrupt guest shutdown during a SQLite export
+
+A disposable ARM64 Linux VM ran a scheduled loader, native SQL insert and
+delayed transformer. SQLite, the schedule and history shared an ext4 virtual
+disk with writeback caching. The deliveries table had no uniqueness constraint.
+As soon as a second connection read the inserted partition and scheduled
+minute, the host killed the VM process. A fresh guest booted the same disk.
+Each trial started with a new disk and two queued minutes.
+
+- With [20e32c6](https://github.com/gbretas/pipelark/commit/20e32c6b13a7df0caee9a86828f07d9194ef1859)
+  and the default DELETE journal, all three restarts passed SQLite integrity
+  checks but lost the visible row. The schedule held for review in each trial.
+- With the [native SQLite change](connections.md#sqlite-commit-durability)
+  on that base, all three restarts retained the first row. The schedule API
+  responded 0.35–0.36 seconds after interruption. Studio, CLI and MCP agreed
+  on one start without an outcome. Automatic and manual starts stayed blocked.
+  Acknowledging the wrong minute failed. After verifying the row and
+  acknowledging its minute, only the following minute ran. Each trial ended
+  with two distinct deliveries and a completed second run.
+
+The API interval measures local VM restart, excluding operator review.
+The host remained powered. These observations do not establish a recovery
+objective for physical failures, cloud volumes or network filesystems.
+
+In three additional trials, the schedule and SQLite destination used
+separate virtual disks. The first restart omitted the destination disk.
+The unresolved start held the schedule, rejected a manual run and left
+the mount point empty. After reattaching the original disk and rebooting,
+the first partition was present once. Review released only the next minute.
+The hold came from the retained schedule state. It does not detect a missing
+mount on an otherwise healthy schedule.
+
+A separate Linux ext4 guest measured the cost of opening a connection,
+inserting and committing, then closing it. Median time per transaction
+increased from 0.403 to 0.524 ms for one row and from 0.752 to 0.873 ms
+for 1,000 rows. Each adapter ran one warm-up and seven measured rounds of
+100 transactions per size, alternating order. Batch counts and sums matched.
+These timings exclude scheduling and worker startup.
+
 ## Export failure after commit
 
 On [4bc770a](https://github.com/gbretas/pipelark/commit/4bc770a),

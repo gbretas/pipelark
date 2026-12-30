@@ -45,6 +45,7 @@ def transfer(env):
 
 
 def transactions(env):
+    assert prepare('PRAGMA synchronous')([], {}) == [{'synchronous': 3}]
     prepare('CREATE TABLE items (id INTEGER PRIMARY KEY)')([], {})
     write = prepare('INSERT INTO items VALUES (:id)')
     conflict = prepare('INSERT OR FAIL INTO items VALUES (:id), (0)')

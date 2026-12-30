@@ -40,6 +40,19 @@ Keep credentials out of Git, block files, run variables and the alias map.
 Use `serve PROJECT` for a configured workspace. The isolated `local` command
 clears inherited connection settings. Run history has [separate storage](agent-storage.md).
 
+## SQLite commit durability
+
+Native SQL blocks using a file-backed `sqlite` alias set
+[`synchronous=EXTRA`](https://www.sqlite.org/pragma.html#pragma_synchronous)
+on each connection. With a DELETE journal, SQLite also syncs the directory
+after removing the journal. This can increase write latency. The adapter
+leaves the journal mode unchanged. In WAL mode EXTRA behaves like FULL.
+
+Python blocks opening their own connections and SQLAlchemy users control
+their own settings. After an interruption, [check the destination](reconciliation.md#before-replaying-a-write)
+before releasing a scheduled minute. A durable commit can still lack a
+corresponding completion event.
+
 ## Check connectivity from Studio
 
 In a single-operator deployment, open **Settings → Connections**. The list
