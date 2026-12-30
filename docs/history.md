@@ -5,6 +5,20 @@ use two slots. The oldest retained event can be an outcome without its start.
 Events contain run metadata such as the pipeline, partition, revision and
 timings. Parameters, outputs and logs stay out of history.
 
+Set **Schedule name** in Pipe Studio or pass `schedule_name` in the settings
+for `schedules.set` through the CLI or MCP. Use a public label of up to 96
+characters. Omit it to keep the current value or send an empty string to clear
+it. Scheduled starts capture the name at admission, including queued starts.
+Renaming leaves earlier events unchanged. Manual runs and unnamed schedules
+have a null name. Older records can omit it. Use the pipeline and partition
+to identify a run because names can repeat.
+
+Upgrade all controllers before naming schedules. Older controllers reject
+unknown settings. Before rolling back, clear the names with the current
+version, read the settings back and confirm `schedule_name` is absent.
+Preserve the latest queue and its hidden minute records. Restoring an older
+queue to remove names risks replaying deliveries.
+
 | Environment variable | Where to set it | Default |
 | --- | --- | --- |
 | `PIPELARK_HISTORY_MAX_EVENTS` | Every local file writer | Keep 1,000 events |

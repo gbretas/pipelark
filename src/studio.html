@@ -712,6 +712,9 @@ pipelark dev --cwd sales-demo</textarea>
   <form id="scheduleForm">
     <div class="row spread"><h2 id="scheduleTitle">Schedule</h2><label class="row"><input id="enabled" type="checkbox"> Active</label></div>
     <p id="scheduleInfo"></p>
+    <label for="scheduleName">Schedule name (optional)</label>
+    <input id="scheduleName" maxlength="96" placeholder="Daily sales close">
+    <small>Shown in run history and reports. Keep credentials out of this field.</small>
     <label class="row"><input id="holdOnFailure" type="checkbox"> Require review after failure or cancellation</label>
     <small>Hold later starts until you check the destination and confirm review. Applies to scheduled runs.</small>
     <label for="repeatKind">Repeat</label>
@@ -2303,6 +2306,7 @@ $('scheduleEdit').onclick = () => {
   updateRepeatFields();
   $('scheduleInfo').textContent = current.uuid + ' · ' + zone;
   $('enabled').checked = schedule.enabled;
+  $('scheduleName').value = schedule.schedule_name ?? '';
   $('holdOnFailure').checked = schedule.hold_on_failure === true;
   $('defaults').value = JSON.stringify(schedule.parameters, null, 2);
   $('scheduleError').textContent = '';
@@ -2335,8 +2339,8 @@ async function saveSchedule(next) {
   $('saveSchedule').disabled = $('scheduleToggle').disabled = true;
   try {
     ++scheduleRequest;
-    const {enabled, times, days, calendar, parameters, revision, acknowledge_minute, hold_on_failure} = next;
-    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, calendar, parameters, revision, acknowledge_minute, hold_on_failure, expected_pending:clearsQueue ? pendingStarts : []}));
+    const {enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure} = next;
+    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure, expected_pending:clearsQueue ? pendingStarts : []}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);
@@ -2360,7 +2364,7 @@ $('scheduleForm').onsubmit = event => {
   const days = calendar ? [] : weekdays.map((_,i) => i).filter(i => $('weekdays').children[i].getAttribute('aria-pressed') === 'true');
   if (!calendar && times.length && !days.length) { $('scheduleError').textContent = 'Choose at least one day.'; return; }
   if ($('enabled').checked && !times.length) { $('scheduleError').textContent = 'Add a start time.'; return; }
-  saveSchedule({...schedule,enabled:$('enabled').checked,hold_on_failure:$('holdOnFailure').checked,times,days,calendar,parameters});
+  saveSchedule({...schedule,schedule_name:$('scheduleName').value.trim(),enabled:$('enabled').checked,hold_on_failure:$('holdOnFailure').checked,times,days,calendar,parameters});
 };
 
 function switchTab(history) {
@@ -2453,6 +2457,7 @@ async function loadHistory() {
         ...(event.schedule_delay_ms != null ? {'Start delay':duration(event.schedule_delay_ms)} : {}),
         ...(event.schedule_elapsed_ms != null && event.state !== 'running' ?
           {'From scheduled time':duration(event.schedule_elapsed_ms)} : {}),
+        ...(event.schedule_name ? {Schedule:event.schedule_name} : {}),
         ...(event.scheduled_minute != null ? {'Scheduled for':new Date(event.scheduled_minute * 60000).toISOString()} : {}),
         ...(event.worker_usage ? {
           'Worker CPU':event.worker_usage.cpu_ms + ' ms',

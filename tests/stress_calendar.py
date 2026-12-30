@@ -12,6 +12,8 @@ with TemporaryDirectory() as tmp:
     with server(home, 'write', config=config) as (cli, mcp, bridge):
         saved = cli('schedules.get', pipeline)['settings']
         saved.update(days=[], times=['09:05'], enabled=False)
+        cli('schedules.set', pipeline, input=dict(saved, schedule_name='A'*97), fail=True)
+        saved['schedule_name'] = 'Fechamento diário'
         for rule in [dict(kind='monthly', day=0), dict(kind='monthly', day=32),
                      dict(kind='interval', every=0, start='2028-02-29'),
                      dict(kind='interval', every=2, start='2027-02-29')]:
@@ -44,6 +46,7 @@ with TemporaryDirectory() as tmp:
                 assert events == mcp('runs.history')['events'] == bridge('runs.history')['events']
                 assert events[0]['started_ms'] == events[1]['started_ms']
                 for e in events:
+                    assert e['schedule_name'] == 'Fechamento diário'
                     assert e['schedule_delay_ms'] == e['started_ms'] - minute * 60000 >= 180000
                     assert e['schedule_elapsed_ms'] == e['schedule_delay_ms'] + e['duration_ms']
     state.write_bytes(snapshot)
@@ -52,13 +55,18 @@ with TemporaryDirectory() as tmp:
         report = mcp('schedules.get', pipeline)
         assert report['queue']['pending'] == []
         cli('runs.start', pipeline, fail=True)
-        bridge('schedules.set', pipeline, input=dict(report['settings'], acknowledge_minute=minute))
+        bridge('schedules.set', pipeline, input=dict(report['settings'], acknowledge_minute=minute, schedule_name='Morning'))
         assert cli('schedules.get', pipeline)['queue']['last_uncertain'] is None
+        assert cli('schedules.get', pipeline)['settings']['schedule_name'] == 'Morning'
         assert mcp('runs.history')['events'] == events
+        current = cli('schedules.get', pipeline)['settings']
+        mcp('schedules.set', pipeline, input=dict(current, schedule_name=''))
+        assert 'schedule_name' not in bridge('schedules.get', pipeline)['settings']
+        assert 'schedule_name' not in json.loads(state.read_text())[pipeline]
     history, = (home / '.local/state/pipelark/history').glob('*.json')
     legacy = json.loads(history.read_text())
     for event in legacy:
-        for key in ('started_ms', 'schedule_delay_ms', 'schedule_elapsed_ms', 'worker_usage'):
+        for key in ('schedule_name', 'started_ms', 'schedule_delay_ms', 'schedule_elapsed_ms', 'worker_usage'):
             del event[key]
     history.write_text(json.dumps(legacy))
     state.write_bytes(snapshot)
@@ -66,7 +74,7 @@ with TemporaryDirectory() as tmp:
         wait(lambda: cli('schedules.get', pipeline)['queue']['review_minute'] == minute)
         restored = bridge('runs.history')['events']
         assert len(restored) == 2 and restored[0]['partition'] == events[0]['partition']
-        assert all(e['started_ms'] is None and e['schedule_elapsed_ms'] is None
+        assert all(e['schedule_name'] is None and e['started_ms'] is None and e['schedule_elapsed_ms'] is None
                    and e['schedule_delay_ms'] is None and e['worker_usage'] is None for e in restored)
     with server(home, 'write', restore=True, config=dict(config, PIPELARK_HISTORY_MAX_EVENTS='1')) as (cli, mcp, _):
         cli('pipelines.create', 'other')
@@ -79,6 +87,13 @@ with TemporaryDirectory() as tmp:
         wait(lambda: mcp('schedules.get', pipeline)['queue']['review_minute'] == minute)
         bridge('runs.start', pipeline, fail=True)
         assert cli('runs.history')['events'] == remaining
+        settings = cli('schedules.get', pipeline)['settings']
+        cli('schedules.set', pipeline, input=dict(settings, acknowledge_minute=minute))
+        bridge('runs.start', pipeline)
+        wait(lambda: cli('runs.status', pipeline).get('state') == 'completed')
+        manual = [e for e in mcp('runs.history')['events'] if e['pipeline'] == pipeline]
+        assert len(manual) == 2 and all(e['schedule_name'] is None for e in manual)
+    print('PASS schedule names survive renaming and stay off manual runs')
     print('PASS queue-only restore after retention removed both scheduled events')
     print('PASS legacy history preserves replay protection without inventing timings')
     print('PASS restored schedule held and released without a second partition')

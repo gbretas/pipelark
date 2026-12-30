@@ -57,6 +57,8 @@ pub struct Schedule {
     expected_pending: Option<VecDeque<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold_on_failure: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schedule_name: Option<String>,
     enabled: bool,
     times: Vec<String>,
     days: Vec<i32>,
@@ -392,13 +394,19 @@ impl Store {
         eprintln!("Cannot clear scheduled start for {id} at minute {minute}. Check History");
     }
 
-    pub fn defaults(&self, id: &str) -> (Map<String, Value>, bool) {
+    pub fn defaults(&self, id: &str) -> (Map<String, Value>, bool, Option<String>) {
         self.state
             .lock()
             .unwrap()
             .entries
             .get(id)
-            .map(|s| (s.parameters.clone(), s.hold_on_failure.unwrap_or(false)))
+            .map(|s| {
+                (
+                    s.parameters.clone(),
+                    s.hold_on_failure.unwrap_or(false),
+                    s.schedule_name.clone(),
+                )
+            })
             .unwrap_or_default()
     }
     #[cfg(unix)]
@@ -622,8 +630,24 @@ pub async fn settings(
         if s.revision != current.revision {
             return (StatusCode::CONFLICT, "Schedule changed. Reopen settings.").into_response();
         }
+        s.schedule_name = s
+            .schedule_name
+            .or_else(|| current.schedule_name.clone())
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        if s.schedule_name
+            .as_ref()
+            .is_some_and(|name| name.chars().count() > 96 || name.chars().any(char::is_control))
+        {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Use a single line of up to 96 characters for the schedule name.",
+            )
+                .into_response();
+        }
         if crate::studio::recovery()
             && (!current.enabled
+                || s.schedule_name != current.schedule_name
                 || s.acknowledge_minute.is_some()
                 || s.times != current.times
                 || s.days != current.days
