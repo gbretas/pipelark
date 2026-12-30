@@ -357,6 +357,29 @@ ref prevents startup. Do not fetch a newer branch to bypass that check.
 PIPELARK_ROLE=recovery pipelark dev --cwd /srv/pipelines
 ```
 
+For Docker Compose, use the current repository Compose file. Older files
+can silently drop the recovery setting. With the old writer stopped and
+the restored project and schedule directory mounted, verify the rendered
+role **before** starting a replacement. This example requires Python 3.
+Keep `PIPELARK_ROLE=recovery` in the replacement's private Compose environment
+until inspection is complete, including across container recreation.
+
+```sh
+export PIPELARK_ROLE=recovery
+docker compose config --format json | python3 -c '
+import json, sys
+env = json.load(sys.stdin)["services"]["pipelark"]["environment"]
+if env.get("PIPELARK_ROLE") != "recovery":
+    sys.exit("Recovery role missing. Do not start this controller.")
+' && docker compose up -d --no-build pipelark
+```
+
+Run the commands below with `docker compose exec pipelark` as a prefix
+inside Compose. If the last possible start is known, configure the fixed
+[review cutoff](teams.md#queue-limits-and-recovery) in the replacement
+environment before returning to normal scheduling. Never derive it from
+the restore time. The cutoff alone does not block manual starts.
+
 From a second terminal, confirm the controller role before making changes.
 
 ```sh

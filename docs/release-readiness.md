@@ -52,6 +52,26 @@ Restore the previous known-good release and configuration. Confirm the
 last successful partition directly at the destination before re-enabling
 exactly one scheduler. Never infer that a failed worker made no writes.
 
+## Compose recovery exercise
+
+With the Compose recovery settings forwarded and the native Studio image
+built from `d23dfa0`, four separate Linux ARM64 containers used loopback
+only. The source processed one pending minute and appended its partition
+to a separate synthetic destination. The source container was removed.
+
+- A replacement restored the post-run backup and returned the exact history
+  with the schedule still enabled. No additional row appeared.
+- Another replacement restored the pre-run backup in recovery mode. It
+  retained the pending minute and rejected a manual start.
+- A combined controller restored the same old backup with the review cutoff
+  set to the original minute. It held that minute until the first partition
+  was matched to the destination and acknowledged via MCP. A manual start
+  for the second batch left exactly two rows, one per batch.
+
+The backups were taken with Studio stopped. The containers shared one
+Docker host. This does not measure host failover, live snapshot consistency
+or fencing of a surviving writer.
+
 ## Native Docker images at d23dfa0
 
 Both Linux ARM64 targets built from the repository Dockerfile reported
