@@ -213,7 +213,7 @@ before starting the first remote block. Beta 8 binaries lack this protection.
 
 **[Download the Beta 10 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.10)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
-[Upgrading to Beta 10?](docs/install.md#upgrading-to-beta-10) Check for the newly reserved `pipelark_scheduled_minute` parameter before resuming schedules.
+Building the Beta 11 candidate from source? Read the [upgrade and rollback notes](docs/install.md#upgrading-to-beta-11) before resuming schedules.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
 To build from source on macOS or Linux, use Git, stable Rust, a C compiler and Python 3.11.

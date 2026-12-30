@@ -27,6 +27,21 @@ required GLIBC_2.39 and could not run on Debian Bookworm. Use the
 [project Dockerfile](../Dockerfile) to build the Debian-based images or
 build from source on the target system.
 
+## Upgrading to Beta 11
+
+Beta 11 adds native [Studio sign-in](authentication.md), personal MCP keys,
+OAuth, calendar schedules and recovery holds. Native sign-in is for an
+editor-only deployment. Keep execution and webhook admission separate.
+
+1. Complete the [Beta 10 migration](#upgrading-to-beta-10) if coming from an
+   older version. Pause schedules, drain writes and record the last committed
+   destination partition before replacing a controller.
+2. Preserve the entire schedule directory including hidden files, history,
+   queue, Git revision and configuration. Back up the identity directory with
+   Studio stopped. Never point two active schedulers at the same workload.
+3. Inspect held minutes and reconcile destination writes before resuming.
+   Follow the [rollback checklist](release-readiness.md#rollback) if needed.
+
 ## Upgrading to Beta 10
 
 1. Pause schedules and drain active runs. Save the project revision, history,
