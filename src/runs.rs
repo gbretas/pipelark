@@ -8,7 +8,7 @@ use axum::{
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::{fs, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf};
 use tempfile::NamedTempFile;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
 
@@ -38,7 +38,7 @@ struct Live(PathBuf);
 impl Live {
     fn write(path: &std::path::Path, value: &impl Serialize) -> anyhow::Result<()> {
         let file = NamedTempFile::new_in(path.parent().unwrap())?;
-        serde_json::to_writer(file.as_file(), value)?;
+        file.as_file().write_all(&serde_json::to_vec(value)?)?;
         file.persist(path)?;
         Ok(())
     }
