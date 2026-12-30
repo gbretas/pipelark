@@ -789,6 +789,12 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             Ok(())
         }
         [cmd, _, id] if cmd == "run" || cmd == "plan" => {
+            let locks = if cmd == "run" {
+                ensure!(!studio::recovery(), "Recovery mode blocks starts");
+                schedule::Store::cli_locks(&project, id)?
+            } else {
+                Vec::new()
+            };
             let revision = project.revision().await?;
             if cmd == "plan" && json_plan {
                 println!("{}", control::graph(&revision.project, id)?);
@@ -805,13 +811,12 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                 }
                 return Ok(());
             }
-            ensure!(!studio::recovery(), "Recovery mode blocks starts");
             project
                 .execute(
                     id,
                     blocks,
                     RunInput {
-                        locks: &[],
+                        locks: &locks,
                         started_ms: runs::now(),
                         started: std::time::Instant::now(),
                         partition: &partition(),

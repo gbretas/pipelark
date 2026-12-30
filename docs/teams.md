@@ -302,8 +302,11 @@ later scheduled and Studio starts for that pipeline across restarts.
 
 Restore history access and check the destination before acknowledging the
 minute. Acknowledgement skips the held minute. Arrange a separate backfill
-only if the destination shows a missing delivery. Direct CLI runs bypass
-the Studio queue and must be coordinated separately.
+only if the destination shows a missing delivery. Direct CLI runs that use the same
+`PIPELARK_SCHEDULE_FILE` respect the review hold and share the per-pipeline
+lock with Studio. They do not consume queued minutes or inherit team
+permissions. Without that shared file and working filesystem locks, the
+CLI cannot see the hold. Coordinate independent writers separately.
 
 The startup check covers the 24-hour catch-up window. A missing file counts as
 empty history. Expired events, a different workspace identity or restoring

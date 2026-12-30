@@ -7,7 +7,7 @@ import os
 import subprocess
 import time
 
-BIN = Path(__file__).resolve().parents[1] / 'target/release/pipelark'
+BIN = Path(os.environ.get('PIPELARK_BIN', Path(__file__).resolve().parents[1] / 'target/release/pipelark')).resolve()
 
 
 def exercise(home):
