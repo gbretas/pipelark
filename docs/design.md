@@ -15,6 +15,54 @@ The interface should support that decision even when no AI agent is connected.
    selection and actions. Pair it with text. Inspect empty, live, failed,
    held and read-only states at narrow and wide widths.
 
+## Working in the graph
+
+Drag a block to move it. Drag empty space to pan. Arrow keys follow
+execution order, Enter opens the focused block and Shift + arrow keys
+move it. **Arrange blocks** also has directional buttons for the selected
+block and **Reset layout**. Screen readers announce each block’s inputs.
+Moving a block changes its position in this view only. Reloading the plan
+or switching between horizontal and vertical layouts restores the automatic
+positions. **Order** always shows the planner’s sequence.
+
+## Reading a run
+
+- **Logs** follows the latest partition for the selected pipeline. Filter
+  by block or turn off **Follow** to read earlier entries. Studio polls
+  status every second during execution and keeps up to 500 events in the
+  tab. It can recover completed block timings from the current snapshot.
+  Intermediate attempts between polls can be missed. Worker output and
+  credentials do not belong in the log. The Mage editor panel also shows
+  progress, attempts and elapsed time.
+- **Schedule** shows the next five matching wall times and a browsable
+  month. **Preview upcoming dates** uses the edited rule before saving.
+  Weekdays, monthly dates, month ends and anchored intervals use the
+  scheduler’s civil calendar. A missing day skips that month. Clock changes
+  can skip or repeat a time. A preview never releases a hold or reserves
+  a start. Pending starts remain listed separately in UTC.
+- **Compare runs** appears in **History** and **Run overview** when two
+  finished runs of one pipeline are available. The dialog keeps that
+  snapshot while the overview updates. B is compared with A by block ID,
+  including blocks added or removed between revisions. Missing measurements
+  stay blank or show a dash. [History](history.md) excludes output rows.
+  Enter audited counts for the same batch under **Compare delivered rows**
+  to calculate a difference locally. Switching runs or closing the dialog
+  clears those counts. Matching counts alone cannot establish data parity.
+
+## Assessing a Mage project
+
+Open **Migrate from Mage** on a copy of the project. The assistant lists
+visible pipelines for the selected runtime. Where Studio permits local
+native source checks, include the saved files to see block findings and
+declared exporters. Other workspaces get a plan-only assessment. A trigger
+file is a reminder to check the original schedule in Mage.
+
+Use **Download JSON** to keep the report, its limitations and the manual
+cutover checklist. The report includes pipeline and block IDs. Keep it
+with the project’s private migration records. The assistant never runs
+blocks or switches schedulers. Follow the [reconciliation guide](reconciliation.md)
+before replaying a write or transferring schedule ownership.
+
 ## Why this matters for migrations
 
 A [Mage scheduler report](https://github.com/mage-ai/mage-ai/issues/5621)

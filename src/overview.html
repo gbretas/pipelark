@@ -105,6 +105,31 @@
 #overviewMessage { display:grid; gap:4px }
 #overviewMessage strong { color:var(--ink); font-size:14px; font-weight:600 }
 #overviewClear { margin-top:4px }
+#compareRuns { margin-left:auto }
+#compareDialog { width:min(780px,96vw); max-width:96vw; font-variant-numeric:tabular-nums }
+#compareChoices, #rowCounts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:16px 0 }
+#compareChoices label:first-child { grid-column:1/-1 }
+#compareDialog :is(select,input) { display:block; width:100%; margin-top:5px; padding:9px; border-radius:var(--radius); border:1px solid var(--line); color:var(--ink); background:var(--bg); font:12px var(--mono) }
+#comparison { overflow:auto; margin:12px 0 }
+#comparison table { width:100%; border-collapse:collapse; table-layout:fixed; font-size:12px }
+#comparison :is(td,th) { text-align:left; padding:9px; border-bottom:1px solid var(--edge); overflow-wrap:anywhere; vertical-align:top }
+#comparison th { color:var(--soft); font-weight:550 }
+#comparison thead { background:var(--surface) }
+#comparison td { font-family:var(--mono) }
+#comparison .stage-label { color:var(--teal); padding-top:18px }
+#comparison .slower { color:var(--amber) }
+#comparison .faster { color:var(--teal) }
+#comparison small { display:block; font:11px/1.4 var(--mono) }
+#compareDialog summary { color:var(--soft); font-size:13px }
+#compareDialog details { margin:12px 0; padding:12px; border-radius:var(--radius); background:var(--surface) }
+#compareDialog details p { margin:8px 0 }
+#compareChange, #rowDelta { display:block; font-size:13px; overflow-wrap:anywhere }
+@media (max-width:560px) {
+  #compareDialog { padding:14px }
+  #compareChoices { grid-template-columns:minmax(0,1fr) }
+  #comparison :is(td,th) { padding:8px 4px; font-size:11px }
+  #compareRuns { margin-left:0 }
+}
 @media (max-width:800px) {
   #overviewDialog .overview-grid { grid-template-columns:minmax(0,1.1fr) 88px minmax(0,1fr) 76px 100px; gap:8px }
   #overviewList .overview-duration .overview-track { display:none }
@@ -180,6 +205,7 @@
     <section id="overviewLive" aria-labelledby="overviewActive"></section>
     <div class="row spread overview-heading">
       <h3>Recent history</h3>
+      <button id="compareRuns" type="button" aria-haspopup="dialog" hidden>Compare runs</button>
       <small id="overviewWindow">Up to 50 recent events</small>
     </div>
     <div id="overviewError" class="notice" role="alert"></div>
@@ -209,7 +235,145 @@
     </div>
   </div>
 </dialog>
+<dialog id="compareDialog" aria-labelledby="compareTitle">
+  <header class="row spread">
+    <h2 id="compareTitle">Compare runs</h2>
+    <button class="icon" id="closeCompare" aria-label="Close comparison"><svg aria-hidden="true"><use href="#close"/></svg></button>
+  </header>
+  <div id="compareChoices">
+    <label>Pipeline<select id="comparePipeline"></select></label>
+    <label>A · Baseline<select id="baseline"></select></label>
+    <label>B · Comparison<select id="candidate"></select></label>
+  </div>
+  <strong id="compareChange" role="status"></strong>
+  <div id="comparison"></div>
+  <small>Times use your local clock. A dash means no measurement was recorded. Worker samples taken before a block are partial.</small>
+  <details id="compareRows">
+    <summary>Compare delivered rows</summary>
+    <p>Run history excludes output data. Enter verified row counts for the same batch from each destination audit. Counts stay in this dialog.</p>
+    <div id="rowCounts">
+      <label>A · Rows<input type="number" step="1" min="0" autocomplete="off"></label>
+      <label>B · Rows<input type="number" step="1" min="0" autocomplete="off"></label>
+    </div>
+    <output id="rowDelta"></output>
+  </details>
+</dialog>
 <script>
+function comparisonGroups(events) {
+  const groups = new Map();
+  for (const event of events) {
+    if (!['completed','cancelled','failed'].includes(event.state) || !Number.isFinite(event.duration_ms)) continue;
+    if (!groups.has(event.pipeline)) groups.set(event.pipeline, []);
+    groups.get(event.pipeline).push(event);
+  }
+  for (const [name,rows] of groups) if (rows.length < 2) groups.delete(name);
+  return groups;
+}
+function compareRuns(groups, selected = current?.uuid) {
+  const dialog = $('compareDialog'), pipeline = $('comparePipeline');
+  const left = $('baseline'), right = $('candidate');
+  const counts = [...$('rowCounts').querySelectorAll('input')];
+  function clearCounts() {
+    for (const input of counts) input.value = '';
+    $('rowDelta').textContent = '';
+  }
+  function difference(a, b, format) {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return '—';
+    if (a === b) return 'No change';
+    const delta = Math.abs(b-a), sign = b > a ? '+' : '−';
+    return sign + format(delta) + (a ? ' (' + sign + (delta*100/a).toFixed(1) + '%)' : '');
+  }
+  $('rowCounts').oninput = () => {
+    const [a,b] = counts.map(input => input.valueAsNumber);
+    $('rowDelta').textContent = counts.some(input => !input.validity.valid) ? 'Use whole, nonnegative counts.'
+      : difference(a,b,n => n.toLocaleString('en') + ' rows');
+  };
+  function draw() {
+    clearCounts();
+    const rows = groups.get(pipeline.value);
+    const a = rows[left.selectedIndex], b = rows[right.selectedIndex];
+    const delta = difference(a.duration_ms,b.duration_ms,duration);
+    $('compareChange').textContent = 'Duration · ' + delta + ' from baseline';
+    const table = element('table');
+    table.setAttribute('aria-label','Run comparison for ' + pipeline.value);
+    const header = table.createTHead().insertRow();
+    for (const name of ['Metric','A','B','B − A']) header.append(element('th','',name));
+    const body = table.createTBody();
+    function row(name,x,y,delta = '') {
+      const tr = body.insertRow();
+      const metric = element('th','',name);
+      metric.scope = 'row';
+      tr.append(metric);
+      for (const value of [x,y,delta]) tr.insertCell().append(value ?? '—');
+      return tr;
+    }
+    function timing(name,x,y,comparable = true) {
+      const format = ms => Number.isFinite(ms) ? duration(ms) : '—';
+      const tr = row(name,format(x),format(y),comparable ? difference(x,y,duration) : '—');
+      if (comparable && Number.isFinite(x) && Number.isFinite(y) && x !== y) tr.lastChild.className = y > x ? 'slower' : 'faster';
+      return tr;
+    }
+    row('Result',label(a.state),label(b.state),a.state === b.state ? '' : 'Changed');
+    timing('Duration',a.duration_ms,b.duration_ms);
+    row('Completed',a.completed,b.completed,difference(a.completed,b.completed,String));
+    row('Attempts',a.attempts,b.attempts,difference(a.attempts,b.attempts,String));
+    row('Last block',a.block,b.block);
+    row('Revision',short(a.revision),short(b.revision),a.revision && b.revision && a.revision !== b.revision ? 'Changed' : '');
+    row('Partition',a.partition,b.partition);
+    const scheduleText = e => e.scheduled_minute == null ? null
+      : [e.schedule_name,new Date(e.scheduled_minute*60000).toLocaleString('en')].filter(Boolean).join(' · ');
+    if (a.scheduled_minute != null || b.scheduled_minute != null) {
+      row('Scheduled for',scheduleText(a),scheduleText(b));
+      timing('Start delay',a.schedule_delay_ms,b.schedule_delay_ms);
+    }
+    if (a.worker_usage || b.worker_usage) {
+      const rss = e => e.worker_usage?.peak_rss_bytes;
+      const mib = bytes => Number.isFinite(bytes) ? (bytes/1048576).toFixed(1) + ' MiB' : '—';
+      const comparable = a.worker_usage?.phase === b.worker_usage?.phase;
+      row('Worker sample',a.worker_usage?.phase,b.worker_usage?.phase,comparable ? '' : 'Not comparable');
+      timing('CPU',a.worker_usage?.cpu_ms,b.worker_usage?.cpu_ms,comparable);
+      row('Peak RSS',mib(rss(a)),mib(rss(b)),comparable ? difference(rss(a),rss(b),mib) : '—');
+    }
+    const stages = e => new Map((e.blocks || []).map((name,i) => [name,{ms:e.stage_ms?.[i],
+      state:i < e.completed ? 'Completed' : e.stage_ms?.[i] != null ? label(e.state) : 'Skipped'}]));
+    const before = stages(a), after = stages(b);
+    const title = element('th','stage-label','Blocks · Matched by ID');
+    title.colSpan = 4;
+    body.insertRow().append(title);
+    for (const name of new Set([...before.keys(),...after.keys()])) {
+      const x = before.get(name), y = after.get(name);
+      const tr = timing(name,x?.ms,y?.ms);
+      tr.cells[1].append(element('small','',x?.state || 'Not listed'));
+      tr.cells[2].append(element('small','',y?.state || 'Not listed'));
+      if (!x || !y) tr.cells[3].textContent = !before.size || !after.size ? '—' : !x ? 'Added' : 'Removed';
+    }
+    if (!before.size && !after.size) row('No block timings',null,null);
+    $('comparison').replaceChildren(table);
+  }
+  function loadChoices() {
+    const rows = groups.get(pipeline.value);
+    for (const select of [left,right]) {
+      select.replaceChildren(...rows.map(e => new Option(new Date(e.timestamp_ms).toLocaleString('en') +
+        ' · ' + label(e.state) + ' · ' + e.partition,e.partition)));
+      select.onchange = () => {
+        const other = select === left ? right : left;
+        if (select.value === other.value) other.selectedIndex = select.selectedIndex ? 0 : 1;
+        draw();
+      };
+    }
+    left.selectedIndex = 1;
+    draw();
+  }
+  pipeline.replaceChildren(...Array.from(groups.keys(), name => new Option(name,name)));
+  if (groups.has(selected)) pipeline.value = selected;
+  pipeline.onchange = loadChoices;
+  loadChoices();
+  $('compareRows').open = false;
+  $('closeCompare').onclick = () => dialog.close();
+  dialog.onclose = clearCounts;
+  dialog.showModal();
+  dialog.scrollTop = 0;
+}
 ;(() => {
   const opener = $('openOverview'), dialog = $('overviewDialog'), refresh = $('overviewRefresh');
   const search = $('overviewSearch'), filters = $('overviewStats').querySelectorAll('button');
@@ -404,6 +568,9 @@
   function render() {
     const term = search.value.trim().toLowerCase();
     const history = runs.filter(r => r.state !== 'started' || !entries.has(key(r)));
+    const groups = comparisonGroups(history);
+    $('compareRuns').hidden = !groups.size;
+    $('compareRuns').onclick = () => compareRuns(groups);
     const matches = history.filter(r => [r.pipeline, r.partition || '', r.schedule_name || '', r.block || '', ...(r.blocks || [])].some(s => s.toLowerCase().includes(term)));
     for (const button of filters) {
       const count = matches.filter(r => !button.value || r.state === button.value).length;
@@ -537,6 +704,7 @@
     liveStatus.classList.remove('review');
     liveStatus.textContent = 'Checking active runs…';
     $('overviewWindow').textContent = 'Up to 50 recent events';
+    $('compareRuns').hidden = true;
     $('overviewError').textContent = $('overviewLiveError').textContent = $('overviewStopError').textContent = '';
     $('overviewData').hidden = clear.hidden = true;
     empty.hidden = false;

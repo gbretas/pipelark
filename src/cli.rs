@@ -17,6 +17,11 @@ Projects
 Pipelines and runs
   pipelines list         Inspect pipeline IDs and planning support
   pipelines check        Check native plans and block sources offline
+  pipelines dry-run <id>  Preview execution and write risks
+  pipelines inspector <id>  Analyze measured run history
+  pipelines revisions <id>  List Git changes
+  pipelines snapshot <id> <block> <sha>  Read historical source
+  pipelines restore <id> <block> <sha> <expected_sha>  Publish a new commit
   pipelines plan <id>    Show block order and dependencies
   pipelines show <id> <block>  Read source as JSON
   pipelines edit <id> <block>  Save JSON from stdin or publish to Git
@@ -44,6 +49,9 @@ const PIPELINES: &str = "Usage: pipelark pipelines <command> [--cwd <directory>]
 
   check [--json]   Check native plans and sources without running blocks
   list [--json]    Inspect pipeline IDs and planning support
+  dry-run | inspector | revisions <id>  Preview, analyze or review history
+  snapshot <id> <block> <sha>  Compare source
+  restore <id> <block> <sha> <expected_sha>  Publish a restoration
   plan <id> [--json] Show dependencies without running blocks
   show <id> <block>  Read source and revision
   edit <id> <block>  Save original, code and revision from JSON stdin
@@ -114,7 +122,12 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
             println!("{page}");
             return Ok(None);
         }
-        ["pipelines", cmd @ ("show" | "edit"), rest @ ..] => (*cmd, rest),
+        [
+            "pipelines",
+            cmd
+            @ ("show" | "edit" | "inspector" | "dry-run" | "revisions" | "snapshot" | "restore"),
+            rest @ ..,
+        ] => (*cmd, rest),
         ["pipelines", "check", rest @ ..] => ("check", rest),
         ["pipelines", "list", rest @ ..] => ("inspect", rest),
         ["pipelines", "plan", rest @ ..] => ("plan", rest),
@@ -132,7 +145,19 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
     let project = !matches!(command, "local" | "init");
     let supports_json = matches!(
         command,
-        "inspect" | "check" | "plan" | "history" | "status" | "show" | "edit" | "agent-config"
+        "dry-run"
+            | "inspector"
+            | "revisions"
+            | "snapshot"
+            | "restore"
+            | "inspect"
+            | "check"
+            | "plan"
+            | "history"
+            | "status"
+            | "show"
+            | "edit"
+            | "agent-config"
     );
     let positional = if project && !grouped {
         " [project]"
@@ -217,6 +242,27 @@ fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> 
             "",
             "List pipeline IDs and planning support without running blocks.",
             " --json",
+        ),
+        "dry-run" => (
+            " <id>",
+            "Preview dependencies and write risks without running blocks.",
+            " daily_sales",
+        ),
+        "inspector" => (" <id>", "Analyze terminal run history.", " daily_sales"),
+        "revisions" => (
+            " <id>",
+            "List Git revisions touching this pipeline.",
+            " daily_sales",
+        ),
+        "snapshot" => (
+            " <id> <block> <sha>",
+            "Compare historical block source.",
+            " daily_sales revenue SHA",
+        ),
+        "restore" => (
+            " <id> <block> <sha> <expected_sha>",
+            "Publish a reviewed past version as a new commit.",
+            " daily_sales revenue OLD CURRENT",
         ),
         "plan" => (
             " <id>",

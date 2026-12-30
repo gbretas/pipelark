@@ -1,20 +1,10 @@
-use crate::source::{self, output};
+use crate::source::{self, file_git as git, output};
 use anyhow::{Context, Result, ensure};
 use std::{
     io::{Seek, Write},
     path::Path,
 };
 use tokio::process::Command;
-
-fn git(root: &Path) -> Command {
-    let mut cmd = source::git(root);
-    cmd.env_remove("GIT_INDEX_FILE").args([
-        "--no-optional-locks",
-        "--no-replace-objects",
-        "--literal-pathspecs",
-    ]);
-    cmd
-}
 
 async fn check_base(root: &Path, branch: &str, base: &str) -> Result<()> {
     let checked = output(
@@ -86,6 +76,24 @@ async fn blob(root: &Path, contents: &str, write: bool) -> Result<String> {
     output(&mut cmd, "block hashing").await
 }
 
+pub async fn restore(
+    project: &crate::Project,
+    id: &str,
+    uuid: &str,
+    revision: &str,
+    expected_revision: &str,
+    access: Option<&crate::access::Access>,
+) -> Result<serde_json::Value> {
+    ensure!(crate::studio::git_write(), "Git publishing is disabled");
+    ensure!(
+        source::valid_commit(expected_revision),
+        "Supply the complete current revision from the block comparison"
+    );
+    let edit =
+        source::historical_edit(project, id, uuid, revision, Some(expected_revision)).await?;
+    crate::studio::save(project, id, uuid, edit, access).await
+}
+
 pub async fn push(
     project: &crate::Project,
     branch: &str,
@@ -98,20 +106,7 @@ pub async fn push(
     check_base(root, branch, base).await?;
 
     let path = relative.to_str().context("Invalid block path")?;
-    let entry = output(
-        git(root).args(["ls-tree", "-z", base, "--", path]),
-        "block lookup",
-    )
-    .await?;
-    let (info, name) = entry
-        .strip_suffix('\0')
-        .and_then(|entry| entry.split_once('\t'))
-        .context("Block is not tracked in the accepted revision")?;
-    let (mode, oid) = info.split_once(" blob ").context("Expected a Git blob")?;
-    ensure!(
-        name == path && matches!(mode, "100644" | "100755"),
-        "Expected one tracked regular block file"
-    );
+    let (mode, oid) = source::tracked_block(root, base, path).await?;
     ensure!(
         blob(root, original, false).await? == oid,
         "The original block differs from its raw Git blob. Check for checkout filters."
@@ -124,7 +119,7 @@ pub async fn push(
         project,
         branch,
         base,
-        &[(mode, path, code)],
+        &[(&mode, path, code)],
         "chore: update pipeline block",
     )
     .await

@@ -270,3 +270,18 @@ PY
 ```
 
 </details>
+
+## Review a pipeline without running it
+
+Pass one of these objects to Code Mode's `execute` tool. Omit `code` and
+replace the pipeline ID with one visible to your account.
+
+```json
+{"pipeline":"daily_sales","report":"dry-run"}
+{"pipeline":"daily_sales","report":"inspector","hourly_rate":0.5}
+{"pipeline":"daily_sales","report":"revisions"}
+```
+
+The [static preview](dry-run.md) cannot prove that a block has no side effects.
+The [Inspector](inspector.md) uses visible history and an optional cost per
+hour in your chosen currency. Revision history requires Git mode.

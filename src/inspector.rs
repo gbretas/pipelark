@@ -1,0 +1,194 @@
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Default, Serialize)]
+struct Timing {
+    samples: usize,
+    total_ms: Option<u64>,
+    mean_ms: Option<f64>,
+    p50_ms: Option<u64>,
+    p95_ms: Option<u64>,
+    max_ms: Option<u64>,
+}
+
+fn summarize(mut times: Vec<u64>) -> Timing {
+    let samples = times.len();
+    if samples == 0 {
+        return Timing::default();
+    }
+    times.sort_unstable();
+    let total_ms = times.iter().copied().try_fold(0, u64::checked_add);
+    let percentile = |p: usize| times[(samples * p).div_ceil(100) - 1];
+    Timing {
+        samples,
+        total_ms,
+        mean_ms: total_ms.map(|total| total as f64 / samples as f64),
+        p50_ms: Some(percentile(50)),
+        p95_ms: Some(percentile(95)),
+        max_ms: times.last().copied(),
+    }
+}
+
+#[derive(Serialize)]
+struct Stage<'a> {
+    block: &'a str,
+    #[serde(flatten)]
+    timing: Timing,
+    share_pct: Option<f64>,
+}
+
+fn estimate_cost(rate: Option<f64>, total_ms: Option<u64>, limitations: &mut Vec<&str>) -> Value {
+    let Some(rate) = rate else {
+        return Value::Null;
+    };
+    if !rate.is_finite() || rate < 0.0 {
+        limitations.push("The hourly rate must be finite and nonnegative.");
+        return Value::Null;
+    }
+    let Some(ms) = total_ms else {
+        return Value::Null;
+    };
+    let estimate = ms as f64 / 3_600_000.0 * rate;
+    if !estimate.is_finite() {
+        limitations.push("The estimated cost exceeds the numeric range.");
+        return Value::Null;
+    }
+    limitations.push("The estimate covers measured run time only. It excludes idle capacity and separate service charges.");
+    json!({"hourly_rate": rate, "estimated_total": estimate})
+}
+
+/// The caller authorizes the pipeline and supplies its visible history window.
+pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Value {
+    let events = history.as_array().or_else(|| history["events"].as_array());
+    let mut seen = HashSet::new();
+    let (mut completed, mut failed, mut cancelled) = (0_usize, 0, 0);
+    let mut durations = Vec::new();
+    let mut delayed = 0_usize;
+    let mut stages = BTreeMap::<&str, Vec<u64>>::new();
+    let mut stage_ms = 0_u128;
+    let mut runs_with_stages = 0_usize;
+    let mut cpu = Vec::new();
+    let mut peak_rss_bytes = None;
+    let mut before_samples = 0_usize;
+
+    for event in events.into_iter().flatten() {
+        if event["pipeline"] != pipeline {
+            continue;
+        }
+        let count = match event["state"].as_str() {
+            Some("completed") => &mut completed,
+            Some("failed") => &mut failed,
+            Some("cancelled") => &mut cancelled,
+            _ => continue,
+        };
+        if let Some(id) = event["partition"].as_str()
+            && !seen.insert(id)
+        {
+            continue;
+        }
+        *count += 1;
+        if let Some(ms) = event["duration_ms"].as_u64() {
+            durations.push(ms);
+            if event["schedule_delay_ms"]
+                .as_u64()
+                .is_some_and(|delay| delay > ms)
+            {
+                delayed += 1;
+            }
+        }
+        let usage = &event["worker_usage"];
+        if let (Some(ms), Some(bytes), Some(phase @ ("before" | "after"))) = (
+            usage["cpu_ms"].as_u64(),
+            usage["peak_rss_bytes"].as_u64(),
+            usage["phase"].as_str(),
+        ) {
+            cpu.push(ms);
+            peak_rss_bytes = peak_rss_bytes.max(Some(bytes));
+            before_samples += usize::from(phase == "before");
+        }
+        if let (Some(blocks), Some(times)) =
+            (event["blocks"].as_array(), event["stage_ms"].as_array())
+        {
+            let mut timed = false;
+            for (block, time) in blocks.iter().zip(times) {
+                if let (Some(id), Some(ms)) = (block.as_str(), time.as_u64())
+                    && !id.is_empty()
+                {
+                    stages.entry(id).or_default().push(ms);
+                    stage_ms += u128::from(ms);
+                    timed = true;
+                }
+            }
+            runs_with_stages += usize::from(timed);
+        }
+    }
+
+    let runs = completed + failed + cancelled;
+    let duration = summarize(durations);
+    let mut bottlenecks = Vec::new();
+    for (block, times) in stages {
+        let timing = summarize(times);
+        let share_pct = timing
+            .total_ms
+            .filter(|_| stage_ms > 0)
+            .map(|ms| 100.0 * ms as f64 / stage_ms as f64);
+        bottlenecks.push(Stage {
+            block,
+            timing,
+            share_pct,
+        });
+    }
+    bottlenecks.sort_by_key(|stage| std::cmp::Reverse(stage.timing.total_ms));
+
+    let mut suggestions = Vec::new();
+    let mut limitations =
+        vec!["Only visible terminal runs are included. The history window can span revisions."];
+    if events.is_none() {
+        limitations.push("History is unavailable.");
+    } else if runs == 0 {
+        limitations.push("No terminal runs for this pipeline in the visible window.");
+    }
+    if duration.samples < runs {
+        limitations.push("Some runs have no duration. Timing and cost cover only measured runs.");
+    }
+    if runs_with_stages < runs {
+        limitations.push("Some runs have no recorded stage timings.");
+    }
+    if cpu.len() < runs {
+        limitations.push("Some runs have no worker sample.");
+    }
+    if !cpu.is_empty() {
+        limitations.push("Worker checkpoints cover the Python process only. CPU and memory cannot be attributed to blocks.");
+    }
+    if failed + cancelled > 0 {
+        limitations.push("Failed and cancelled runs can include a partial final stage.");
+        suggestions.push(
+            "Check the worker and destination for incomplete runs before retrying writes."
+                .to_owned(),
+        );
+    }
+    if delayed > 0 {
+        let unit = if delayed == 1 { "run" } else { "runs" };
+        suggestions.push(format!(
+            "Start delay exceeded run time in {delayed} scheduled {unit}. Check scheduler downtime and available capacity."
+        ));
+    }
+    if let Some(first) = bottlenecks.first()
+        && let Some(share) = first.share_pct
+    {
+        suggestions.push(format!(
+            "Profile input handling and computation in {}. It accounts for {share:.1}% of recorded stage time.",
+            first.block
+        ));
+    }
+
+    let cost = estimate_cost(hourly_rate, duration.total_ms, &mut limitations);
+    json!({
+        "pipeline": pipeline, "history_available": events.is_some(),
+        "runs": runs, "completed": completed, "failed": failed, "cancelled": cancelled,
+        "duration": duration, "runs_with_stages": runs_with_stages, "bottlenecks": bottlenecks,
+        "worker_usage": {"cpu": summarize(cpu), "peak_rss_bytes": peak_rss_bytes, "before_samples": before_samples},
+        "cost": cost, "suggestions": suggestions, "limitations": limitations
+    })
+}

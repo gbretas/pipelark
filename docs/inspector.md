@@ -1,0 +1,68 @@
+# Pipeline Inspector
+
+Use the Inspector to find where a pipeline spent time in its visible
+[run history](history.md). It reads recorded events without running blocks,
+loading pipeline code or contacting a billing service.
+
+## Read the report
+
+1. Check `history_available` and `runs`. A window with no results says
+   nothing about older runs or writes made by an interrupted worker.
+2. Compare `duration.p50_ms` and `duration.p95_ms` with the number of
+   measured runs in `duration.samples`. With fewer than 20 measurements,
+   P95 is the largest observed value.
+3. Look at `bottlenecks` in descending order of total stage time. Compare
+   each block's `samples` and `mean_ms` before deciding what to optimize.
+   A frequently executed block can accumulate more time than a slower
+   block that runs less often.
+4. Review `suggestions` and `limitations`. If the delay from a scheduled
+   minute to admission exceeded the run duration, check downtime, polling
+   and capacity. History cannot separate those causes. After a failure or
+   cancellation, [check the destination](reconciliation.md) before retrying.
+
+## What the numbers cover
+
+`runs` is the sum of `completed`, `failed` and `cancelled` for the selected
+pipeline. A start alone contributes no timing or cost. For each partition,
+the newest terminal event wins. One window can include several Git revisions.
+
+| Field | Measurement |
+| --- | --- |
+| `duration` | Elapsed run time from `duration_ms`, including failed and cancelled runs. Schedule delay is separate. |
+| `runs_with_stages` | Runs with at least one recorded block and timing pair. |
+| `bottlenecks[].block` | Block UUID paired with `stage_ms` by position in each event's own `blocks` array. Matching UUIDs are grouped across runs. |
+| `bottlenecks[].share_pct` | The block's share of all measured stage time. Worker startup and other time outside stages are excluded. The share is null when all stage times are zero. |
+| `worker_usage.cpu` | One cumulative CPU checkpoint per sampled Python worker, in milliseconds. |
+| `worker_usage.peak_rss_bytes` | Largest reported process peak across sampled workers. |
+| `worker_usage.before_samples` | Number of checkpoints captured before a block, which can miss its entire execution. |
+
+Run, block and CPU summaries report `samples`, `total_ms`, `mean_ms`,
+`p50_ms`, `p95_ms` and `max_ms`. Percentiles use nearest rank. Missing
+measurements are skipped. With no samples the count is zero and the
+measurements are null. A recorded zero is a valid observation.
+
+The final timed stage can be partial on failure or cancellation. Skipped
+blocks contribute no samples. [Worker checkpoints](agents.md#observe-runs)
+include startup and earlier blocks but exclude subprocesses and the
+controller. They cannot assign CPU or memory to individual blocks.
+
+## Estimate cost
+
+Supply a finite, nonnegative `hourly_rate` per hour of run time in your
+chosen currency. The report returns that rate and computes
+`cost.estimated_total = duration.total_ms / 3600000 × hourly_rate`.
+Without a rate or measured duration, `cost` is null.
+
+The estimate covers measured run time in this window only. Concurrent
+runs each contribute their full duration. Time between runs, billing
+increments, storage, data transfer and separate services are excluded.
+Compare with actual billing before changing capacity.
+
+## Reuse the analyzer
+
+Call `inspector::analyze(&history, pipeline, hourly_rate)` with a newest-first
+`events` object or the event array itself. The caller must check
+[view access](teams.md) and supply only authorized history. The analyzer
+filters by exact pipeline ID and does no I/O. Propagate storage errors or
+pass JSON null for unavailable history. An empty array means a successful
+read with no visible events.

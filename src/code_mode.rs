@@ -56,6 +56,21 @@ pub fn tools(studio: bool) -> Value {
         input["properties"]["partition"] = json!({"type":"string"});
         input["properties"]["revision"] = json!({"type":["string","null"]});
     }
+    let input = &mut schema["tools"][1]["inputSchema"];
+    input.as_object_mut().unwrap().remove("required");
+    if input.get("oneOf").is_none() {
+        input["oneOf"] = json!([{"required":["code"]}]);
+    }
+    input["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"required":["pipeline","report"]}));
+    input["properties"]["report"] =
+        json!({"type":"string","enum":["dry-run","inspector","revisions"]});
+    input["properties"]["hourly_rate"] = json!({"type":"number","minimum":0});
+    if writable() {
+        input["properties"]["at"] = json!({"type":"string"});
+    }
     schema
 }
 
@@ -126,13 +141,14 @@ pub async fn call(
         );
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
         let mut fields = vec![
+            "execute({pipeline,report}) for dry-run (static), revisions (Git) or inspector (terminal runs, optional hourly_rate).",
             "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?, edit?, publish?, run?, schedule?}>",
             "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, worker_usage?: {cpu_ms, peak_rss_bytes, phase} | null, timestamp_ms, started_ms, schedule_name?: string | null, scheduled_minute, schedule_delay_ms, schedule_elapsed_ms, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. Schedule delay measures time from the due minute to admission. Schedule elapsed includes run duration. A running event alone does not confirm a live worker. Match the partition in Studio runs.active when available and check the worker and destination before retrying an unconfirmed run.",
             "status: {history_available, runtime, role, version, branch, revision, last_event, history_backend, sync_required, mcp_write, git_write, block_limit_seconds}",
             "plan: null or {pipeline, revision, executor, toolchains, blocks: Array<{uuid, kind, language, extension, upstream, timeout, output?: {policy, consumers, suggestion: {policy, reason, basis, read_only, flat_dataframe_with_retention_pressure}}}>}. Supply pipeline to execute.",
         ];
         if writable() {
-            fields.push("execute({pipeline,block}) reads {original,revision}. execute({pipeline,block,edit:{original,revision,code}}) saves or pushes to Git. Requires edit and Git publish privileges.");
+            fields.push("execute({pipeline,block}) reads {original,revision}. Add at (historical SHA) to compare versions. execute({pipeline,block,edit:{original,revision,code}}) saves or pushes to Git. Requires edit and Git publish privileges.");
         }
         if runs.is_some() && operations::operate() {
             fields.push("action: execute({action, pipeline?, input?, parameters?, revision?, partition?}) separately from JavaScript");
@@ -146,6 +162,31 @@ pub async fn call(
         ));
     }
     ensure!(params["name"] == "execute", "Unknown Code Mode tool");
+    if let Some(report) = args.get("report") {
+        ensure!(
+            args.as_object()
+                .unwrap()
+                .keys()
+                .all(|k| matches!(k.as_str(), "pipeline" | "report" | "hourly_rate")),
+            "Report cannot be combined with other operations"
+        );
+        let rate = args
+            .get("hourly_rate")
+            .map(|v| v.as_f64().context("Expected hourly rate"))
+            .transpose()?;
+        let _permit = ADMISSION.try_acquire().context("Code Mode queue full")?;
+        return crate::reports::read(
+            project,
+            args["pipeline"].as_str().context("Expected pipeline")?,
+            report.as_str().context("Expected report")?,
+            access,
+            crate::reports::Options {
+                hourly_rate: rate,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
     if args.get("action").is_some() {
         ensure!(operations::operate(), "Studio operations are disabled");
         let runs = runs.context("Connect to Pipe Studio over HTTP for live actions")?;
@@ -161,7 +202,7 @@ pub async fn call(
         ensure!(
             args.as_object().is_some_and(|o| o
                 .keys()
-                .all(|k| matches!(k.as_str(), "pipeline" | "block" | "edit"))),
+                .all(|k| matches!(k.as_str(), "pipeline" | "block" | "edit" | "at"))),
             "Use pipeline, block and optional edit only"
         );
         let id = args["pipeline"].as_str().context("Expected pipeline")?;
@@ -170,6 +211,16 @@ pub async fn call(
             access.is_none_or(|a| a.allows(id, "view") && a.allows(id, "edit")),
             "Access denied"
         );
+        if let Some(at) = args.get("at") {
+            ensure!(args.get("edit").is_none(), "Compare before editing");
+            return crate::source::block_at(
+                project,
+                id,
+                block,
+                at.as_str().context("Expected historical SHA")?,
+            )
+            .await;
+        }
         let Some(edit) = args.get("edit") else {
             return studio::read_source(project, id, block).await;
         };

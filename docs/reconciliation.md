@@ -111,3 +111,44 @@ transaction. On conflict, skip a confirmed identical delivery and stop
 on a digest mismatch. Give a genuine correction a new input revision.
 A run ID that changes on retry cannot protect a delivery. For external
 calls, verify the provider's deduplication and receipt lookup separately.
+
+## Durable scheduled claims
+
+To guard against replay when **both the queue and history roll back**, give
+the scheduler or combined controller a separate persistent directory. Create
+it in advance with mode `0700`, owned by the service account. Use an absolute
+path outside the project, Git checkouts, the schedule directory and local
+history. Use one directory per workspace and environment. Every replacement
+scheduler must see the same files, with exclusive creation and file and
+directory sync. Back them up independently and preserve newer claims on restore.
+
+```sh
+export PIPELARK_SCHEDULE_CLAIM_DIR=/var/lib/pipelark/sales-claims
+```
+
+The setting is optional and checked at scheduled admission. It covers new
+starts only. When enabled, the scheduler persists
+`<scheduled_minute>-<pipeline>.claim` before dispatch.
+For example, `30000000-daily_sales.claim` holds JSON with the pipeline,
+original Unix minute, partition and Git revision (null for local runs).
+Changing the revision or schedule name leaves the key unchanged. A collision
+or claim storage error stops dispatch and holds the minute for review.
+Claims survive completion, cancellation, failure and review. They never
+expire automatically. Monitor free space and inodes.
+
+1. Stop or isolate every previous writer. Compare `queue.review_minute` with
+   the claim and [history for that minute](teams.md#reconcile-a-delayed-start).
+   A crash can leave a claim before a worker starts. Check each destination
+   for committed effects, including partial deliveries and external calls.
+2. If evidence is missing or inconsistent, keep the hold. If storage was
+   lost or rolled back, use [recovery mode](deployment.md#inspect-a-stale-backup-before-starting-the-scheduler)
+   and reconcile all exposed minutes before resuming. An empty directory
+   cannot distinguish new storage from a lost mount.
+3. After reconciliation, [confirm the exact held minute](teams.md#queue-limits-and-recovery).
+   This skips it and may release later starts immediately. Leave the claim
+   in place. Arrange a separate backfill only for verified missing effects.
+
+This guard covers scheduled admission only. It cannot guarantee exactly-once
+delivery or prevent manual runs and webhooks from writing the same batch.
+Keep destination-side keys and enable `hold_on_failure` when reported failures
+or cancellations should also block later minutes.

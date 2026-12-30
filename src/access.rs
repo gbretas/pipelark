@@ -27,7 +27,10 @@ struct Group {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Team {
+    #[serde(default)]
     tokens_sha256: Vec<String>,
+    #[serde(default)]
+    users: Vec<String>,
     grants: Vec<Grant>,
 }
 
@@ -43,7 +46,10 @@ struct Grant {
 pub struct Policy(Arc<HashMap<String, Access>>);
 
 #[derive(Clone)]
-pub struct Access(Arc<HashMap<String, Permissions>>);
+pub struct Access {
+    pipelines: Arc<HashMap<String, Permissions>>,
+    read_only: bool,
+}
 
 #[derive(Default)]
 struct Permissions {
@@ -102,12 +108,21 @@ fn policy_for(config: Config, environment: &str) -> Result<Policy> {
         );
     }
 
-    let mut tokens = HashMap::new();
+    let native = crate::auth::enabled();
+    let mut principals = HashMap::new();
     for (name, team) in config.teams {
-        ensure!(
-            !name.trim().is_empty() && !team.tokens_sha256.is_empty(),
-            "Expected a named team with token hashes"
-        );
+        ensure!(!name.trim().is_empty(), "Expected a named team");
+        if native {
+            ensure!(
+                team.tokens_sha256.is_empty() && !team.users.is_empty(),
+                "Native sign-in requires users instead of team token hashes"
+            );
+        } else {
+            ensure!(
+                team.users.is_empty() && !team.tokens_sha256.is_empty(),
+                "Expected team token hashes. Email grants require native sign-in"
+            );
+        }
         let mut pipelines = HashMap::<String, Permissions>::new();
         for grant in team.grants {
             let group = config
@@ -135,29 +150,50 @@ fn policy_for(config: Config, environment: &str) -> Result<Policy> {
                     .extend(group.recipients.iter().cloned());
             }
         }
-        let access = Access(Arc::new(pipelines));
+        let access = Access {
+            pipelines: Arc::new(pipelines),
+            read_only: false,
+        };
+        for user in team.users {
+            ensure!(
+                user.contains('@') && !user.chars().any(char::is_whitespace),
+                "Expected an email address in team users"
+            );
+            ensure!(
+                principals
+                    .insert(user.to_ascii_lowercase(), access.clone())
+                    .is_none(),
+                "Duplicate team user"
+            );
+        }
         for digest in team.tokens_sha256 {
             ensure!(
                 digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()),
                 "Expected a SHA-256 token digest in hexadecimal"
             );
             ensure!(
-                tokens
+                principals
                     .insert(digest.to_ascii_lowercase(), access.clone())
                     .is_none(),
                 "Duplicate access token digest"
             );
         }
     }
-    tokens.retain(|_, access| !access.0.is_empty());
+    principals.retain(|_, access| !access.pipelines.is_empty());
     ensure!(
-        !tokens.is_empty(),
+        !principals.is_empty(),
         "No access grants for PIPELARK_ENVIRONMENT"
     );
-    Ok(Policy(Arc::new(tokens)))
+    Ok(Policy(Arc::new(principals)))
 }
 
 impl Policy {
+    pub fn user(&self, email: &str, read_only: bool) -> Option<Access> {
+        let mut access = self.0.get(&email.to_ascii_lowercase())?.clone();
+        access.read_only = read_only;
+        Some(access)
+    }
+
     pub fn authorize(&self, headers: &HeaderMap) -> Option<Access> {
         let mut token = None;
         for value in headers.get_all(header::AUTHORIZATION) {
@@ -198,17 +234,23 @@ impl Policy {
 
 impl Access {
     pub fn can_create(&self) -> bool {
-        self.0.values().any(|p| p.actions.contains("create"))
+        !self.read_only
+            && self
+                .pipelines
+                .values()
+                .any(|p| p.actions.contains("create"))
     }
 
     pub fn allows(&self, pipeline: &str, action: &str) -> bool {
-        self.0
-            .get(pipeline)
-            .is_some_and(|p| p.actions.contains(action))
+        (!self.read_only || action == "view")
+            && self
+                .pipelines
+                .get(pipeline)
+                .is_some_and(|p| p.actions.contains(action))
     }
 
     pub fn recipients(&self, pipeline: &str) -> Vec<String> {
-        self.0
+        self.pipelines
             .get(pipeline)
             .into_iter()
             .flat_map(|p| p.recipients.iter().cloned())
@@ -216,7 +258,7 @@ impl Access {
     }
 
     pub fn groups(&self, pipeline: &str) -> Vec<String> {
-        self.0
+        self.pipelines
             .get(pipeline)
             .into_iter()
             .flat_map(|p| p.groups.iter().cloned())

@@ -416,6 +416,17 @@ precedence. This does not activate a schedule or create a Mage run record.
 
 </details>
 
+## Review a change before it runs
+
+In Pipe Studio, open **Dry run** to see block order, inputs and possible writes.
+Use **Inspect runs** to find slow blocks in recorded history. In a writable
+Git workspace, **Compare revisions** lets you load an earlier block into the
+editor. Review it before publishing a new commit.
+
+- [Static preview](docs/dry-run.md) · [Pipeline Inspector](docs/inspector.md) · [Git restore](docs/git-create.md#restore-a-block)
+- [Automatic block transfers](docs/agent-storage.md#automatic-block-transfers) · [Database connections](docs/connections.md)
+- [Sign-in with PostgreSQL](docs/identity-postgres.md) · [Scheduler failover](docs/scheduler-ha.md) · [Scheduled claims](docs/reconciliation.md#durable-scheduled-claims) · [Offline recovery](docs/recovery.md)
+
 ## Credits
 
 Pipelark is independent. The project layout and block conventions come from
