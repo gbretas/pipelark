@@ -145,7 +145,7 @@ fn lock_file(path: &std::path::Path, shared: bool) -> Result<fs::File> {
 }
 
 impl Store {
-    pub fn open(project: &Project, role: &str) -> Result<Option<Self>> {
+    fn location(project: &Project) -> Result<Option<(PathBuf, fs::File)>> {
         let Some(path) = env::var_os("PIPELARK_SCHEDULE_FILE").map(PathBuf::from) else {
             return Ok(None);
         };
@@ -163,11 +163,6 @@ impl Store {
         let path = parent.join(name);
         // The schedule inode changes on every atomic replacement.
         let directory = fs::File::open(&parent)?;
-        if role == "combined" && env::var_os("PIPELARK_ROLE").is_none() {
-            directory
-                .try_lock()
-                .context("Cannot lock the schedule directory. Use one Studio per directory")?;
-        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -180,6 +175,38 @@ impl Store {
             !name.to_string_lossy().starts_with(".pipelark-"),
             "Reserved schedule file name"
         );
+        Ok(Some((path, directory)))
+    }
+
+    pub fn cli_locks(project: &Project, id: &str) -> Result<Vec<fs::File>> {
+        let Some((path, _directory)) = Self::location(project)? else {
+            return Ok(Vec::new());
+        };
+        let project_lock = lock_file(&path.with_file_name(".pipelark-project"), true)
+            .context("Project is busy or locking is unavailable")?;
+        let run_lock =
+            Self::lock_pipeline(&path, id).context("Pipeline is busy or locking is unavailable")?;
+        // Read after locking so dispatch cannot start this pipeline between check and spawn.
+        let entries = Self::read(&path, false)?;
+        ensure!(
+            !entries
+                .get(id)
+                .is_some_and(|s| s.queue.last_uncertain.is_some()),
+            "Scheduled start in progress or awaiting review. Check the schedule."
+        );
+        Ok(vec![project_lock, run_lock])
+    }
+
+    pub fn open(project: &Project, role: &str) -> Result<Option<Self>> {
+        let Some((path, directory)) = Self::location(project)? else {
+            return Ok(None);
+        };
+        let parent = path.parent().context("Expected a schedule directory")?;
+        if role == "combined" && env::var_os("PIPELARK_ROLE").is_none() {
+            directory
+                .try_lock()
+                .context("Cannot lock the schedule directory. Use one Studio per directory")?;
+        }
         let topology = lock_file(&parent.join(".pipelark-topology"), role != "combined")
             .context("Stop the previous topology before switching controller roles")?;
         let name = if role == "web" {
@@ -294,14 +321,14 @@ impl Store {
         .then(|| self.path.with_file_name(format!(".pipelark-status-{id}")))
     }
     pub fn run_lock(&self, id: &str) -> Result<Option<fs::File>> {
+        Self::lock_pipeline(&self.path, id).map(Some)
+    }
+    fn lock_pipeline(path: &std::path::Path, id: &str) -> Result<fs::File> {
         ensure!(
             id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),
             "Invalid pipeline"
         );
-        Ok(Some(lock_file(
-            &self.path.with_file_name(format!(".pipelark-run-{id}")),
-            false,
-        )?))
+        lock_file(&path.with_file_name(format!(".pipelark-run-{id}")), false)
     }
     fn save(&self, state: &mut ScheduleState) -> Result<()> {
         state.unsaved = true;

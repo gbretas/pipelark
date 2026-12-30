@@ -33,6 +33,13 @@ pipelark pipelines run daily_sales
 pipelark runs list --json
 ```
 
+When running against a scheduled project, set `PIPELARK_SCHEDULE_FILE`
+to the same absolute path as Studio. Both CLI run forms then refuse to
+start a busy pipeline or one awaiting review. Check the destination and
+[review the held minute](teams.md) before running again. A direct run is
+manual and does not replace a pending slot. Use `pipelark studio runs.start`
+for server permissions, capacity limits and saved parameters.
+
 ## Select a project
 
 Project commands default to the current directory, which should contain
