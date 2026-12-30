@@ -86,6 +86,7 @@ only on the command line. Keep secrets out of parameters and settings.
 | Action and arguments | JSON fields for `--input` |
 | --- | --- |
 | `runs.active`, `runs.history`, `runs.status <id>` | None |
+| `runs.history <id>` | `{"input":{"scheduled_minute":30000000}}` filters retained events before the 50-event limit. |
 | `runs.start <id>` | Optional `parameters` object. In Git mode, include the `revision` returned by `pipelines.plan`. |
 | `runs.stop <id>` | `partition` of the run to stop |
 | `pipelines.list`, `pipelines.check`, `pipelines.plan <id>` | None |

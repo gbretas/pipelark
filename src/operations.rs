@@ -5,6 +5,11 @@ use serde_json::{Map, Value};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct HistoryFilter {
+    scheduled_minute: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct BlockRead {
     block: String,
 }
@@ -27,7 +32,10 @@ enum Action {
     #[serde(rename = "runs.active")]
     Active {},
     #[serde(rename = "runs.history")]
-    History {},
+    History {
+        pipeline: Option<String>,
+        input: Option<HistoryFilter>,
+    },
     #[serde(rename = "runs.status")]
     Status { pipeline: String },
     #[serde(rename = "runs.start")]
@@ -117,7 +125,7 @@ pub async fn call(
             matches!(
                 &action,
                 Active {}
-                    | History {}
+                    | History { .. }
                     | Status { .. }
                     | Schedule { .. }
                     | SetSchedule { .. }
@@ -129,7 +137,12 @@ pub async fn call(
         );
     }
     let scope = match &action {
-        Status { pipeline } | Plan { pipeline } => Some((pipeline, "view")),
+        Status { pipeline }
+        | Plan { pipeline }
+        | History {
+            pipeline: Some(pipeline),
+            ..
+        } => Some((pipeline, "view")),
         Start { pipeline, .. } | Stop { pipeline, .. } => Some((pipeline, "run")),
         Schedule { pipeline } | SetSchedule { pipeline, .. } => Some((pipeline, "schedule")),
         Show { pipeline, .. } | Save { pipeline, .. } => Some((pipeline, "edit")),
@@ -171,7 +184,17 @@ pub async fn call(
     let state = State(app);
     let response = match action {
         Active {} => runs::active(state, access).await,
-        History {} => history(access, state).await,
+        History {
+            pipeline: None,
+            input: None,
+        } => history(access, state).await,
+        History {
+            pipeline: Some(id),
+            input: Some(filter),
+        } => {
+            return storage::scheduled_history(&state.0.0.root, &id, filter.scheduled_minute).await;
+        }
+        History { .. } => anyhow::bail!("Supply both pipeline and input.scheduled_minute"),
         Status { pipeline } => runs::status(state, Path(pipeline)).await,
         Start {
             pipeline,
