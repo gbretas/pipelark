@@ -10,6 +10,7 @@ Set `PIPELARK_CONNECTIONS` to a JSON object before starting `pipelark run`,
 `pipelark serve` or the MCP server. Each alias requires a `driver` and an `env`
 variable name pointing to its connection settings. PostgreSQL and MySQL also
 accept an optional boolean [`reuse`](#reuse-a-session-within-one-run).
+SQLite aliases accept [`require_existing`](#protect-an-existing-sqlite-file).
 Only the aliases used by the pipeline need to be configured.
 
 ```sh
@@ -39,6 +40,26 @@ Inject the referenced values through the deployment environment or use
 Keep credentials out of Git, block files, run variables and the alias map.
 Use `serve PROJECT` for a configured workspace. The isolated `local` command
 clears inherited connection settings. Run history has [separate storage](agent-storage.md).
+
+## Protect an existing SQLite file
+
+For a database on a separate volume, provision the database first and set
+`require_existing` on its alias in each worker environment.
+
+```json
+{"sales": {"driver": "sqlite", "env": "SALES_DB", "require_existing": true}}
+```
+
+Keep `SALES_DB` as an absolute path. The adapter opens it in SQLite
+read/write mode without permission to create the database. If the volume
+is missing, the block fails instead of leaving a new file at the mount
+point. Check the mount and the last committed output before retrying.
+This option rejects `:memory:`. Omit it or set it to false to retain
+automatic creation. An existing file at the wrong mount can still open.
+Verify volume identity and schema separately.
+
+**Settings → Connections** and the authorized `connections.list` operation
+show the controller's alias policy. They do not inspect the worker's disk.
 
 ## SQLite commit durability
 

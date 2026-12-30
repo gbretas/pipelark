@@ -1758,6 +1758,9 @@ async function loadConnections(panel = true) {
       feedback.setAttribute('role','status');
       header.append(label,element('small','',c.driver));
       card.append(header);
+      if (c.driver === 'sqlite') {
+        card.append(element('small','',c.require_existing ? 'Existing database file required' : 'May create a missing database file'));
+      }
       if (c.can_check) {
         const row = element('div','row spread'), button = element('button','','Check connection');
         row.append(element('small','',c.reuse ? 'Reuse within run' : 'One session per block'),button);
