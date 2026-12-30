@@ -301,9 +301,12 @@ minute. The event timestamp records when the worker was started or finished,
 which may be later than the scheduled minute.
 
 In source builds after Beta 10, the scheduler checks retained history at
-startup before dispatching. A queued pipeline and minute already present
-in that history enter **Review required**, even if only the start event
-survived. Confirming review consumes that minute without rerunning it.
+startup before dispatching. For each pipeline it finds the latest scheduled
+minute in the 24-hour window. A queued minute at or before that point
+enters **Review required**, even when retention removed its own events.
+The queue runs in order, so an older pending minute may indicate a stale
+restore. It does not prove the delivery happened. Check the destination
+for each held minute. Confirming review skips that minute without rerunning it.
 If the history check fails, dispatch waits and retries every five seconds.
 
 After startup, scheduled runs also require confirmation of the start

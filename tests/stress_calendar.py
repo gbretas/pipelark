@@ -49,6 +49,15 @@ with TemporaryDirectory() as tmp:
                     assert e['schedule_name'] == 'Fechamento diário'
                     assert e['schedule_delay_ms'] == e['started_ms'] - minute * 60000 >= 180000
                     assert e['schedule_elapsed_ms'] == e['schedule_delay_ms'] + e['duration_ms']
+    # A restored queue can predate the earliest event still retained.
+    stale = json.loads(snapshot)
+    stale[pipeline]['last'] = minute
+    stale[pipeline]['queue'].update(checked_through=minute, pending=[minute-1, minute])
+    state.write_text(json.dumps(stale))
+    with server(home, 'write', restore=True, config=config) as (cli, mcp, bridge):
+        wait(lambda: cli('schedules.get', pipeline)['queue']['review_minute'] == minute-1)
+        assert mcp('schedules.get', pipeline)['queue']['pending'] == [minute]
+        assert bridge('runs.history')['events'] == events
     state.write_bytes(snapshot)
     with server(home, 'write', restore=True, config=config) as (cli, mcp, bridge):
         wait(lambda: cli('schedules.get', pipeline)['queue']['review_minute'] == minute)

@@ -144,6 +144,23 @@ Follow the [interrupted run procedure](teams.md#queue-limits-and-recovery)
 before allowing another writer. These timings do not establish EFS
 behavior, recovery from a stale backup, or an availability objective.
 
+## Restoring a queue older than retained history
+
+At `d7d7338`, two scheduled minutes reached a disposable SQLite destination
+without a unique constraint. PostgreSQL 17 retained just the second terminal
+event. The required partition check passed, but restoring the entire schedule
+directory from before the first delivery led to a third insert for the first
+minute. Restoring the queue JSON alone preserved the private minute records
+and prevented that duplicate.
+
+With the [per-pipeline history check](teams.md#queue-limits-and-recovery),
+the full-directory restore held the first minute even with one retained
+event. The CLI and both MCP transports reported the same hold. Reviewing
+both old minutes released only the next new minute. The local JSON history
+exercise also held a minute older than the retained run. If all evidence
+for a pipeline predates the write, reconcile the destination before enabling
+the schedule. The scheduler cannot reconstruct missing evidence.
+
 ## Scheduled write recovery after Beta 9
 
 On local ARM64 in isolated Docker containers, `tests/stress_partial_write.py`

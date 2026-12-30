@@ -146,11 +146,15 @@ pub fn record(root: &Path, event: Value, max_events: usize) -> Result<()> {
     Ok(())
 }
 
-pub fn scheduled_since(root: &Path, first: i64) -> Result<crate::storage::ScheduledSlots> {
-    Ok(read(&history_path(root)?)?
-        .into_iter()
-        .filter_map(|e| Some((e.pipeline, e.scheduled_minute.filter(|&m| m >= first)?)))
-        .collect())
+pub fn latest_minutes_since(root: &Path, first: i64) -> Result<crate::storage::LatestMinutes> {
+    let mut latest = crate::storage::LatestMinutes::new();
+    for event in read(&history_path(root)?)? {
+        if let Some(minute) = event.scheduled_minute.filter(|&m| m >= first) {
+            let seen = latest.entry(event.pipeline).or_insert(minute);
+            *seen = (*seen).max(minute);
+        }
+    }
+    Ok(latest)
 }
 
 pub fn recent(root: &Path, limit: usize) -> Result<Value> {

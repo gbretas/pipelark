@@ -80,16 +80,19 @@ pub fn record(root: &Path, event: Value) -> Result<()> {
     .map(|_| ())
 }
 
-pub type ScheduledSlots = std::collections::HashSet<(String, i64)>;
+pub type LatestMinutes = std::collections::HashMap<String, i64>;
 
-pub async fn scheduled_since(root: &Path, first: i64) -> Result<ScheduledSlots> {
+pub async fn latest_minutes_since(root: &Path, first: i64) -> Result<LatestMinutes> {
     if env::var_os("PIPELARK_PG_SERVICE").is_none() {
-        return crate::history::scheduled_since(root, first);
+        return crate::history::latest_minutes_since(root, first);
     }
     let sql = format!(
-        "SELECT coalesce(jsonb_agg(DISTINCT jsonb_build_array(event->>'pipeline',event->'scheduled_minute')), '[]'::jsonb)
-         FROM public.pipelark_events WHERE project=:'project'
-         AND (event->>'scheduled_minute')::bigint >= {first};"
+        "SELECT coalesce(jsonb_object_agg(pipeline, latest), '{{}}'::jsonb) FROM (
+            SELECT event->>'pipeline' AS pipeline, max((event->>'scheduled_minute')::bigint) AS latest
+            FROM public.pipelark_events WHERE project=:'project'
+            AND (event->>'scheduled_minute')::bigint >= {first}
+            GROUP BY event->>'pipeline'
+         ) AS scheduled;"
     );
     Ok(serde_json::from_value(query(root, &sql, None).await?)?)
 }
