@@ -70,8 +70,28 @@ def orders(*, batch, execution_partition):
     second = git('rev-parse', 'HEAD')
     assert first != second
     home.rename(base / 'offline')
-    start = time.monotonic()
     copytree(snapshot, home)
+    # No history or minute files survived. Review only through the old writer's last minute.
+    restored = json.loads(schedule.read_text())
+    restored[pipeline].update(last=minute+1, queue=dict(checked_through=minute+1, pending=[minute, minute+1]))
+    schedule.write_text(json.dumps(restored))
+    guarded = dict(config, PIPELARK_REVIEW_THROUGH_MINUTE=str(minute))
+    with server(home, 'write', restore=True, config=guarded) as (cli, mcp, bridge):
+        wait(lambda: cli('schedules.get', pipeline)['queue']['review_minute'] == minute)
+        report = bridge('schedules.get', pipeline)
+        assert report['queue']['pending'] == [minute+1]
+        assert not mcp('runs.history')['events'] and deliveries() == committed
+        mcp('schedules.set', pipeline, input=dict(report['settings'], acknowledge_minute=minute))
+    with server(home, 'write', restore=True, config=guarded) as (cli, _, _):
+        wait(lambda: any(e['state'] == 'completed' and e['scheduled_minute'] == minute+1
+                         for e in cli('runs.history')['events']))
+        completed, = [e for e in cli('runs.history')['events'] if e['state'] == 'completed']
+        assert deliveries() == committed + [(1, completed['partition'])]
+        print('Full rewind held the old minute and delivered only the next scheduled partition.')
+    committed = deliveries()
+    home.rename(base / 'reviewed')
+    copytree(snapshot, home)
+    start = time.monotonic()
     recovery = dict(config, PIPELARK_ROLE='recovery', PIPELARK_GIT_WRITE='1')
     with server(home, 'write', restore=True, config=recovery) as (cli, mcp, bridge):
         assert cli('pipelines.list')['role'] == 'recovery'
