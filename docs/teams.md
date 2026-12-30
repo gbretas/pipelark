@@ -238,9 +238,10 @@ file to enforce the hold outside Studio.
    group when it detects controller loss. Writes can still commit before
    detection. Check for detached processes and remote workers separately
    and stop any remaining work before reconciling the destination.
-2. Match the scheduled minute and partition against History and inspect
-   committed writes at the destination. A missing terminal event cannot
-   tell you whether the write succeeded. Reconcile partial results first.
+2. Choose **Check history** to see recent partitions for this pipeline
+   and the held UTC minute. Match each partition to committed writes at
+   the destination. A failure or an empty history cannot rule out a write.
+   Reconcile partial results first. Return to the run tab to review the hold.
 3. Choose **Confirm review**. This never retries the interrupted minute.
    Later queued starts may run immediately. To keep the schedule disabled,
    pause it before confirming. Pausing clears waiting starts.

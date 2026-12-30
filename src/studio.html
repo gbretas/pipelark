@@ -312,7 +312,7 @@ dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line)
 #pendingTimes li::marker { color:var(--muted) }
 #scheduleReview { margin:10px 0 12px; padding:10px 12px; border-left:2px solid var(--red); background:#2c2022; border-radius:0 var(--radius) var(--radius) 0 }
 #scheduleReview p { line-height:1.55 }
-#ackSchedule { margin-top:10px }
+#scheduleReview .row { margin-top:10px; flex-wrap:wrap }
 #scheduleDialog { width:min(476px,94vw) }
 #scheduleDialog select, #scheduleDialog input:is([type=time],[type=date],[type=number]), #defaults { padding:9px; background:var(--bg); border:1px solid var(--line); color:var(--ink); border-radius:7px }
 #defaults { width:100%; margin:8px 0; font:13px/1.6 var(--mono); resize:vertical }
@@ -671,7 +671,10 @@ pipelark dev --cwd sales-demo</textarea>
           </details>
           <div id="scheduleReview" hidden>
             <p id="reviewDetails"></p>
-            <button id="ackSchedule">Confirm review</button>
+            <div class="row">
+              <button id="reviewHistory">Check history</button>
+              <button id="ackSchedule">Confirm review</button>
+            </div>
           </div>
           <div class="row spread"><button id="scheduleEdit">Edit schedule</button><button id="scheduleToggle"></button></div>
         </div>
@@ -2183,8 +2186,12 @@ async function loadSchedule(p, refresh = false) {
       $('scheduleState').dataset.state = 'failed';
       const stamp = new Date(review * 60000).toISOString().slice(0,16).replace('T',' ') + ' UTC';
       $('reviewDetails').textContent = 'Starts on hold for ' + stamp + '. A disconnected worker may still write. Stop it or revoke its write access, then check history and the destination.';
+      $('reviewHistory').onclick = () => {
+        switchTab(true, review);
+        $('historyTab').focus();
+      };
       $('ackSchedule').onclick = () => {
-        if (confirm('Have you verified that the previous worker can no longer write and reconciled its output? The interrupted start will not be retried. Later queued starts may run immediately.')) {
+        if (confirm('Release ' + p.uuid + ' for ' + stamp + '? Confirm that the previous worker can no longer write and you have checked the destination. This skips the held minute. Later queued starts may run immediately.')) {
           saveSchedule({...schedule, acknowledge_minute: review});
         }
       };
@@ -2376,7 +2383,9 @@ $('scheduleForm').onsubmit = event => {
   saveSchedule({...schedule,schedule_name:$('scheduleName').value.trim(),enabled:$('enabled').checked,hold_on_failure:$('holdOnFailure').checked,times,days,calendar,parameters});
 };
 
-function switchTab(history) {
+let historyMinute = null;
+function switchTab(history, minute = null) {
+  historyMinute = minute;
   $('historyTab').setAttribute('aria-pressed', history);
   $('runTab').setAttribute('aria-pressed', !history);
   $('execution').hidden = history;
@@ -2433,20 +2442,29 @@ function runHealth(rows) {
   return box;
 }
 async function loadHistory() {
-  const request = ++historyRequest;
+  const request = ++historyRequest, minute = historyMinute;
   const panel = $('history');
   panel.replaceChildren(element('p', 'center', 'Loading history…'));
   try {
     const { events } = await api('/api/history');
     if (request !== historyRequest) return;
     panel.replaceChildren();
+    if (minute != null) {
+      const stamp = new Date(minute * 60000).toISOString().slice(0,16).replace('T',' ') + ' UTC';
+      const all = element('button', '', 'All recent runs');
+      all.onclick = () => switchTab(true);
+      panel.append(element('p', 'mono', 'Scheduled for ' + stamp), all,
+        element('p', 'notice', 'A failed run may have committed data. Check the destination before releasing the queue.'));
+    }
     const finished = [];
     const seen = new Set();
     // Storage returns newest events first. A lone start does not prove a worker is still active.
     for (const event of events) {
       if (event.pipeline !== current.uuid || seen.has(event.partition)) continue;
+      if (minute != null && event.scheduled_minute !== minute) continue;
       seen.add(event.partition);
       const entry = element('details', 'event');
+      if (minute != null) entry.open = true;
       const summary = element('summary');
       const heading = element('span', 'row spread');
       const state = element('span', 'status');
@@ -2484,8 +2502,9 @@ async function loadHistory() {
         finished.push({event, entry, time});
       }
     }
-    if (finished.length) panel.prepend(runHealth(finished));
-    if (!seen.size) panel.append(element('p', 'center', 'No recent runs for this pipeline.'));
+    if (minute == null && finished.length) panel.prepend(runHealth(finished));
+    if (!seen.size) panel.append(element('p', 'center', minute == null ? 'No recent runs for this pipeline.'
+      : 'No matching run in recent history. This does not rule out a write.'));
   } catch (error) {
     if (request === historyRequest) panel.replaceChildren(element('p', 'notice', error.message));
   }
