@@ -292,3 +292,29 @@ is the 19th sorted value from 20 serial measurements, so it is sensitive
 to individual samples. The input may be cached. This measures local latency,
 not concurrent throughput, networked storage or a comparison to a live Mage
 server.
+
+## Concurrent Studio submissions
+
+Run [studio_load.py](studio_load.py) with the same environment as the
+[sequential Studio benchmark](#running-studio-to-sqlite).
+
+```sh
+PIPELARK_BIN=/path/to/pipelark python3 -B benchmarks/studio_load.py
+```
+
+On the same M4 Pro with the release build from `8dbfe6a`, four pipelines
+each read one million orders from the same local CSV. Two started through
+the CLI and two through HTTP MCP, alternating clients between waves. Each
+used a distinct customer ID range and wrote to the same SQLite table.
+
+The [ten measured waves](studio-load-results.txt) took a median **712.49 ms**
+from submission until all four terminal events were visible over HTTP MCP.
+The four run intervals overlapped for at least 550 ms in every wave, based
+on recorded start times and durations. SQLite serializes the writes.
+
+After each wave the script checked partition IDs, pipeline names, all
+customer totals and counts, and the cumulative table size. All 440,000
+rows matched across 44 runs including warm-up. The rate of 5.62 runs per
+second divides 40 completions by the sum of the measured wave durations.
+It excludes verification between waves. This short local run does not
+measure sustained capacity, remote storage or a live Mage server.

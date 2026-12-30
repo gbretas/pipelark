@@ -146,6 +146,11 @@ submission. Both paths verified all 10,000 customer rows. MCP timings
 exclude model inference and tool discovery.
 [Method and P95](benchmarks/README.md#running-studio-to-sqlite) · [Raw samples](benchmarks/studio-results.txt)
 
+With [four pipelines running together](benchmarks/README.md#concurrent-studio-submissions),
+each processing one million orders, all four results appeared in history
+in a median **712 ms** across ten local batches. Two clients used the CLI
+and two used HTTP MCP. All four wrote to the same SQLite database.
+
 ### What does reusing a database session save?
 
 In Beta 4, optional [session reuse](docs/connections.md) keeps one connection open
