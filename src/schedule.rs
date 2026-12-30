@@ -22,6 +22,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+#[path = "leader.rs"]
+mod leader;
+
 const WINDOW_MINUTES: i64 = 24 * 60;
 const PER_PIPELINE: usize = 24;
 const MAX_PENDING: usize = 1024;
@@ -123,22 +126,25 @@ struct ScheduleState {
 pub struct Store {
     path: PathBuf,
     directory: Arc<fs::File>,
-    _leader: Arc<fs::File>,
-    _topology: Arc<fs::File>,
+    leader: Arc<leader::Guard>,
     split: bool,
     review_through: Option<i64>,
     state: Arc<Mutex<ScheduleState>>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
 }
 
-fn lock_file(path: &std::path::Path, shared: bool) -> Result<fs::File> {
+fn open_lock(path: &std::path::Path, create: bool) -> Result<fs::File> {
     let mut options = fs::File::options();
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let file = options.create(true).read(true).write(true).open(path)?;
+    Ok(options.create(create).read(true).write(true).open(path)?)
+}
+
+fn lock_file(path: &std::path::Path, shared: bool) -> Result<fs::File> {
+    let file = open_lock(path, true)?;
     if shared {
         file.try_lock_shared()?;
     } else {
@@ -201,6 +207,7 @@ impl Store {
     }
 
     pub fn open(project: &Project, role: &str) -> Result<Option<Self>> {
+        let ha = leader::enabled(role)?;
         let Some((path, directory)) = Self::location(project)? else {
             return Ok(None);
         };
@@ -210,27 +217,18 @@ impl Store {
                 .try_lock()
                 .context("Cannot lock the schedule directory. Use one Studio per directory")?;
         }
-        let topology = lock_file(&parent.join(".pipelark-topology"), role != "combined")
-            .context("Stop the previous topology before switching controller roles")?;
-        let name = if role == "web" {
-            ".pipelark-web"
-        } else {
-            ".pipelark-scheduler"
-        };
-        let leader = lock_file(&parent.join(name), false)
-            .context("Another controller owns this role or locking is unavailable")?;
         let review_through = env::var_os("PIPELARK_REVIEW_THROUGH_MINUTE")
             .map(|value| {
                 value.to_str().and_then(|v| v.parse::<i64>().ok())
                     .filter(|minute| (1..=now_seconds() / 60).contains(minute))
                     .context("PIPELARK_REVIEW_THROUGH_MINUTE must be a positive Unix minute no later than now")
             }).transpose()?;
+        let leader = leader::Guard::acquire(parent, &directory, role, ha)?;
         let entries = Self::read(&path, true)?;
         Ok(Some(Self {
             path,
             directory: Arc::new(directory),
-            _leader: Arc::new(leader),
-            _topology: Arc::new(topology),
+            leader: Arc::new(leader),
             split: role != "combined",
             review_through,
             state: Arc::new(Mutex::new(ScheduleState {
@@ -285,12 +283,22 @@ impl Store {
         }
         Ok(entries)
     }
+    fn check_leader(&self) -> Result<()> {
+        self.leader
+            .check(self.path.parent().unwrap(), &self.directory)
+    }
+
     // Open a fresh descriptor per transaction. The schedule itself is atomically replaced.
     pub fn transaction(&self) -> Result<Option<fs::File>> {
         if !self.split {
             return Ok(None);
         }
-        let guard = lock_file(&self.path.with_file_name(".pipelark-transaction"), false)?;
+        let guard = open_lock(
+            &self.path.with_file_name(leader::TRANSACTION),
+            !self.leader.elected(),
+        )?;
+        guard.try_lock()?;
+        self.check_leader()?;
         let entries = Self::read(&self.path, false)?;
         *self.state.lock().unwrap() = ScheduleState {
             entries,
@@ -359,15 +367,17 @@ impl Store {
         let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
         file.write_all(&serde_json::to_vec(&minutes)?)?;
         file.as_file().sync_all()?;
+        self.check_leader()?;
         file.persist(path)?;
         self.directory.sync_all()?;
-        Ok(())
+        self.check_leader()
     }
     fn save(&self, state: &mut ScheduleState) -> Result<()> {
         state.unsaved = true;
         let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
         file.write_all(&serde_json::to_vec_pretty(&state.entries)?)?;
         file.as_file().sync_all()?;
+        self.check_leader()?;
         file.persist(&self.path)?;
         self.directory.sync_all()?;
         state.unsaved = false;
@@ -385,6 +395,9 @@ impl Store {
     pub async fn finish(&self, id: &str, minute: i64) {
         let _guard = self.dispatch.lock().await;
         for _ in 0..20 {
+            if self.leader.lost() {
+                break;
+            }
             if let Ok(_transaction) = self.transaction() {
                 let mut state = self.state.lock().unwrap();
                 if let Some(s) = state.entries.get_mut(id)
@@ -525,6 +538,7 @@ impl Store {
             }
             minute
         };
+        self.check_leader()?;
         let status = runs::admit(
             runs.clone(),
             id.to_owned(),
@@ -558,14 +572,22 @@ impl Store {
 
     #[cfg(unix)]
     pub async fn watch(self, project: Project, runs: Runs) {
-        // One snapshot per scheduler lifetime. Normal admissions use the persisted queue.
+        // A standby may have waited since the initial restore check in main.
         let previous = loop {
-            match crate::storage::latest_minutes_since(
-                &project.workspace,
-                now_seconds() / 60 - WINDOW_MINUTES,
-            )
-            .await
-            {
+            if self.check_leader().is_err() {
+                return;
+            }
+            let snapshot = async {
+                if self.leader.elected() {
+                    crate::storage::verify_restore(&project.workspace).await?;
+                }
+                crate::storage::latest_minutes_since(
+                    &project.workspace,
+                    now_seconds() / 60 - WINDOW_MINUTES,
+                )
+                .await
+            };
+            match snapshot.await {
                 Ok(slots) => break slots,
                 Err(error) => {
                     eprintln!("Scheduled starts paused. Cannot check run history: {error}")
@@ -573,7 +595,7 @@ impl Store {
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         };
-        loop {
+        while self.check_leader().is_ok() {
             match self.ready(&runs) {
                 Ok(ids) => {
                     for id in ids {
@@ -585,6 +607,9 @@ impl Store {
                     }
                 }
                 Err(error) => eprintln!("Cannot update schedule queue: {error}"),
+            }
+            if self.leader.lost() {
+                return;
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
@@ -787,6 +812,24 @@ pub async fn settings(
         }
         return StatusCode::NO_CONTENT.into_response();
     }
+    #[cfg(unix)]
+    let clock = {
+        let stamp = now_seconds() as libc::time_t;
+        let mut local: libc::tm = unsafe { std::mem::zeroed() };
+        (!unsafe { libc::localtime_r(&stamp, &mut local) }.is_null()).then(|| {
+            (
+                format!(
+                    "{:04}-{:02}-{:02}",
+                    local.tm_year + 1900,
+                    local.tm_mon + 1,
+                    local.tm_mday
+                ),
+                format!("{:02}:{:02}", local.tm_hour, local.tm_min),
+            )
+        })
+    };
+    #[cfg(not(unix))]
+    let clock: Option<(String, String)> = None;
     let mut settings = json!(current);
     let mut queue = settings.as_object_mut().unwrap().remove("queue").unwrap();
     queue["review_minute"] = json!(review);
@@ -794,6 +837,8 @@ pub async fn settings(
     queue["unsaved"] = json!(state.unsaved);
     Json(json!({
         "settings": settings,
+        "server_date": clock.as_ref().map(|c| &c.0),
+        "server_time": clock.as_ref().map(|c| &c.1),
         "zone": env::var("TZ").unwrap_or_else(|_| "Server local time".to_owned()),
         "queue": queue,
     }))

@@ -29,3 +29,77 @@ requires the Studio request with a revision. The existing agent operation
 for creation remains local-only.
 
 For an editing controller, set `PIPELARK_DISABLE_RUNS=1` to reject run admission in Studio. Leave scheduling and independent CLI execution disabled separately.
+
+## Restore a block
+
+From the synchronized project root, list up to 50 recent first-parent commits
+that changed the pipeline metadata or one of its current local block paths.
+Each entry contains a full commit ID and a Unix timestamp in milliseconds.
+The top-level `revision` identifies the accepted checkout. It can be newer
+than the first entry if another pipeline changed.
+
+```sh
+pipelark pipelines revisions daily_sales
+```
+
+Set `old_sha` to the full ID you want to inspect.
+
+```sh
+pipelark pipelines snapshot daily_sales revenue "$old_sha"
+```
+
+The comparison returns the historical `code` and `revision` alongside
+the current `original` and `current_revision`. The commit must be an ancestor
+of the accepted revision. Both plans must reference the same block ID and
+local path. A path can have history from before the block joined this pipeline.
+Those earlier versions are unavailable through this comparison.
+
+Review both texts. To restore the whole file, set `expected_sha` to the
+`current_revision` you reviewed. With [publishing enabled](deployment.md#publish-block-edits),
+this command **pushes immediately**.
+
+```sh
+pipelark pipelines restore daily_sales revenue "$old_sha" "$expected_sha"
+```
+
+This creates a new commit on top of the reviewed revision. It preserves the
+other files, the current plan and the branch history. Every pipeline sharing
+the file sees the change. The local CLI uses your OS account. With team
+access, Studio checks edit and publish grants on all affected pipelines.
+Restoring code does not undo a run or its external writes.
+
+For [MCP source access](agents.md#edit-a-block), call `execute` with
+`{"pipeline":"daily_sales","block":"revenue","at":"<old_sha>"}`. After
+review, send a normal edit with the same pipeline and block. Copy
+`current_revision` into `edit.revision`, `original` into `edit.original`
+and the desired text into `edit.code`. Omit `at` when saving.
+
+## Resolve a conflicting edit
+
+1. Keep your draft and its original revision outside the checkout. If a push
+   timed out or returned `published` with `synced: false`, first check whether
+   the remote already contains your change.
+2. Sync the checkout. Run `pipelark studio git.sync` as an operator or
+   wait for the next successful poll. In a standalone checkout, run
+   `pipelark sync "$PIPELARK_GIT_BRANCH"`.
+3. Set `draft_base` to the full revision you started editing. In a private
+   terminal, compare the draft with both
+   `code` (the base) and `original` (the latest accepted text).
+
+   ```sh
+   comparison=$(pipelark pipelines snapshot daily_sales revenue "$draft_base")
+   printf '%s\n' "$comparison"
+   ```
+
+4. Combine the changes in `../merged.py`. After review, publish with the
+   exact text and revision from that comparison.
+
+   ```sh
+   printf '%s\n' "$comparison" |
+     jq --rawfile merged ../merged.py '{original, revision: .current_revision, code: $merged}' |
+     pipelark pipelines edit daily_sales revenue
+   ```
+
+If the branch moves again, repeat the comparison. The publisher requires
+the remote tip to match the parent of the new commit. Never force-push to
+resolve a conflict.

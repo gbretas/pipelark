@@ -1,13 +1,14 @@
+use crate::access::Policy;
+use crate::identity_db;
 use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
-    extract::Request,
+    extract::{MatchedPath, Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
     routing::get,
 };
-use rusqlite::{Connection, params};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,7 +18,7 @@ use std::{
 };
 
 pub fn enabled() -> bool {
-    env::var_os("PIPELARK_AUTH_DIR").is_some()
+    identity_db::enabled()
 }
 pub fn origin() -> String {
     env::var("PIPELARK_STUDIO_ORIGIN").expect("Studio origin")
@@ -49,13 +50,6 @@ pub fn allowed(email: &str) -> bool {
             .split(',')
             .any(|user| user.trim().eq_ignore_ascii_case(email))
 }
-pub fn db() -> Result<Connection> {
-    let path = env::var("PIPELARK_AUTH_DIR")?;
-    let c = Connection::open(Path::new(&path).join("auth.sqlite3"))?;
-    c.busy_timeout(std::time::Duration::from_millis(800))?;
-    c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-    Ok(c)
-}
 pub fn init(root: &Path) -> Result<()> {
     if !enabled() {
         ensure!(
@@ -72,21 +66,29 @@ pub fn init(root: &Path) -> Result<()> {
         return Ok(());
     }
     ensure!(
-        env::var_os("PIPELARK_ACCESS_FILE").is_none(),
-        "Choose native authentication or a team token file"
-    );
-    ensure!(
-        !crate::code_mode::writable()
-            && !crate::studio::operations::operate()
-            && !crate::studio::operations::admin(),
+        [
+            "PIPELARK_MCP_WRITE",
+            "PIPELARK_MCP_OPERATE",
+            "PIPELARK_MCP_ADMIN"
+        ]
+        .iter()
+        .all(|key| env::var(*key).as_deref() != Ok("1")),
         "Native MCP access is read-only"
     );
-    ensure!(
-        env::var("PIPELARK_DISABLE_RUNS").as_deref() == Ok("1")
-            && env::var_os("PIPELARK_SCHEDULE_FILE").is_none()
-            && env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into()) == "combined",
-        "Native authentication requires editor-only Studio with PIPELARK_DISABLE_RUNS=1"
-    );
+    let role = env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into());
+    match env::var("PIPELARK_DISABLE_RUNS").as_deref() {
+        Ok("1") => ensure!(
+            role == "combined" && env::var_os("PIPELARK_SCHEDULE_FILE").is_none(),
+            "Editor-only sign-in requires combined Studio without a schedule file"
+        ),
+        Ok("0") => ensure!(
+            role == "web" && env::var_os("PIPELARK_ACCESS_FILE").is_some(),
+            "Authenticated runs require PIPELARK_ROLE=web and an email access policy"
+        ),
+        _ => anyhow::bail!(
+            "Set PIPELARK_DISABLE_RUNS=1 for editor-only sign-in or 0 for split execution"
+        ),
+    }
     let smtp = std::path::PathBuf::from(env::var("PIPELARK_SMTP_FILE")?);
     ensure!(
         smtp.is_absolute()
@@ -94,21 +96,12 @@ pub fn init(root: &Path) -> Result<()> {
             && !smtp.canonicalize()?.starts_with(root.canonicalize()?),
         "Keep SMTP credentials outside the project"
     );
-    let path = std::path::PathBuf::from(env::var("PIPELARK_AUTH_DIR")?);
-    ensure!(
-        path.is_absolute()
-            && path.is_dir()
-            && !path.canonicalize()?.starts_with(root.canonicalize()?)
-            && !path.join("auth.sqlite3").is_symlink(),
-        "Use a dedicated private authentication directory outside the project"
-    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         ensure!(
-            path.metadata()?.permissions().mode() & 0o077 == 0
-                && smtp.metadata()?.permissions().mode() & 0o077 == 0,
-            "Require private auth directory (0700) and SMTP file (0600)"
+            smtp.metadata()?.permissions().mode() & 0o077 == 0,
+            "Require private SMTP file (0600)"
         );
     }
     env::var("PIPELARK_STUDIO_ORIGIN").context("Set PIPELARK_STUDIO_ORIGIN")?;
@@ -125,13 +118,7 @@ pub fn init(root: &Path) -> Result<()> {
             .all(|s| s.trim().contains('@')),
         "List authorized emails"
     );
-    let c = db()?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,email TEXT NOT NULL,expires INTEGER NOT NULL,created INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS tokens(hash TEXT PRIMARY KEY,email TEXT NOT NULL,expires INTEGER NOT NULL,kind TEXT NOT NULL,label TEXT NOT NULL,created INTEGER NOT NULL,family TEXT NOT NULL);
- CREATE INDEX IF NOT EXISTS token_family ON tokens(email,family);")?;
-    crate::login::schema(&c)?;
-    crate::oauth::schema(&c)?;
-    Ok(())
+    identity_db::init(root)
 }
 pub fn csrf(h: &HeaderMap) -> bool {
     h.get_all(header::ORIGIN).iter().count() == 1
@@ -149,14 +136,7 @@ pub fn session(h: &HeaderMap) -> Option<String> {
             }
         }
     }
-    let email: String = db()
-        .ok()?
-        .query_row(
-            "SELECT email FROM sessions WHERE hash=? AND expires>?",
-            params![digest(value?), now()],
-            |r| r.get(0),
-        )
-        .ok()?;
+    let email = identity_db::session(&digest(value?)).ok()??;
     allowed(&email).then_some(email)
 }
 fn authenticate_mcp(h: &HeaderMap) -> Option<(String, String)> {
@@ -165,41 +145,66 @@ fn authenticate_mcp(h: &HeaderMap) -> Option<(String, String)> {
     if headers.next().is_some() || !scheme.eq_ignore_ascii_case("Bearer") || token.len() < 32 {
         return None;
     }
-    let (email, family): (String, String) = db()
-        .ok()?
-        .query_row(
-            "SELECT email,family FROM tokens WHERE hash=? AND expires>?",
-            params![digest(token), now()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok()?;
+    let (email, family) = identity_db::token(&digest(token)).ok()??;
     allowed(&email).then_some((email, family))
 }
-pub async fn guard(req: Request, next: Next) -> Response {
+pub async fn guard(
+    State(policy): State<Option<Policy>>,
+    route: MatchedPath,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let h = req.headers();
-    let path = req.uri().path();
-    if path == "/mcp" {
+    let path = route.as_str();
+    let mcp = path == "/mcp";
+    let email = if mcp {
         let Some((email, family)) = authenticate_mcp(h) else {
             return (StatusCode::UNAUTHORIZED,[(header::WWW_AUTHENTICATE,format!("Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"",issuer()))]).into_response();
         };
         eprintln!("MCP access actor={} family={}", digest(&email), family);
+        email
     } else {
-        let permitted = match req.method().as_str() {
-            "GET" => true,
-            "POST" => path == "/api/create" && csrf(h),
-            "PUT" => path.starts_with("/api/block/") && csrf(h),
+        let operate = policy.is_some() && env::var("PIPELARK_DISABLE_RUNS").as_deref() == Ok("0");
+        let permitted = match (req.method().as_str(), path) {
+            (
+                "GET",
+                "/"
+                | "/api/inspect"
+                | "/api/history"
+                | "/api/runs/active"
+                | "/api/plan/{id}"
+                | "/api/report/{id}/{report}"
+                | "/api/block/{id}/{uuid}"
+                | "/_pipelark/status/{id}",
+            ) => true,
+            ("POST", "/api/create") | ("PUT", "/api/block/{id}/{uuid}") => csrf(h),
+            ("GET", "/api/schedule/{id}") => operate,
+            (
+                "POST",
+                "/api/operate" | "/_pipelark/run/{id}" | "/_pipelark/cancel/{id}/{partition}",
+            )
+            | ("PUT", "/api/schedule/{id}") => operate && csrf(h),
             _ => false,
         };
         if !permitted {
             return StatusCode::FORBIDDEN.into_response();
         }
-        if session(h).is_none() {
+        let Some(email) = session(h) else {
             return if path == "/" {
                 Redirect::to("/auth/login").into_response()
             } else {
                 StatusCode::UNAUTHORIZED.into_response()
             };
-        }
+        };
+        email
+    };
+    if let Some(policy) = policy
+        && path != "/"
+    {
+        let Some(access) = policy.user(&email, mcp) else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        req.extensions_mut().insert(access);
     }
     next.run(req).await
 }
@@ -226,17 +231,22 @@ async fn issue(h: HeaderMap, Json(k): Json<Key>) -> Reply {
         return Err(StatusCode::BAD_REQUEST);
     }
     let token = format!("plk_{}", random());
-    let rows=db().map_err(|_|FAIL)?.execute("INSERT INTO tokens SELECT ?,?,?,'key',?,?,? WHERE (SELECT count(*) FROM tokens WHERE email=? AND kind='key' AND expires>?)<20",params![digest(&token),email,now()+86400*i64::from(k.days),k.label.trim(),now(),random(),email,now()]).map_err(|_|FAIL)?;
-    if rows == 0 {
+    if !identity_db::issue(
+        &digest(&token),
+        &email,
+        now() + 86400 * i64::from(k.days),
+        k.label.trim(),
+        &random(),
+    )
+    .map_err(|_| FAIL)?
+    {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     Ok(Json(json!({"token":token})))
 }
 async fn list(h: HeaderMap) -> Reply {
     let email = session(&h).ok_or(StatusCode::UNAUTHORIZED)?;
-    let c = db().map_err(|_| FAIL)?;
-    let mut stmt=c.prepare("SELECT family,kind,label,coalesce((SELECT max(g.expires) FROM oauth_grants g WHERE g.family=tokens.family AND g.stage='refresh' AND g.used=0),expires) AS deadline FROM tokens WHERE email=? AND deadline>? ORDER BY created DESC").map_err(|_|FAIL)?;
-    let keys=stmt.query_map(params![email,now()],|r|Ok(json!({"id":r.get::<_,String>(0)?,"kind":r.get::<_,String>(1)?,"label":r.get::<_,String>(2)?,"expires":r.get::<_,i64>(3)?}))).map_err(|_|FAIL)?.collect::<rusqlite::Result<Vec<_>>>().map_err(|_|FAIL)?;
+    let keys = identity_db::keys(&email).map_err(|_| FAIL)?;
     Ok(Json(
         json!({"email":email,"keys":keys,"resource":resource()}),
     ))
@@ -246,12 +256,7 @@ async fn revoke(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let email = user(&h)?;
-    db().map_err(|_| FAIL)?
-        .execute(
-            "DELETE FROM tokens WHERE email=? AND family=?",
-            params![email, id],
-        )
-        .map_err(|_| FAIL)?;
+    identity_db::revoke(&email, &id).map_err(|_| FAIL)?;
     Ok(StatusCode::NO_CONTENT)
 }
 pub fn routes() -> Router {

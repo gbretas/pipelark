@@ -1,5 +1,6 @@
-use crate::Project;
+use crate::{Project, plan, studio};
 use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
 use std::{
     env,
     num::NonZeroU32,
@@ -54,10 +55,13 @@ pub(crate) fn git(root: &Path) -> Command {
 }
 
 pub(crate) async fn output(cmd: &mut Command, operation: &str) -> Result<String> {
-    output_with_timeout(cmd, operation, 60).await
+    Ok(raw_output(cmd, operation, 60)
+        .await?
+        .trim_end_matches('\n')
+        .to_string())
 }
 
-async fn output_with_timeout(cmd: &mut Command, operation: &str, seconds: u32) -> Result<String> {
+async fn raw_output(cmd: &mut Command, operation: &str, seconds: u32) -> Result<String> {
     let child = cmd
         .spawn()
         .with_context(|| format!("Cannot start Git {operation}"))?;
@@ -73,14 +77,40 @@ async fn output_with_timeout(cmd: &mut Command, operation: &str, seconds: u32) -
         result.status.success(),
         "Git {operation} failed. Check the branch, credentials and local changes."
     );
-    Ok(String::from_utf8(result.stdout)?
-        .trim_end_matches('\n')
-        .to_string())
+    Ok(String::from_utf8(result.stdout)?)
+}
+
+pub(crate) fn file_git(root: &Path) -> Command {
+    let mut cmd = git(root);
+    cmd.env_remove("GIT_INDEX_FILE").args([
+        "--no-optional-locks",
+        "--no-replace-objects",
+        "--literal-pathspecs",
+    ]);
+    cmd
+}
+
+pub(crate) async fn tracked_block(root: &Path, sha: &str, path: &str) -> Result<(String, String)> {
+    let entry = output(
+        file_git(root).args(["ls-tree", "-z", sha, "--", path]),
+        "block lookup",
+    )
+    .await?;
+    let (info, name) = entry
+        .strip_suffix('\0')
+        .and_then(|entry| entry.split_once('\t'))
+        .context("Block is not tracked in this revision")?;
+    let (mode, oid) = info.split_once(" blob ").context("Expected a Git blob")?;
+    ensure!(
+        name == path && matches!(mode, "100644" | "100755"),
+        "Expected one tracked regular block file"
+    );
+    Ok((mode.to_owned(), oid.to_owned()))
 }
 
 async fn check_tree(root: &Path, sha: &str) -> Result<()> {
     let tracked = output(
-        git(root).args(["ls-tree", "-r", "-z", sha]),
+        file_git(root).args(["ls-tree", "-r", "-z", sha]),
         "tracked path inventory",
     )
     .await?;
@@ -131,13 +161,13 @@ async fn snapshot(root: &Path, sha: &str, plan_id: Option<&str>) -> Result<(Temp
     std::fs::create_dir(&path)?;
     let index = dir.path().join(".index");
     output(
-        git(root)
+        file_git(root)
             .env("GIT_INDEX_FILE", &index)
             .args(["read-tree", sha]),
         "read-tree",
     )
     .await?;
-    let mut checkout = git(root);
+    let mut checkout = file_git(root);
     checkout
         .env("GIT_INDEX_FILE", &index)
         .arg("checkout-index")
@@ -268,7 +298,7 @@ pub async fn sync(project: &Project, branch: &str) -> Result<String> {
         .context("PIPELARK_GIT_FETCH_TIMEOUT_SECONDS must be a positive integer")?;
     let before = branch_head(root, branch).await?;
     let remote = format!("refs/heads/{branch}:refs/pipelark/{branch}");
-    output_with_timeout(
+    raw_output(
         git(root).args([
             "fetch",
             "--no-tags",
@@ -396,6 +426,112 @@ pub(crate) async fn accepted(root: &Path, branch: &str) -> Result<String> {
         "Local HEAD differs from the last synchronized revision"
     );
     Ok(sha)
+}
+
+fn local_block(block: &plan::Block) -> Option<String> {
+    if block.uuid.contains(['/', '\\', '\0']) || block.external_file() {
+        return None;
+    }
+    let folder = match block.kind() {
+        "custom" => "custom".to_owned(),
+        kind => format!("{kind}s"),
+    };
+    let ext = plan::extension(block.language()).ok()?;
+    Some(format!("{folder}/{}.{ext}", block.uuid))
+}
+
+pub async fn pipeline_history(project: &Project, id: &str) -> Result<Value> {
+    let current = project.plan_revision(id).await?;
+    let head = current.sha.context("Pipeline history requires Git sync")?;
+    let blocks = plan::load(&current.project.root, id).context("Unable to load pipeline blocks")?;
+    let log = output(
+        file_git(&project.root)
+            .args([
+                "log",
+                "--first-parent",
+                "--max-count=50",
+                "--no-patch",
+                "--no-show-signature",
+                "--format=%H %ct",
+                &head,
+                "--",
+            ])
+            .arg(format!("pipelines/{id}/metadata.yaml"))
+            .args(blocks.iter().filter_map(local_block)),
+        "pipeline history",
+    )
+    .await?;
+    let mut revisions = Vec::new();
+    for line in log.lines() {
+        let (revision, seconds) = line.split_once(' ').context("Invalid Git history entry")?;
+        ensure!(valid_commit(revision), "Invalid Git history revision");
+        let timestamp_ms = seconds
+            .parse::<i64>()?
+            .checked_mul(1000)
+            .context("Invalid Git timestamp")?;
+        revisions.push(json!({"revision":revision,"timestamp_ms":timestamp_ms}));
+    }
+    Ok(json!({"pipeline":id,"revision":head,"revisions":revisions}))
+}
+
+pub(crate) async fn historical_edit(
+    project: &Project,
+    id: &str,
+    uuid: &str,
+    revision: &str,
+    expected_revision: Option<&str>,
+) -> Result<studio::Edit> {
+    ensure!(valid_commit(revision), "Expected a full Git commit ID");
+    let current = project.revision().await?;
+    let head = current.sha.context("Block history requires Git sync")?;
+    ensure!(
+        expected_revision.is_none_or(|expected| expected == head),
+        "Revision changed. Compare the latest block before restoring."
+    );
+    let path = studio::block_path(&current.project, id, uuid)?;
+    let root = &project.root;
+    let ancestor = output(
+        file_git(root).args(["merge-base", revision, &head]),
+        "block history lookup",
+    )
+    .await?;
+    ensure!(
+        ancestor == revision,
+        "Select a commit in the accepted revision's history"
+    );
+
+    // Validate membership in both plans before reading the historical blob.
+    let (_dir, previous) = snapshot(root, revision, Some(id)).await?;
+    let old_path = plan::load(&previous, id)
+        .context("Unable to load historical pipeline blocks")?
+        .iter()
+        .find(|block| block.uuid == uuid)
+        .and_then(local_block)
+        .context("No local block with this ID in that revision")?;
+    ensure!(
+        path.strip_prefix(&current.project.root)? == Path::new(&old_path),
+        "Block type or language changed. Review the change in Git."
+    );
+    let (_, oid) = tracked_block(root, revision, &old_path).await?;
+    let code = raw_output(
+        file_git(root).args(["cat-file", "blob", &oid]),
+        "historical block read",
+        60,
+    )
+    .await?;
+    Ok(studio::Edit {
+        original: std::fs::read_to_string(path)?,
+        revision: Some(head),
+        code,
+    })
+}
+
+pub async fn block_at(project: &Project, id: &str, uuid: &str, revision: &str) -> Result<Value> {
+    let edit = historical_edit(project, id, uuid, revision, None).await?;
+    Ok(json!({
+        "pipeline": id, "block": uuid, "revision": revision, "code": edit.code,
+        "current_revision": edit.revision, "original": edit.original,
+    }))
 }
 
 async fn usable_revision(root: &Path, branch: &str) -> Option<String> {

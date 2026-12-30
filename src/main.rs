@@ -6,9 +6,12 @@ mod cli;
 mod code_mode;
 mod connections;
 mod control;
+mod dry_run;
 mod executor;
 mod gateway;
 mod history;
+mod identity_db;
+mod inspector;
 mod inventory;
 mod keys;
 mod login;
@@ -17,6 +20,7 @@ mod oauth;
 mod outbox;
 mod plan;
 mod publish;
+mod reports;
 mod runs;
 mod schedule;
 mod source;
@@ -339,6 +343,11 @@ impl Project {
         let mut worker = command
             .kill_on_drop(true)
             .env_remove("PIPELARK_ACCESS_FILE")
+            .env_remove("PIPELARK_SMTP_FILE")
+            .env_remove("PIPELARK_AUTH_DIR")
+            .env_remove("PIPELARK_AUTH_POSTGRES_FILE")
+            .env_remove("PIPELARK_AUTH_USERS")
+            .env_remove("PIPELARK_SCHEDULE_CLAIM_DIR")
             .env_remove("PIPELARK_NOTIFY")
             .env_remove("PIPELARK_TOKEN_FILE")
             .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
@@ -520,6 +529,11 @@ async fn remote_worker(
         .arg(path)
         .args([id, partition])
         .env_remove("PIPELARK_ACCESS_FILE")
+        .env_remove("PIPELARK_SMTP_FILE")
+        .env_remove("PIPELARK_AUTH_DIR")
+        .env_remove("PIPELARK_AUTH_POSTGRES_FILE")
+        .env_remove("PIPELARK_AUTH_USERS")
+        .env_remove("PIPELARK_SCHEDULE_CLAIM_DIR")
         .env_remove("PIPELARK_NOTIFY")
         .env_remove("PIPELARK_TOKEN_FILE")
         .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
@@ -624,6 +638,7 @@ fn main() -> Result<()> {
 
 #[tokio::main]
 async fn run_cli(args: Vec<String>) -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if let [cmd, root, id, partition, revision @ ..] = args.as_slice()
         && cmd == "worker"
         && revision.len() <= 1
@@ -661,6 +676,10 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     };
     let local = args.as_slice() == ["local"];
     if local {
+        ensure!(
+            !auth::enabled() && env::var_os("PIPELARK_AUTH_USERS").is_none(),
+            "Use pipelark serve PROJECT for native sign-in. Local mode clears authentication settings."
+        );
         #[cfg(unix)]
         use std::os::unix::process::CommandExt;
         let mut cmd = std::process::Command::new(env::current_exe()?);
@@ -671,6 +690,8 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             "LANG",
             "PIPELARK_PYTHON",
             "PIPELARK_TOOLCHAINS",
+            "PIPELARK_OUTPUT_MEMORY_BYTES",
+            "PIPELARK_SQL_POOL_SIZE",
             "PIPELARK_MAX_RUNS",
             "PIPELARK_HISTORY_MAX_EVENTS",
             "PIPELARK_MCP_OPERATE",
@@ -774,14 +795,32 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                 "native" => studio::serve(project).await,
                 "mage" => {
                     ensure!(
-                        env::var_os("PIPELARK_ACCESS_FILE").is_none(),
-                        "Team access requires native Studio"
+                        env::var_os("PIPELARK_ACCESS_FILE").is_none() && !auth::enabled(),
+                        "Authentication requires native Studio"
                     );
                     source::start_watch(&project)?;
                     gateway::serve(project).await
                 }
                 _ => bail!("PIPELARK_RUNTIME must be native or mage"),
             }
+        }
+        [cmd, _, id] if matches!(cmd.as_str(), "dry-run" | "inspector" | "revisions") => {
+            println!(
+                "{:#}",
+                reports::read(&project, id, cmd, None, Default::default()).await?
+            );
+            Ok(())
+        }
+        [cmd, _, id, block, sha] if cmd == "snapshot" => {
+            println!("{:#}", source::block_at(&project, id, block, sha).await?);
+            Ok(())
+        }
+        [cmd, _, id, block, sha, expected] if cmd == "restore" => {
+            println!(
+                "{:#}",
+                publish::restore(&project, id, block, sha, expected, None).await?
+            );
+            Ok(())
         }
         [cmd, _, id, block] if cmd == "show" || cmd == "edit" => {
             let result = if cmd == "show" {

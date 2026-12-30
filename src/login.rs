@@ -1,4 +1,5 @@
-use crate::auth::{allowed, csrf, db, digest, now, origin, random, session};
+use crate::auth::{allowed, csrf, digest, now, origin, random, session};
+use crate::identity_db::{Transaction, read, write};
 use anyhow::{Result, anyhow, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
@@ -9,7 +10,6 @@ use axum::{
     routing::{get, post},
 };
 use lettre::{Message, SmtpTransport, Transport, transport::smtp::authentication::Credentials};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use std::{env, time::Duration};
 use tokio::{sync::Semaphore, task::spawn_blocking};
@@ -20,15 +20,6 @@ const RECENT: i64 = 600;
 const SESSION_SECONDS: i64 = 8 * 3600;
 static WORK: Semaphore = Semaphore::const_new(4);
 static MAIL: Semaphore = Semaphore::const_new(4);
-
-pub fn schema(c: &Connection) -> Result<()> {
-    c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS passwords(email TEXT PRIMARY KEY, hash TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS login_codes(email TEXT PRIMARY KEY, hash TEXT NOT NULL, expires INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS login_limits(bucket TEXT PRIMARY KEY, until_ts INTEGER NOT NULL, attempts INTEGER NOT NULL);",
-    )?;
-    Ok(())
-}
 
 pub fn routes() -> Router {
     Router::new()
@@ -69,14 +60,15 @@ fn send(email: &str, code: &str) -> Result<()> {
     Ok(())
 }
 
-fn limit(c: &Connection, bucket: &str, seconds: i64, max: i64) -> Result<bool> {
+fn limit(tx: &mut Transaction<'_>, bucket: &str, seconds: i64, max: i64) -> Result<bool> {
     let t = now();
-    let changed = c.execute(
-        "INSERT INTO login_limits VALUES (?1,?2,1) ON CONFLICT(bucket) DO UPDATE SET
-         attempts=CASE WHEN until_ts<=?3 THEN 1 ELSE attempts+1 END,
-         until_ts=CASE WHEN until_ts<=?3 THEN ?2 ELSE until_ts END
-         WHERE until_ts<=?3 OR attempts<?4",
-        params![bucket, t + seconds, t, max],
+    let changed = tx.execute(
+        "INSERT INTO login_limits(bucket,until_ts,attempts) VALUES ($1,$2,1)
+         ON CONFLICT(bucket) DO UPDATE SET
+         attempts=CASE WHEN login_limits.until_ts<=$3 THEN 1 ELSE login_limits.attempts+1 END,
+         until_ts=CASE WHEN login_limits.until_ts<=$3 THEN $2 ELSE login_limits.until_ts END
+         WHERE login_limits.until_ts<=$3 OR login_limits.attempts<$4",
+        &[&bucket, &(t + seconds), &t, &max],
     )?;
     Ok(changed == 1)
 }
@@ -85,24 +77,29 @@ fn request_code(email: String) -> Result<()> {
     if !allowed(&email) {
         return Ok(());
     }
-    let c = db()?;
-    if !limit(&c, &format!("email:{email}"), 60, 1)?
-        || !limit(&c, &format!("hour:{email}"), 3600, 6)?
-    {
-        return Ok(());
-    }
     let code = random()[..16].to_owned();
     let hash = digest(&code);
-    c.execute(
-        "INSERT OR REPLACE INTO login_codes VALUES (?1,?2,?3)",
-        params![email, hash, now() + RECENT],
-    )?;
-    drop(c);
-    if send(&email, &code).is_err() {
-        db()?.execute(
-            "DELETE FROM login_codes WHERE email=? AND hash=?",
-            params![email, hash],
+    let issued = write(|tx| {
+        tx.lock(&email)?;
+        if !limit(tx, &format!("email:{email}"), 60, 1)?
+            || !limit(tx, &format!("hour:{email}"), 3600, 6)?
+        {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO login_codes(email,hash,expires) VALUES ($1,$2,$3)
+             ON CONFLICT(email) DO UPDATE SET hash=excluded.hash, expires=excluded.expires",
+            &[&email, &hash, &(now() + RECENT)],
         )?;
+        Ok(true)
+    })?;
+    if issued && send(&email, &code).is_err() {
+        write(|tx| {
+            tx.execute(
+                "DELETE FROM login_codes WHERE email=$1 AND hash=$2",
+                &[&email, &hash],
+            )
+        })?;
         return Err(anyhow!("SMTP delivery failed"));
     }
     Ok(())
@@ -119,22 +116,24 @@ struct Login {
 
 fn authenticate(body: Login) -> Result<String> {
     let email = body.email;
-    let mut c = db()?;
-    ensure!(limit(&c, "login", 60, 120)?, "Too many attempts");
     let eligible = allowed(&email);
     let key = if eligible {
         format!("{}:{email}", body.method)
     } else {
         "unknown".into()
     };
-    ensure!(limit(&c, &key, 300, 8)?, "Too many attempts");
+    // Commit rate limits even if credential verification fails.
+    let permitted = write(|tx| Ok(limit(tx, "login", 60, 120)? && limit(tx, &key, 300, 8)?))?;
+    ensure!(permitted, "Too many attempts");
     let mut verified = None;
     if body.method == "password" {
-        let stored: Option<String> = c
-            .query_row("SELECT hash FROM passwords WHERE email=?", [&email], |r| {
-                r.get(0)
-            })
-            .optional()?;
+        let stored: Option<String> = read(|tx| {
+            tx.optional(
+                "SELECT hash FROM passwords WHERE email=$1",
+                &[&email],
+                |r| r.get(0),
+            )
+        })?;
         let Some(hash) = stored else {
             let _ = password_hash(&body.value);
             return Err(anyhow!("Invalid credentials"));
@@ -149,36 +148,38 @@ fn authenticate(body: Login) -> Result<String> {
         verified = Some(hash);
     }
     ensure!(eligible, "Not permitted");
-    let tx = c.transaction()?;
-    if let Some(hash) = verified {
-        ensure!(
-            tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM passwords WHERE email=? AND hash=?)",
-                params![email, hash],
-                |r| r.get::<_, bool>(0)
-            )?,
-            "Password changed"
-        );
-    } else {
-        let hash = digest(&body.value.trim().to_ascii_lowercase());
-        ensure!(
-            tx.execute(
-                "DELETE FROM login_codes WHERE email=? AND hash=? AND expires>?",
-                params![email, hash, now()]
-            )? == 1,
-            "Invalid code"
-        );
-    }
-    let token = random();
-    let t = now();
-    tx.execute("DELETE FROM sessions WHERE expires<=?", [t])?;
-    tx.execute(
-        "INSERT INTO sessions(hash,email,expires,created) VALUES (?,?,?,?)",
-        params![digest(&token), email, t + SESSION_SECONDS, t],
-    )?;
-    tx.execute("DELETE FROM login_limits WHERE bucket=?", [key])?;
-    tx.commit()?;
-    Ok(token)
+    write(|tx| {
+        tx.lock(&email)?;
+        if let Some(hash) = verified {
+            ensure!(
+                tx.optional(
+                    "SELECT 1 FROM passwords WHERE email=$1 AND hash=$2",
+                    &[&email, &hash],
+                    |_| Ok(())
+                )?
+                .is_some(),
+                "Password changed"
+            );
+        } else {
+            let hash = digest(&body.value.trim().to_ascii_lowercase());
+            ensure!(
+                tx.execute(
+                    "DELETE FROM login_codes WHERE email=$1 AND hash=$2 AND expires>$3",
+                    &[&email, &hash, &now()]
+                )? == 1,
+                "Invalid code"
+            );
+        }
+        let token = random();
+        let t = now();
+        tx.execute("DELETE FROM sessions WHERE expires<=$1", &[&t])?;
+        tx.execute(
+            "INSERT INTO sessions(hash,email,expires,created) VALUES ($1,$2,$3,$4)",
+            &[&digest(&token), &email, &(t + SESSION_SECONDS), &t],
+        )?;
+        tx.execute("DELETE FROM login_limits WHERE bucket=$1", &[&key])?;
+        Ok(token)
+    })
 }
 
 fn cookie(value: &str, ttl: i64) -> Response {
@@ -235,15 +236,22 @@ fn session_hash(h: &HeaderMap) -> Option<String> {
     found
 }
 
-fn recent(c: &Connection, email: &str, hash: &str) -> Result<bool> {
-    Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE hash=? AND email=? AND created>? AND expires>?)",params![hash,email,now()-RECENT,now()],|r|r.get(0))?)
+fn recent(email: &str, hash: &str) -> Result<bool> {
+    read(|tx| {
+        let t = now();
+        Ok(tx
+            .optional(
+                "SELECT 1 FROM sessions WHERE hash=$1 AND email=$2 AND created>$3 AND expires>$4",
+                &[&hash, &email, &(t - RECENT), &t],
+                |_| Ok(()),
+            )?
+            .is_some())
+    })
 }
 
 async fn password_page(h: HeaderMap) -> Response {
     if let (Some(email), Some(hash)) = (session(&h), session_hash(&h))
-        && db()
-            .and_then(|c| recent(&c, &email, &hash))
-            .unwrap_or(false)
+        && recent(&email, &hash).unwrap_or(false)
     {
         return Html(LOGIN).into_response();
     }
@@ -279,19 +287,27 @@ async fn change_password(h: HeaderMap, Json(input): Json<Password>) -> StatusCod
     };
     let result = spawn_blocking(move || -> Result<()> {
         let _permit = permit;
-        let mut c = db()?;
-        ensure!(recent(&c, &email, &hash)?, "Sign in again");
+        ensure!(recent(&email, &hash)?, "Sign in again");
         let phc = password_hash(&input.password)?;
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        ensure!(recent(&tx, &email, &hash)?, "Sign in again");
-        tx.execute(
-            "INSERT OR REPLACE INTO passwords VALUES (?,?)",
-            params![email, phc],
-        )?;
-        tx.execute("DELETE FROM login_codes WHERE email=?", [&email])?;
-        tx.execute("DELETE FROM sessions WHERE email=?", [&email])?;
-        tx.commit()?;
-        Ok(())
+        write(|tx| {
+            tx.lock(&email)?;
+            let t = now();
+            ensure!(
+                tx.execute(
+                    "DELETE FROM sessions WHERE hash=$1 AND email=$2 AND created>$3 AND expires>$4",
+                    &[&hash, &email, &(t - RECENT), &t],
+                )? == 1,
+                "Sign in again"
+            );
+            tx.execute(
+                "INSERT INTO passwords(email,hash) VALUES ($1,$2)
+                 ON CONFLICT(email) DO UPDATE SET hash=excluded.hash",
+                &[&email, &phc],
+            )?;
+            tx.execute("DELETE FROM login_codes WHERE email=$1", &[&email])?;
+            tx.execute("DELETE FROM sessions WHERE email=$1", &[&email])?;
+            Ok(())
+        })
     })
     .await;
     if matches!(result, Ok(Ok(()))) {
@@ -306,9 +322,7 @@ async fn logout(h: HeaderMap) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(hash) = session_hash(&h)
-        && db()
-            .and_then(|c| Ok(c.execute("DELETE FROM sessions WHERE hash=?", [hash])?))
-            .is_err()
+        && write(|tx| tx.execute("DELETE FROM sessions WHERE hash=$1", &[&hash])).is_err()
     {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }

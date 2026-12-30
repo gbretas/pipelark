@@ -179,3 +179,18 @@ Pass a project path for stdio. Commands print
 client JSON without tokens. Supply team authorization through
 the client's secure header settings. Use `pipelark workspace --help` for
 [storage operations](workspaces.md).
+
+## Review a pipeline
+
+From a project directory, replace `daily_sales` with the pipeline ID.
+
+```sh
+pipelark pipelines dry-run daily_sales
+pipelark pipelines inspector daily_sales
+pipelark pipelines revisions daily_sales
+```
+
+The [dry run](dry-run.md) reads the native plan. The [Inspector](inspector.md)
+summarizes recorded runs. Neither starts a worker. In Git mode, use
+[block snapshots and restore](git-create.md#restore-a-block) to review an
+earlier version before publishing.

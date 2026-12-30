@@ -87,8 +87,8 @@ nav { overflow:auto; flex:1; margin-bottom:12px }
 .pipeline small { font:11px var(--mono); margin-left:auto; color:var(--muted) }
 .pipeline .issue { margin-left:auto; color:var(--amber) }
 #new { min-height:36px; margin:0 4px 12px }
-#connectAgent, #openSettings { margin:2px 0 0; justify-content:flex-start; padding:0 10px; gap:10px }
-#connectAgent svg, #openSettings svg { color:var(--muted) }
+#connectAgent, #openSettings, #openMigration { margin:2px 0 0; justify-content:flex-start; padding:0 10px; gap:10px }
+#connectAgent svg, #openSettings svg, #openMigration svg { color:var(--muted) }
 #openSettings small { margin-left:auto; font:10px var(--mono) }
 #shade, #menu, #closeNav { display:none }
 main { display:flex; flex-direction:column; min-height:0; min-width:0 }
@@ -145,6 +145,12 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 #zoom button:hover:not(:disabled) { background:var(--surface); color:white }
 #zoom #scale { width:48px; font:12px var(--mono) }
 #zoom #fit { margin-left:4px }
+#zoom #arrange[aria-pressed=true] { color:var(--teal); background:var(--green) }
+#arrangement { padding:6px var(--pad); background:var(--panel); border-bottom:1px solid var(--edge); flex-wrap:wrap; gap:6px 10px }
+#arrangement small { flex:1 1 180px }
+#arrangement .row { gap:3px }
+#arrangement .icon { border-color:var(--line); color:var(--soft); font-size:17px }
+.sr-only { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
 #viewport { overflow:auto; flex:1; position:relative; cursor:grab; scrollbar-gutter:stable both-edges }
 #viewport.panning { cursor:grabbing; user-select:none }
 #space { position:relative; margin:auto }
@@ -162,7 +168,10 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 .node {
   position:absolute; display:flex; flex-direction:column; align-items:stretch; justify-content:space-between;
   gap:0; padding:10px 12px; border-radius:7px; border-color:#445966; background:#192630; text-align:left;
+  cursor:grab; touch-action:none; user-select:none;
 }
+.node.dragging, .node:focus-visible { z-index:1 }
+.node.dragging { cursor:grabbing; outline:2px solid var(--teal); box-shadow:0 8px 24px #0006 }
 .node[aria-pressed=true], .node[aria-pressed=true]:hover { background:#14302f; border-color:var(--teal); box-shadow:inset 0 0 0 1px var(--teal) }
 .node:has([data-state=failed]) { background:#33242a; border-color:var(--red) }
 .node:has([data-state=running]) { background:#192c42; border-color:var(--blue) }
@@ -231,13 +240,21 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 #workspace.expanded { grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr) }
 #workspace.expanded #map, #workspace.expanded #monitor { display:none }
 #monitor { min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--edge) }
-#monitor .pane-head { gap:20px }
+#monitor .pane-head { gap:14px }
 .tab { position:relative; height:100%; padding:0; border:0; border-radius:0; background:none; color:var(--muted); gap:7px }
 .tab[aria-pressed=true], .tab:hover:not(:disabled) { background:none; color:var(--ink) }
 .tab[aria-pressed=true]::after { content:""; position:absolute; inset:auto 0 -1px; height:2px; background:var(--teal) }
 .tab[aria-pressed=true] svg { color:var(--teal) }
 #update { margin-left:auto }
 #execution, #history { min-height:0; overflow:auto; padding:var(--pad); font-size:13px }
+#logs { display:flex; flex-direction:column; min-height:0; padding:var(--pad); gap:10px; flex:1 }
+#logs select { min-width:0; flex:1; background:var(--bg); border:1px solid var(--line); padding:8px; border-radius:var(--radius); color:var(--ink); font:12px var(--mono) }
+#logs label { font-size:12px; gap:4px; color:var(--soft) }
+#logs input { accent-color:var(--teal) }
+#logStream { overflow:auto; background:var(--bg); padding:0 12px; border-radius:var(--radius); flex:1; min-height:136px; font:12px/1.55 var(--mono); overflow-wrap:anywhere; white-space:pre-wrap }
+#logStream > div { padding:10px 0; border-bottom:1px solid var(--edge) }
+#logStream small { display:block; margin-bottom:3px; font:11px/1.5 var(--mono) }
+#logStream > div:last-child { border-bottom:0 }
 #execution > .row, #scheduleBox > .row, .options > .row { flex-wrap:wrap; row-gap:4px }
 #state { font-size:21px; line-height:1.3; font-weight:640; letter-spacing:-.025em; gap:9px }
 #state::before { width:9px; height:9px }
@@ -281,6 +298,7 @@ summary { cursor:pointer; overflow-wrap:anywhere }
 .run-health { padding:12px 0 14px; border-bottom:1px solid var(--line) }
 .run-health strong { display:block; font-size:17px; font-variant-numeric:tabular-nums }
 .run-health small { display:block; color:var(--muted); font-size:11px }
+.run-health > button { margin-top:12px; width:100% }
 .run-strip { display:flex; align-items:end; gap:3px; height:42px; margin:10px 0 5px }
 .run-strip button { flex:1; padding:0; border:0; min-height:100%; max-width:24px; align-items:end; background:transparent }
 .run-strip button::after { content:""; width:100%; height:var(--height); background:currentColor; border-radius:2px; opacity:.85 }
@@ -301,6 +319,18 @@ dd { margin:0; text-align:right; overflow-wrap:anywhere; font-family:var(--mono)
 dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:9px; padding:24px; width:min(425px,92vw); box-shadow:0 14px 50px #0007 }
 #scheduleBox { font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
 #scheduleSummary { display:block; margin:5px 0 10px; color:var(--soft) }
+.calendar { margin:8px 0 14px; padding:4px 10px; background:var(--bg); border-radius:var(--radius); font-variant-numeric:tabular-nums }
+.calendar summary { color:var(--soft); font-size:13px; line-height:2; font-weight:600 }
+.calendar .month { margin:6px 0; font-size:13px }
+.calendar table { width:100%; table-layout:fixed; border-spacing:3px; font-size:12px; text-align:center }
+.calendar th { color:var(--muted); font-size:11px; font-weight:500 }
+.calendar td { color:var(--soft); height:26px; border-radius:3px }
+.calendar td.scheduled { color:var(--teal); background:var(--green); font-weight:650; box-shadow:inset 0 -2px var(--teal) }
+.calendar [aria-current=date] { outline:1px solid var(--blue) }
+.calendar ol { padding:0; margin:8px 0; list-style:none; border-top:1px solid var(--edge) }
+.calendar li { padding:4px 0; font-size:12px }
+.calendar li:first-child { color:var(--teal) }
+.calendar small { display:block; margin:6px 0 }
 #scheduleBox button, #runFields { min-height:32px; padding:0 10px; font-size:12px }
 #queueSummary { display:grid; gap:3px; margin-bottom:12px }
 #queueSummary b { font-size:13px; color:var(--ink) }
@@ -340,6 +370,27 @@ dialog p { font-size:13px; color:var(--soft); margin:12px 0 20px }
 dialog label { display:block; font-size:13px; font-weight:580 }
 dialog .actions { margin-top:24px; justify-content:flex-end; flex-wrap:wrap }
 dialog .notice { margin-top:14px; border-radius:6px }
+#migrationDialog { width:min(660px,94vw); padding:0; max-height:90dvh; overflow:hidden }
+#migrationDialog[open] { display:flex; flex-direction:column }
+#migrationDialog header, #migrationDialog footer { padding:14px var(--pad); flex:none }
+#migrationDialog header { border-bottom:1px solid var(--edge) }
+#migrationDialog footer { border-top:1px solid var(--edge); flex-wrap:wrap }
+#migrationNext { margin-left:auto }
+#migrationBody { overflow:auto; padding:var(--pad); overflow-wrap:anywhere }
+#migrationBody h3 { font-size:16px; margin:8px 0 }
+#migrationBody label { display:flex; gap:9px; align-items:baseline; margin:12px 0; font-weight:450; color:var(--soft) }
+#migrationBody input { accent-color:var(--teal); flex:none }
+#migrationStats { display:flex; gap:8px; margin:16px 0 }
+#migrationStats > div { flex:1; padding:12px; background:var(--surface); border-radius:var(--radius) }
+#migrationStats strong { display:block; font:600 21px var(--mono) }
+#migrationFindings article { border-top:1px solid var(--edge); padding:10px 0; font-size:13px }
+#migrationFindings button { min-width:0; justify-content:flex-start; padding:0; min-height:28px; background:none; color:var(--teal); font:13px var(--mono); border:none; white-space:normal; text-align:left }
+#migrationFindings button:hover { text-decoration:underline }
+#migrationFindings p, #migrationLimits p { margin:6px 0; font-size:12px }
+#migrationFindings article > p.issue { color:var(--amber) }
+#migrationLimits { margin-top:16px }
+#migrationLimits summary { color:var(--soft); font-size:13px }
+#migrationReport { display:block; color:var(--teal); font-weight:550; font-size:13px; padding:6px 0 }
 #settingsDialog { width:min(800px,96vw); max-width:96vw; max-height:92dvh; padding:0; overflow:hidden }
 #settingsDialog[open] { display:flex; flex-direction:column }
 #settingsDialog header { flex:none; border-bottom:1px solid var(--edge); padding:15px 20px }
@@ -430,6 +481,7 @@ dialog .notice { margin-top:14px; border-radius:6px }
   #monitor { grid-column:1; grid-row:auto; border:0; border-top:1px solid var(--edge) }
   #editor, #monitor, #actionError, #statusError, #variables { scroll-margin-top:var(--bar) }
   #execution, #history { overflow:visible }
+  #logStream { flex:none; max-height:52dvh }
   .pane-head { padding:0 12px; gap:7px }
   #gutter { min-width:33px; padding:17px 6px }
   #paint, #code { padding:17px 6px }
@@ -442,6 +494,10 @@ dialog .notice { margin-top:14px; border-radius:6px }
   dialog { padding:18px }
 }
 @media (max-width:600px) {
+  .toolbar { gap:6px; padding-inline:8px }
+  .segment .tab svg { display:none }
+  #zoom button { width:30px }
+  #zoom #fit { margin-left:0 }
   #workspace:not(.expanded) { grid-template-rows:clamp(330px,52dvh,430px) auto auto }
   .node { padding:8px 10px }
   .node .row { gap:4px }
@@ -459,7 +515,9 @@ dialog .notice { margin-top:14px; border-radius:6px }
   #start svg, #stop svg, .segment .tab svg, .pane-head .file, #jumpRun::after { display:none }
   .top h1 { font-size:14px }
   #jumpRun { gap:4px; font-size:11px }
-  #zoom button { width:32px }
+  #zoom button { width:27px }
+  #zoom #scale { width:39px }
+  #monitor .pane-head { gap:10px }
   #outputAdvice { padding-inline:5px }
   #weekdays button { font-size:11px }
 }
@@ -478,6 +536,14 @@ dialog .notice { margin-top:14px; border-radius:6px }
 #sqlConnections .preferences {display:grid;gap:10px;margin:10px 0}
 #sshHosts dl,#addHost {margin:16px 0}
 #addHost summary,#settingsBody a {color:var(--teal);cursor:pointer}
+#inspectorPanel { margin:12px 0; padding:10px 0; border-top:1px solid var(--line); overflow-wrap:anywhere }
+#inspectorPanel input { width:100%; margin-top:8px }
+#inspectorPanel .row { flex-wrap:wrap }
+#gitPanel { padding:4px 12px; border-bottom:1px solid var(--line) }
+dialog.revision-review { width:min(1000px,94vw); max-height:90dvh; overflow:auto }
+.revision-review select { flex:1; min-width:0 }
+.revision-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:12px; margin-top:16px }
+.revision-columns pre { overflow:auto; max-height:48dvh; padding:12px; background:#101820; color:#e2ecf4; font:13px/1.6 monospace }
 </style>
 </head>
 <body>
@@ -538,6 +604,9 @@ dialog .notice { margin-top:14px; border-radius:6px }
   <div id="scanResult" role="status" hidden></div>
   <nav id="pipelines" aria-label="Pipelines"></nav>
   <button id="new" disabled><svg><use href="#plus"/></svg>New pipeline</button>
+  <button id="openMigration" class="ghost" aria-haspopup="dialog" aria-controls="migrationDialog" disabled>
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h9m-9 7h5m-5 7h9m2-12 5 5-5 5m-3-5h8"/></svg>Migrate from Mage
+  </button>
   <button id="connectAgent" class="ghost" aria-haspopup="dialog"><svg><use href="#plug"/></svg>Connect agent · MCP</button>
   <button id="openSettings" class="ghost" aria-haspopup="dialog" aria-controls="settingsDialog"><svg><use href="#sliders"/></svg>Settings</button>
 </aside>
@@ -609,13 +678,27 @@ pipelark dev --cwd sales-demo</textarea>
           <button id="showOrder" class="tab" aria-controls="order" aria-pressed="false"><svg><use href="#listIcon"/></svg>Order</button>
         </div>
         <small id="blocksLabel"></small>
-        <div id="zoom" class="segment" role="group" aria-label="Graph zoom">
+        <div id="zoom" class="segment" role="group" aria-label="Graph tools">
+          <button id="arrange" title="Arrange blocks" aria-label="Arrange blocks" aria-controls="arrangement" aria-pressed="false">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4"/></svg>
+          </button>
           <button id="out" aria-label="Zoom out" title="Zoom out"><svg><use href="#minus"/></svg></button>
           <button id="scale" title="Reset zoom">100%</button>
           <button id="in" aria-label="Zoom in" title="Zoom in"><svg><use href="#plus"/></svg></button>
           <button id="fit" title="Fit graph" aria-label="Fit graph"><svg><use href="#fitIcon"/></svg></button>
         </div>
       </div>
+      <div class="row" id="arrangement" hidden>
+        <small id="moveHint">Drag a block or use Shift + arrow keys. Moving blocks only changes this view.</small>
+        <div class="row" role="group" aria-label="Move selected block">
+          <button class="icon" aria-label="Move left" data-move="ArrowLeft">←</button>
+          <button class="icon" aria-label="Move up" data-move="ArrowUp">↑</button>
+          <button class="icon" aria-label="Move down" data-move="ArrowDown">↓</button>
+          <button class="icon" aria-label="Move right" data-move="ArrowRight">→</button>
+        </div>
+        <button id="resetLayout">Reset layout</button>
+      </div>
+      <span class="sr-only" role="status" id="moveStatus"></span>
       <div id="reviewSource" hidden></div>
       <div id="viewport" hidden><div id="space"><div id="graph"></div></div></div>
       <div id="order" hidden></div>
@@ -631,6 +714,7 @@ pipelark dev --cwd sales-demo</textarea>
         <button id="expand" class="icon" aria-pressed="false" title="Expand editor" aria-label="Expand editor"><svg><use href="#fitIcon"/></svg></button>
       </div>
       <div id="editError" class="notice" role="alert"></div>
+      <div id="gitPanel" hidden></div>
       <div id="editorMessage" class="center">Select a block to see its code.</div>
       <div id="buffer" hidden>
         <pre id="gutter" aria-hidden="true"></pre>
@@ -646,6 +730,7 @@ pipelark dev --cwd sales-demo</textarea>
     <section id="monitor" aria-label="Run monitor">
       <div class="row pane-head">
         <button id="runTab" class="tab" aria-controls="execution" aria-pressed="true"><svg><use href="#activity"/></svg>Run</button>
+        <button id="logsTab" class="tab" aria-controls="logs" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 6 6-6 6m8 0h8"/></svg>Logs</button>
         <button id="historyTab" class="tab" aria-controls="history" aria-pressed="false"><svg><use href="#historyIcon"/></svg>History</button>
         <button id="update" class="icon" aria-label="Refresh status" title="Refresh status"><svg><use href="#refreshIcon"/></svg></button>
       </div>
@@ -656,6 +741,7 @@ pipelark dev --cwd sales-demo</textarea>
         <button id="inspectBlock" aria-controls="editor" hidden><svg><use href="#fileIcon"/></svg><span class="clip"></span></button>
         <small id="pinned" class="mono" hidden></small>
         <details id="runSteps" hidden><summary>Run order</summary><div id="actualOrder"></div></details>
+        <div id="inspectorPanel" hidden></div>
         <div class="options">
           <div class="row spread"><label for="variables">Run variables</label><button id="runFields" type="button">Edit fields</button></div>
           <textarea id="variables" rows="4" placeholder='{&#10;  "batch_size": 500&#10;}' spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="hint"></textarea>
@@ -665,6 +751,7 @@ pipelark dev --cwd sales-demo</textarea>
         <div id="scheduleBox" hidden>
           <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
           <small id="scheduleSummary"></small>
+          <details id="forecast" class="calendar" hidden><summary></summary><div></div></details>
           <small id="queueSummary" hidden></small>
           <details id="queueTimes" hidden>
             <summary>Pending starts <span class="mono">UTC</span></summary>
@@ -680,10 +767,55 @@ pipelark dev --cwd sales-demo</textarea>
           <div class="row spread"><button id="scheduleEdit">Edit schedule</button><button id="scheduleToggle"></button></div>
         </div>
       </div>
+      <div id="logs" hidden>
+        <div class="row spread"><span class="status" id="logState" role="status"></span><small class="mono clip" id="logPartition"></small></div>
+        <div class="row">
+          <select id="logBlock" aria-label="Filter log by block"></select>
+          <label class="row"><input type="checkbox" id="logFollow" checked>Follow</label>
+        </div>
+        <div id="logStream" role="log" aria-label="Run events" tabindex="0"></div>
+        <small>Latest run · Up to 500 events. Block output stays on the worker.</small>
+      </div>
       <div id="history" hidden></div>
     </section>
   </div>
 </main>
+<dialog id="migrationDialog" aria-labelledby="migrationTitle">
+  <header class="row spread">
+    <h2 id="migrationTitle">Migrate from Mage</h2>
+    <button id="closeMigration" class="icon" aria-label="Close migration assistant"><svg aria-hidden="true"><use href="#close"/></svg></button>
+  </header>
+  <div id="migrationBody">
+    <span id="migrationStep" class="eyebrow"></span>
+    <h3 id="migrationHeading" tabindex="-1"></h3>
+    <div id="migrationError" class="notice" role="alert"></div>
+    <div id="migrationStats"></div>
+    <section id="migrationSetup">
+      <p>Assess the saved workspace on a copy of your Mage project. The assistant reads metadata without running blocks, moving credentials or changing triggers.</p>
+      <p id="migrationScope"></p>
+      <label id="sourceChoice"><input id="migrationCheck" type="checkbox" checked>Check saved block files, Python compilation and SQL aliases.</label>
+    </section>
+    <section id="migrationReview" hidden>
+      <small id="migrationCoverage"></small>
+      <label><input id="migrationFilter" type="checkbox">Only pipelines with plan or source issues</label>
+      <div id="migrationFindings"></div>
+    </section>
+    <section id="migrationPlan" hidden>
+      <p>Record the checks you have completed outside Studio. Download the report to keep your checklist. No schedule changes are made here.</p>
+      <label><input type="checkbox">Keep unsupported pipelines on their current runner. Review retries, callbacks and validation settings.</label>
+      <label><input type="checkbox">Map dependencies, connection aliases and secret references on an isolated worker.</label>
+      <label><input type="checkbox">Compare the same partition in staging. Reconcile rows, audit entries and watermarks before replaying writes.</label>
+      <label><input type="checkbox">Verify trigger arguments, time zones and ownership. Drain the old scheduler before enabling its replacement.</label>
+      <label><input type="checkbox">Document the rollback owner and last confirmed batch. Avoid duplicate writes when restoring the previous runner.</label>
+    </section>
+    <details id="migrationLimits" hidden><summary>What the report covers</summary><div></div></details>
+  </div>
+  <footer class="row">
+    <button id="migrationBack" hidden>Back</button>
+    <a id="migrationReport" download="pipelark-migration.json" hidden>Download JSON</a>
+    <button id="migrationNext" class="primary">Review pipelines</button>
+  </footer>
+</dialog>
 <dialog id="outputDialog" aria-labelledby="outputTitle">
   <form method="dialog">
     <h2 id="outputTitle">Output strategy</h2>
@@ -739,6 +871,7 @@ pipelark dev --cwd sales-demo</textarea>
     </div>
     <div class="row spread"><label>Start times</label><button type="button" id="addTime">+ Add time</button></div>
     <div id="times"></div>
+    <details id="previewDates" class="calendar"><summary></summary><div></div></details>
     <div class="row spread"><label for="defaults">Saved parameters</label><button id="savedFields" type="button">Edit fields</button></div>
     <textarea id="defaults" rows="4" spellcheck="false"></textarea>
     <small>Used for manual and scheduled Studio runs. One-run variables override these values. Never enter secrets.</small>
@@ -1089,6 +1222,10 @@ async function api(path, method = 'GET', body, action = 'studio', revision) {
   const response = await fetch(path, {
     method, headers, body, mode:'same-origin', redirect:'error', cache:'no-store'
   });
+  if (response.status === 401 && inventory?.mcp_resource) {
+    if (!dirty()) location.replace('/auth/login');
+    throw Error('Session expired. Sign in again in another tab before saving.');
+  }
   if (response.status === 401 && !$('signIn').open) $('signIn').showModal();
   if (!response.ok) {
     const reason = await response.text();
@@ -1127,6 +1264,7 @@ function controls() {
   $('new').title = gitMode() ? inventory?.git_write ? (canCreate() ? 'Create and publish to ' + gitSource() : 'Check permissions and refresh after Git sync') : 'Create new pipelines in the source repository' : inventory?.can_create === false ? 'Creation is restricted by your team policy' : 'Create a pipeline';
   $('refresh').disabled = inspecting || locked;
   $('check').hidden = !inventory?.can_check;
+  $('openMigration').disabled = !inventory || inspecting || locked;
   $('check').disabled = inspecting || locked || dirty();
   $('source').disabled = !inventory;
   $('start').hidden = !current || running();
@@ -1234,6 +1372,7 @@ function selectPipeline(p, selected) {
   ++statusRequest;
   ++historyRequest;
   current = p;
+  resetLogs();
   loadSchedule(p);
   plan = run = null;
   online = false;
@@ -1318,6 +1457,126 @@ async function inspect(preferred, check = false) {
   }
 }
 $('refresh').onclick = $('retryInspect').onclick = () => inspect();
+const migration = $('migrationDialog');
+let migrationStep, migrationScan, reportURL;
+function migrationPage(step) {
+  migrationStep = step;
+  $('migrationStep').textContent = 'Step ' + (step + 1) + ' of 3';
+  $('migrationHeading').textContent = ['Assess this workspace','Review compatibility','Plan the cutover'][step];
+  $('migrationSetup').hidden = step !== 0;
+  $('migrationReview').hidden = step !== 1;
+  $('migrationPlan').hidden = step !== 2;
+  $('migrationBack').hidden = $('migrationReport').hidden = $('migrationLimits').hidden = !step;
+  $('migrationNext').disabled = false;
+  $('migrationNext').textContent = ['Review pipelines','Plan cutover','Done'][step];
+  $('migrationError').textContent = '';
+  $('migrationBody').scrollTop = 0;
+  $('migrationHeading').focus({preventScroll:true});
+}
+function migrationStats(pipelines) {
+  const stats = $('migrationStats');
+  stats.replaceChildren();
+  const n = pipelines.filter(p => p.verdict === 'plannable').length;
+  for (const [name,count] of [['Visible',pipelines.length],['Plannable',n],['Plan issues',pipelines.length-n]]) {
+    const cell = element('div');
+    cell.append(element('strong','',count),element('small','',name));
+    stats.append(cell);
+  }
+}
+function renderFindings() {
+  const {pipelines, source_check} = migrationScan;
+  const list = $('migrationFindings');
+  const issues = pipelines.filter(p => p.reason || p.source_issues.length);
+  $('migrationCoverage').textContent = issues.length + ' of ' + pipelines.length + ' with issues · ' +
+    (source_check ? 'Saved sources checked for plannable pipelines.' : 'Plans only. Block files were not checked.');
+  list.replaceChildren();
+  for (const row of $('migrationFilter').checked ? issues : pipelines) {
+    const item = element('article'), heading = element('div','row spread');
+    const target = inventory.pipelines.find(p => p.uuid === row.uuid);
+    const link = element(target ? 'button' : 'strong','mono',row.uuid);
+    if (target) link.onclick = () => {
+      if (!canLeave()) return;
+      migration.close();
+      navigation(false);
+      selectPipeline(target, row.source_issues[0]?.block);
+    };
+    const status = element('span','status');
+    const review = row.reason || row.source_issues.length;
+    status.dataset.state = review ? 'busy' : 'ready';
+    status.textContent = review ? 'Review' : countLabel(row.executable_blocks);
+    heading.append(link,status);
+    item.append(heading);
+    if (row.reason) item.append(element('p','issue',row.reason));
+    for (const issue of row.source_issues) item.append(element('p','issue',issue.block + ' · ' + issue.reason));
+    if (row.triggers_file) item.append(element('p','','triggers.yaml present. Confirm active schedules in Mage.'));
+    if (row.exporters_to_review?.length) item.append(element('p','','Verify writes from ' + row.exporters_to_review.join(', ') + '.'));
+    list.append(item);
+  }
+  if (!list.childElementCount) list.append(element('p','muted',pipelines.length ? 'No issues from the selected checks.' : 'No visible pipelines.'));
+}
+function prepareReport() {
+  if (reportURL) URL.revokeObjectURL(reportURL);
+  const checklist = [...$('migrationPlan').querySelectorAll('label')].map(label => ({
+    task:label.textContent, reviewed:label.querySelector('input').checked
+  }));
+  const content = JSON.stringify({...migrationScan, checklist}, null, 2);
+  reportURL = URL.createObjectURL(new Blob([content],{type:'application/json'}));
+  $('migrationReport').href = reportURL;
+}
+$('openMigration').onclick = () => {
+  $('sourceChoice').hidden = !inventory.can_check;
+  $('migrationCheck').checked = !!inventory.can_check;
+  $('migrationScope').textContent = label(inventory.runtime) + ' runtime · Only visible pipelines are included. ' +
+    (inventory.can_check ? 'Unsaved changes are excluded.' : 'For native source checks, use a local native workspace without Git sync or team access.');
+  $('migrationLimits').open = $('migrationFilter').checked = false;
+  for (const input of $('migrationPlan').querySelectorAll('input')) input.checked = false;
+  migrationStats(inventory.pipelines);
+  migration.showModal();
+  migrationPage(0);
+};
+$('migrationNext').onclick = async () => {
+  if (migrationStep === 2) return migration.close();
+  if (migrationStep === 1) return migrationPage(2);
+  const token = migrationScan = {};
+  const check = inventory.can_check && $('migrationCheck').checked;
+  $('migrationError').textContent = '';
+  $('migrationNext').disabled = true;
+  $('migrationNext').textContent = 'Checking…';
+  try {
+    const data = check ? await api('/api/check','POST') : await api('/api/inspect');
+    if (migrationScan !== token || !migration.open) return;
+    const pipelines = data.pipelines.map(p => ({
+      uuid:p.uuid, verdict:p.verdict, executable_blocks:p.executable_blocks, reason:p.reason,
+      triggers_file:p.triggers_file, exporters_to_review:check ? p.exporters_to_review ?? [] : null,
+      source_issues:check && Object.hasOwn(data.source_issues,p.uuid) ? data.source_issues[p.uuid] : []
+    }));
+    const limitations = [...(data.limitations || []),
+      'Only visible pipelines are included. A trigger file does not confirm an active schedule. Verify credentials, data and replay safety separately.'];
+    Object.assign(token, {generated_at:new Date().toISOString(), runtime:inventory.runtime, source_check:!!check,
+      summary:data.summary, pipelines, limitations});
+    migrationStats(pipelines);
+    $('migrationLimits').lastElementChild.replaceChildren(...limitations.map(text => element('p','',text)));
+    renderFindings();
+    prepareReport();
+    migrationPage(1);
+  } catch (error) {
+    if (!migration.open || migrationScan !== token) return;
+    $('migrationNext').disabled = false;
+    $('migrationNext').textContent = 'Try again';
+    $('migrationError').textContent = error.message + (check ? ' Clear the source check to review plans only.' : '');
+  }
+};
+$('migrationBack').onclick = () => migrationPage(migrationStep-1);
+$('migrationFilter').onchange = renderFindings;
+$('migrationPlan').onchange = prepareReport;
+$('closeMigration').onclick = () => migration.close();
+migration.onclose = () => {
+  migrationScan = null;
+  if (reportURL) URL.revokeObjectURL(reportURL);
+  reportURL = null;
+  $('migrationReport').removeAttribute('href');
+  $('migrationFindings').replaceChildren();
+};
 $('new').onclick = $('createFirst').onclick = () => {
   if (!canCreate()) return;
   $('submitCreate').textContent = gitMode() ? 'Create & push' : 'Create pipeline';
@@ -1364,9 +1623,120 @@ const kinds = new Map([
 const cards = new Map();
 const links = [];
 const vertical = matchMedia('(max-width:600px)');
-let graphWidth, graphHeight, zoom, zoomOverride;
+let graphSize, zoom, zoomOverride;
 let planRequest = 0;
+function setupReports() {
+  const panel = $('inspectorPanel');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const rate = element('input');
+  rate.type = 'number';
+  rate.min = '0';
+  rate.step = 'any';
+  rate.placeholder = 'Optional cost per hour';
+  rate.setAttribute('aria-label', rate.placeholder);
+  const tools = element('div', 'row');
+  let latest = 0;
+  for (const [name, label] of [['inspector', 'Inspect runs'], ['dry-run', 'Dry run']]) {
+    const button = element('button', 'ghost', label);
+    tools.append(button);
+    button.onclick = async () => {
+      if (name === 'inspector' && !rate.reportValidity()) return;
+      const seq = ++latest;
+      output.textContent = 'Loading…';
+      try {
+        const query = name === 'inspector' && rate.value ? '?hourly_rate=' + segment(rate.value) : '';
+        const result = await api('/api/report/' + segment(current.uuid) + '/' + name + query);
+        if (seq !== latest || !panel.contains(output)) return;
+        output.replaceChildren();
+        const line = text => output.append(element('p', '', text));
+        if (name === 'dry-run') {
+          if (result.revision !== plan.revision) throw Error('Reload the current revision.');
+          line('Static preview · No blocks were run');
+          for (const step of result.steps) line(step.order + ' · ' + step.uuid + ' — ' + step.write_reason);
+          if (result.parameters_without_defaults.length) line('No default for ' + result.parameters_without_defaults.join(', '));
+        } else {
+          line(result.runs + ' finished runs in visible history · ' + result.failed + ' failed');
+          if (result.duration.p95_ms != null) line('P95 · ' + result.duration.p95_ms + ' ms');
+          if (result.cost) line('Estimated cost · ' + result.cost.estimated_total.toLocaleString(undefined, {maximumSignificantDigits:5}));
+          for (const stage of result.bottlenecks.slice(0, 5)) line(stage.block + ' · ' + stage.total_ms + ' ms total');
+          result.suggestions.forEach(line);
+        }
+        result.limitations.forEach(line);
+      } catch { if (seq === latest) output.textContent = 'Report unavailable. Refresh the plan and check your access.'; }
+    };
+  }
+  panel.replaceChildren(tools, rate, output);
+  panel.hidden = false;
+}
+
+function setupGitReview(target) {
+  const panel = $('gitPanel');
+  if (!plan.revision || !canPublish()) return;
+  const button = element('button', 'ghost', 'Compare revisions');
+  panel.replaceChildren(button);
+  panel.hidden = false;
+  button.onclick = async () => {
+    const base = '/api/report/' + segment(current.uuid) + '/';
+    const revision = plan.revision;
+    const dialog = element('dialog', 'revision-review');
+    dialog.setAttribute('aria-label', 'Compare block revisions');
+    const close = element('button', 'ghost', 'Close');
+    close.onclick = () => dialog.close();
+    const versions = element('select');
+    versions.setAttribute('aria-label', 'Pipeline revision');
+    const body = element('div');
+    const stage = element('button', '', 'Load into editor');
+    stage.disabled = true;
+    const header = element('div', 'row');
+    header.append(versions, close);
+    dialog.append(header, body, stage);
+    document.body.append(dialog);
+    dialog.onclose = () => dialog.remove();
+    dialog.showModal();
+    body.textContent = 'Loading revisions…';
+    try {
+      const history = await api(base + 'revisions');
+      if (history.revision !== revision || file !== target) throw Error();
+      for (const row of history.revisions) {
+        versions.add(new Option(short(row.revision) + ' · ' + new Date(row.timestamp_ms).toLocaleString(), row.revision));
+      }
+      if (!versions.length) { body.textContent = 'No revisions found.'; return; }
+      versions.onchange = async () => {
+        const at = versions.value;
+        stage.disabled = true;
+        body.textContent = 'Comparing…';
+        try {
+          const snapshot = await api(base + 'snapshot?' + new URLSearchParams({block:target.uuid, at}));
+          if (versions.value !== at || !dialog.open) return;
+          if (file !== target || snapshot.current_revision !== revision || target.original !== snapshot.original) throw Error();
+          const columns = element('div', 'revision-columns');
+          for (const [label, value] of [['Saved', snapshot.original], ['Selected', snapshot.code]]) {
+            const col = element('div');
+            col.append(element('strong','',label),element('pre','',value));
+            columns.append(col);
+          }
+          body.replaceChildren(columns);
+          const equal = snapshot.original === snapshot.code;
+          body.append(element('p','',equal ? 'Identical source.' : dirty() ? 'Save or discard your current edits first.' : 'Review in the editor before publishing a new commit.'));
+          stage.disabled = equal || dirty() || !canEdit();
+          stage.onclick = () => {
+            if (file !== target || dirty() || !canEdit() || plan.revision !== revision || versions.value !== at) return;
+            code.value = snapshot.code;
+            code.dispatchEvent(new Event('input'));
+            dialog.close();
+            code.focus();
+          };
+        } catch { if (at === versions.value) body.textContent = 'Block unavailable at this revision. Check the current plan and access.'; }
+      };
+      versions.onchange();
+    } catch { body.textContent = 'Refresh the plan to review Git history.'; }
+  };
+}
+
 function resetPlan() {
+  $('inspectorPanel').replaceChildren();
+  $('inspectorPanel').hidden = true;
   ++planRequest;
   plan = null;
   cards.clear();
@@ -1395,6 +1765,7 @@ async function loadPlan(expected, selected) {
     if (expected && result.revision !== expected) throw Error('Another revision is available. Review the latest commit before running.');
     if (!result.blocks.length) throw Error('This pipeline has no executable blocks.');
     plan = result;
+    setupReports();
     $('planMessage').hidden = true;
     $('blocksLabel').textContent = countLabel(plan.blocks.length);
     $('showOrder').disabled = $('showGraph').disabled = false;
@@ -1434,6 +1805,10 @@ function showOrder(order) {
   $('showOrder').setAttribute('aria-pressed', order);
   $('order').hidden = !order || !plan;
   viewport.hidden = $('zoom').hidden = order || !plan;
+  if (viewport.hidden) {
+    $('arrangement').hidden = true;
+    $('arrange').setAttribute('aria-pressed', false);
+  }
   if (!viewport.hidden) layout();
   revealSelection();
 }
@@ -1448,7 +1823,7 @@ function drawPlan() {
   plan.blocks.forEach((block, index) => {
     const parents = block.upstream.map(id => cards.get(id));
     const column = parents.reduce((level, p) => Math.max(level, p.column + 1), 0);
-    const card = { block, column, index };
+    const card = { block, column, index, edges:[] };
     cards.set(block.uuid, card);
     const kind = kinds.has(block.kind) ? block.kind : 'custom';
     const type = element('span', 'block-symbol');
@@ -1464,18 +1839,25 @@ function drawPlan() {
     const transfer = block.output ? ' · ' + block.output.policy + ' → ' + block.output.consumers : '';
     number.dataset.lang = block.extension?.toUpperCase() || '';
     card.node.append(header, name, element('span', 'status'));
+    const description = element('span', 'sr-only', inputs);
+    description.id = 'inputs-' + index;
+    card.node.setAttribute('aria-describedby', description.id + ' moveHint');
+    $('graph').append(description);
+    enableDragging(card);
     card.step.append(number.cloneNode(true), type.cloneNode(true), name.cloneNode(true),
       element('small', 'clip', inputs + transfer), element('span', 'status'));
     for (const button of [card.node, card.step]) {
       button.title = block.uuid + ' · ' + kinds.get(kind) + ' · ' + inputs + transfer + (block.timeout ? ' · ' + block.timeout + 's timeout' : '');
-      button.onclick = () => {
+      button.onclick = event => {
+        if (event.detail && card.dragged && button === card.node) return;
         if (file?.uuid !== block.uuid && canLeave()) openBlock(block.uuid);
       };
       button.onkeydown = event => {
-        if (event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+        if (event.metaKey || event.altKey || event.ctrlKey) return;
         const delta = { ArrowLeft:-1, ArrowRight:1, ArrowUp:-1, ArrowDown:1 }[event.key];
-        if (!delta) return;
+        if (!delta || (event.shiftKey && button !== card.node)) return;
         event.preventDefault();
+        if (event.shiftKey) return nudge(card, event.key);
         const adjacent = cards.get(plan.blocks[index + delta]?.uuid);
         if (adjacent) (button === card.node ? adjacent.node : adjacent.step).focus();
       };
@@ -1487,7 +1869,10 @@ function drawPlan() {
       card.node.classList.add('input');
       const path = document.createElementNS(svgNS, 'path');
       edges.append(path);
-      links.push({ path, from:parent.block.uuid, to:block.uuid });
+      const link = { path, from:parent.block.uuid, to:block.uuid };
+      links.push(link);
+      parent.edges.push(link);
+      card.edges.push(link);
     }
   });
   arrangeGraph();
@@ -1508,34 +1893,104 @@ function arrangeGraph() {
   const bypass = links.some(({from,to}) => cards.get(to).column > cards.get(from).column + 1);
   const margin = bypass ? 22 : 0;
   const rows = Math.max(...levels.map(level => level.length));
-  const along = levels.length * (depth + gap) - gap;
-  const across = (rows - 1) * spacing + breadth + margin;
-  graphWidth = down ? across : along;
-  graphHeight = down ? along : across;
-  // Measure along the flow and across siblings, then transpose on narrow screens.
-  const point = (a,b) => down ? b + ' ' + a : a + ' ' + b;
+  graphSize = {width, height, gap, margin};
   for (const level of levels) {
     level.forEach((card, i) => {
-      card.along = card.column * (depth + gap);
-      card.across = margin + (i + (rows - level.length) / 2) * spacing;
+      const along = card.column * (depth + gap);
+      const across = margin + (i + (rows - level.length) / 2) * spacing;
+      placeCard(card, down ? across : along, down ? along : across);
       card.node.classList.toggle('long', card.block.uuid.length > (down || dense ? 16 : 19));
-      Object.assign(card.node.style, {
-        left:(down ? card.across : card.along) + 'px', top:(down ? card.along : card.across) + 'px',
-        width:width + 'px', height:height + 'px'
-      });
+      Object.assign(card.node.style, {width:width + 'px', height:height + 'px'});
     });
   }
-  for (const {from, to, path} of links) {
-    const start = cards.get(from), end = cards.get(to);
-    const a = start.along + depth, b = start.across + breadth/2;
-    const x = end.along, y = end.across + breadth/2, bend = gap/2;
-    const middle = end.column === start.column + 1
+  links.forEach(drawLink);
+}
+function placeCard(card, x, y) {
+  card.x = x;
+  card.y = y;
+  card.node.style.left = x + 'px';
+  card.node.style.top = y + 'px';
+}
+function drawLink({from, to, path}) {
+  const start = cards.get(from), end = cards.get(to);
+  const {width, height, gap} = graphSize, down = vertical.matches;
+  const point = (a,b) => down ? b + ' ' + a : a + ' ' + b;
+  const a = down ? start.y + height : start.x + width;
+  const b = down ? start.x + width/2 : start.y + height/2;
+  const x = down ? end.y : end.x, y = down ? end.x + width/2 : end.y + height/2;
+  const bend = gap/2;
+  const breadth = down ? width : height;
+  const lane = Math.abs(b-y) > breadth + 12 ? (b+y)/2 : Math.max(b,y) + breadth/2 + 6;
+  const middle = x <= a + 12
+    ? ' L' + point(a+10,b) + ' ' + point(a+10,lane) + ' ' + point(x-10,lane) + ' ' + point(x-10,y)
+    : end.column === start.column + 1
       ? ' C' + point(a+bend,b) + ' ' + point(x-bend,y)
       : ' Q' + point(a+bend,b) + ' ' + point(a+bend,b/2) + ' T' + point(a+gap,0) +
         ' L' + point(x-gap,0) + ' Q' + point(x-bend,0) + ' ' + point(x-bend,y/2) + ' T';
-    path.setAttribute('d','M' + point(a,b) + middle + ' ' + point(x,y));
-  }
+  path.setAttribute('d','M' + point(a,b) + middle + ' ' + point(x,y));
 }
+function moveCard(card, x, y) {
+  const graph = $('graph'), space = $('space');
+  const left = graph.offsetLeft, top = graph.offsetTop;
+  const width = space.offsetWidth, height = space.offsetHeight;
+  // Keep the origin fixed while dragging, even when the scrollable area grows.
+  x = Math.max((16-left)/zoom, Math.round(x));
+  y = Math.max((10-top)/zoom, Math.round(y));
+  placeCard(card, x, y);
+  card.edges.forEach(drawLink);
+  const right = left + (x + graphSize.width)*zoom + 16;
+  const bottom = top + (y + graphSize.height)*zoom + 10;
+  if (right > width) space.style.width = Math.ceil(right) + 'px';
+  if (bottom > height) space.style.height = Math.ceil(bottom) + 'px';
+}
+function announceMove(card) {
+  $('moveStatus').textContent = card.block.uuid + ' at ' + Math.round(card.x) + ', ' + Math.round(card.y);
+}
+function nudge(card, key) {
+  if (!card) return;
+  const [dx,dy] = {ArrowLeft:[-1,0], ArrowRight:[1,0], ArrowUp:[0,-1], ArrowDown:[0,1]}[key];
+  moveCard(card, card.x + dx*16, card.y + dy*16);
+  card.node.scrollIntoView({block:'nearest',inline:'nearest'});
+  announceMove(card);
+}
+function enableDragging(card) {
+  const node = card.node;
+  node.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    card.dragged = false;
+    const {x, y} = card, pointer = event.pointerId;
+    const originX = event.clientX + viewport.scrollLeft, originY = event.clientY + viewport.scrollTop;
+    node.setPointerCapture(pointer);
+    node.onpointermove = move => {
+      if (move.pointerId !== pointer) return;
+      const dx = move.clientX + viewport.scrollLeft - originX;
+      const dy = move.clientY + viewport.scrollTop - originY;
+      if (!card.dragged && Math.hypot(dx,dy) < 5) return;
+      card.dragged = true;
+      node.classList.add('dragging');
+      moveCard(card, x + dx/zoom, y + dy/zoom);
+    };
+    node.onpointercancel = () => { if (card.dragged) moveCard(card, x, y); };
+    node.onlostpointercapture = () => {
+      node.classList.remove('dragging');
+      node.onpointermove = node.onpointercancel = null;
+      if (card.dragged) announceMove(card);
+    };
+  };
+}
+$('arrange').onclick = () => {
+  $('arrangement').hidden = !$('arrangement').hidden;
+  $('arrange').setAttribute('aria-pressed', !$('arrangement').hidden);
+};
+for (const button of $('arrangement').querySelectorAll('[data-move]')) {
+  button.onclick = () => nudge(cards.get(file?.uuid), button.dataset.move);
+}
+$('resetLayout').onclick = () => {
+  arrangeGraph();
+  layout();
+  revealSelection();
+  $('moveStatus').textContent = 'Automatic layout restored.';
+};
 vertical.addEventListener('change', () => { arrangeGraph(); layout(); revealSelection(); });
 function revealSelection() {
   const card = cards.get(file?.uuid);
@@ -1549,6 +2004,12 @@ function revealSelection() {
 function layout(scale = zoomOverride) {
   if (!plan || !viewport.clientWidth) return;
   zoomOverride = scale;
+  const {width, height, margin} = graphSize;
+  const blocks = Array.from(cards.values());
+  const minX = Math.min(...blocks.map(c => c.x)) - (vertical.matches ? margin : 0);
+  const minY = Math.min(...blocks.map(c => c.y)) - (vertical.matches ? 0 : margin);
+  const graphWidth = Math.max(...blocks.map(c => c.x)) + width - minX;
+  const graphHeight = Math.max(...blocks.map(c => c.y)) + height - minY;
   const w = viewport.clientWidth, h = viewport.clientHeight;
   const fit = Math.min(1, (w - 36) / graphWidth, (h - 24) / graphHeight);
   zoom = scale == null ? Math.max(.68, fit) : Math.max(.2, Math.min(1.6, scale || fit));
@@ -1556,7 +2017,8 @@ function layout(scale = zoomOverride) {
   const boxWidth = Math.max(w, sw + 32), boxHeight = Math.max(h, sh + 20);
   Object.assign($('space').style, { width:boxWidth+'px', height:boxHeight+'px', overflow:'hidden' });
   Object.assign($('graph').style, {
-    width:graphWidth+'px', height:graphHeight+'px', left:(boxWidth-sw)/2+'px', top:(boxHeight-sh)/2+'px',
+    width:graphWidth+'px', height:graphHeight+'px',
+    left:(boxWidth-sw)/2-minX*zoom+'px', top:(boxHeight-sh)/2-minY*zoom+'px',
     transform:'scale(' + zoom + ')'
   });
   $('scale').textContent = Math.round(zoom * 100) + '%';
@@ -1611,6 +2073,9 @@ viewport.onlostpointercapture = () => {
 };
 
 function clearEditor() {
+  $('gitPanel').hidden = true;
+  $('gitPanel').replaceChildren();
+  document.querySelector('dialog.revision-review')?.close();
   file = null;
   $('buffer').hidden = true;
   $('editorMessage').hidden = false;
@@ -1671,6 +2136,7 @@ async function openBlock(uuid) {
     code.value = data.code;
     file.value = code.value;
     file.loaded = true;
+    setupGitReview(target);
     $('editorMessage').hidden = true;
     $('buffer').hidden = false;
     code.setSelectionRange(0, 0);
@@ -2162,11 +2628,13 @@ async function status() {
     run = result;
     online = true;
     $('statusError').textContent = '';
+    updateLogs();
     showProgress();
     if (finished && !$('history').hidden) loadHistory();
   } catch (error) {
     if (request !== statusRequest) return;
     online = false;
+    badge($('logState'), 'offline');
     badge($('jumpRun'), 'offline');
     badge($('state'), 'offline');
     $('statusError').textContent = 'Status unavailable. ' + error.message + ' Retrying in 5 seconds.';
@@ -2228,12 +2696,15 @@ $('start').onclick = () => submit('run');
 $('stop').onclick = () => submit('stop');
 variables.oninput = () => { $('variableError').textContent = ''; };
 
-let schedule, zone, scheduleRequest = 0, pendingStarts = [], scheduleReadAt = 0;
+let schedule, zone, serverClock, scheduleRequest = 0, pendingStarts = [], scheduleReadAt = 0;
 const weekdays = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const settingsPath = p => '/api/schedule/' + segment(p.uuid);
 async function loadSchedule(p, refresh = false) {
   const request = ++scheduleRequest;
-  if (!refresh) $('scheduleBox').hidden = true;
+  if (!refresh) {
+    $('scheduleBox').hidden = true;
+    $('forecast').open = false;
+  }
   if (!p || !inventory?.scheduling || p.schedule === false) return;
   try {
     const result = await api(settingsPath(p));
@@ -2241,6 +2712,8 @@ async function loadSchedule(p, refresh = false) {
     scheduleReadAt = Date.now();
     schedule = result.settings;
     zone = result.zone;
+    serverClock = result.server_date && result.server_time
+      ? Date.parse(result.server_date + 'T' + result.server_time + 'Z') : null;
     $('scheduleBox').hidden = false;
     $('scheduleState').textContent = schedule.enabled ? 'Active' : schedule.times.length ? 'Paused' : 'Off';
     $('scheduleState').dataset.state = schedule.enabled ? 'completed' : 'waiting';
@@ -2299,6 +2772,8 @@ async function loadSchedule(p, refresh = false) {
     $('scheduleToggle').hidden = !schedule.times.length || (recovering() && !schedule.enabled);
     $('scheduleToggle').textContent = schedule.enabled ? 'Pause' : 'Resume';
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
+    $('forecast').hidden = !schedule.times.length;
+    if (schedule.times.length) renderCalendar($('forecast'), schedule);
     controls();
     if (settings.open) renderSettings();
   } catch (e) { if (current === p) $('actionError').textContent = e.message; }
@@ -2374,6 +2849,126 @@ function editFields(target, error) {
 $('runFields').onclick = () => editFields(variables,$('variableError'));
 $('savedFields').onclick = () => editFields($('defaults'),$('scheduleError'));
 
+// Treat dates as scheduler wall days. UTC arithmetic keeps interval anchors stable.
+const dayMs = 86400000;
+function wallClock() {
+  if (Number.isFinite(serverClock)) return new Date(serverClock + Date.now() - scheduleReadAt);
+  const parts = new Intl.DateTimeFormat('en', {
+    timeZone:zone, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+  }).formatToParts();
+  const {year,month,day,hour,minute} = Object.fromEntries(parts.map(p => [p.type,p.value]));
+  return new Date(Date.UTC(year,month-1,day,hour,minute));
+}
+function renderCalendar(panel, {days, times, calendar, enabled}) {
+  const summary = panel.querySelector('summary'), body = panel.lastElementChild;
+  const draft = panel.id === 'previewDates';
+  panel.ontoggle = null;
+  let now;
+  try { now = wallClock(); }
+  catch {
+    summary.textContent = 'Schedule preview unavailable';
+    body.replaceChildren(element('small','','Set a named scheduler time zone to see upcoming dates.'));
+    return;
+  }
+  const today = Math.floor(+now/dayMs)*dayMs, time = now.toISOString().slice(11,16);
+  const slots = [...new Set(times.filter(Boolean))].sort();
+  const anchor = Date.parse(calendar?.start + 'T00:00:00Z');
+  const interval = calendar?.kind === 'interval';
+  if (!slots.length || (!calendar && !days.length) ||
+      (interval && (!Number.isFinite(anchor) || !Number.isInteger(calendar.every) || calendar.every < 1 || calendar.every > 65535)) ||
+      (calendar?.kind === 'monthly' && (!Number.isInteger(calendar.day) || calendar.day < 1 || calendar.day > 31))) {
+    summary.textContent = 'Choose a date rule and start time';
+    body.replaceChildren();
+    return;
+  }
+  function matches(date) {
+    if (interval) return date >= anchor && (date - anchor) % (calendar.every*dayMs) === 0;
+    if (calendar?.kind === 'monthly') return date.getUTCDate() === calendar.day;
+    if (calendar?.kind === 'last_day') return new Date(+date + dayMs).getUTCDate() === 1;
+    return days.includes(date.getUTCDay());
+  }
+  const upcoming = [];
+  const step = interval ? calendar.every*dayMs : dayMs;
+  const first = interval ? anchor + Math.max(0, Math.ceil((today-anchor)/step))*step : today;
+  for (let i = 0; i < 366 && upcoming.length < 5; i++) {
+    const date = new Date(first + i*step);
+    if (!matches(date)) continue;
+    for (const slot of slots) {
+      if (+date === today && slot <= time) continue;
+      upcoming.push({date,slot});
+      if (upcoming.length === 5) break;
+    }
+  }
+  const next = upcoming[0];
+  if (!next) {
+    summary.textContent = 'No upcoming dates found';
+    body.replaceChildren();
+    return;
+  }
+  const dateText = date => date.toLocaleDateString('en', {timeZone:'UTC', weekday:'short', month:'short', day:'numeric', year:'numeric'});
+  const blocked = !enabled || recovering() || !$('scheduleReview').hidden || inventory.runs_disabled;
+  summary.textContent = draft ? 'Preview upcoming dates' : blocked ? 'Schedule preview · Starts on hold'
+    : 'Next · ' + dateText(next.date) + ' · ' + next.slot;
+  const render = () => {
+    const month = new Date(next.date);
+    month.setUTCDate(1);
+    const back = element('button','icon','‹'), forward = element('button','icon','›');
+    const heading = element('strong');
+    heading.setAttribute('aria-live','polite');
+    const nav = element('div','row spread month');
+    nav.append(back,heading,forward);
+    const grid = element('table');
+    function drawMonth() {
+      heading.textContent = month.toLocaleDateString('en', {month:'long',year:'numeric',timeZone:'UTC'});
+      grid.setAttribute('aria-label', heading.textContent + ' · ' + zone);
+      grid.replaceChildren();
+      const names = grid.insertRow();
+      for (const day of weekdays) names.append(element('th','',day));
+      let row = grid.insertRow();
+      for (let i = 0; i < month.getUTCDay(); i++) row.insertCell();
+      for (let date = new Date(month); date.getUTCMonth() === month.getUTCMonth(); date.setUTCDate(date.getUTCDate()+1)) {
+        if (row.cells.length === 7) row = grid.insertRow();
+        const cell = row.insertCell();
+        cell.textContent = date.getUTCDate();
+        if (+date === today) cell.setAttribute('aria-current','date');
+        if (+date < today || !matches(date)) continue;
+        const starts = slots.filter(t => +date > today || t > time);
+        if (!starts.length) continue;
+        cell.className = 'scheduled';
+        cell.title = starts.join(', ');
+        cell.append(element('span','sr-only',' · Scheduled at ' + cell.title));
+      }
+    }
+    for (const [button, delta, name] of [[back,-1,'Previous month'],[forward,1,'Next month']]) {
+      button.type = 'button';
+      button.setAttribute('aria-label', name);
+      button.onclick = () => { month.setUTCMonth(month.getUTCMonth()+delta); drawMonth(); };
+    }
+    drawMonth();
+    const list = element('ol');
+    list.setAttribute('aria-label','Next five schedule matches');
+    for (const {date,slot} of upcoming) {
+      const row = element('li','row spread');
+      row.append(dateText(date),element('span','mono',slot));
+      list.append(row);
+    }
+    body.replaceChildren(nav,grid,list,element('small','',zone + ' · ' +
+      (blocked ? 'Preview only. Starts are on hold. ' : '') + 'Clock changes and queued work can affect starts.'));
+  };
+  const key = JSON.stringify([current.uuid, zone, days, slots, calendar, blocked, today, next]);
+  panel.ontoggle = () => { if (panel.open) render(); };
+  if (panel.open && (panel.dataset.key !== key || !body.children.length)) render();
+  panel.dataset.key = key;
+}
+function scheduleFields() {
+  const times = [...$('times').querySelectorAll('input')].map(input => input.value);
+  const kind = $('repeatKind').value;
+  const calendar = kind === 'weekly' ? undefined : kind === 'monthly' ? {kind,day:$('monthDay').valueAsNumber}
+    : kind === 'interval' ? {kind,every:$('dayInterval').valueAsNumber,start:$('anchorDate').value} : {kind};
+  const days = calendar ? [] : weekdays.map((_,i) => i).filter(i => $('weekdays').children[i].getAttribute('aria-pressed') === 'true');
+  return {times, days, calendar, enabled:$('enabled').checked};
+}
+function previewSchedule() { renderCalendar($('previewDates'), scheduleFields()); }
 function addTime(value) {
   const row = element('span');
   const input = element('input');
@@ -2381,7 +2976,7 @@ function addTime(value) {
   input.setAttribute('aria-label','Start time');
   const remove = element('button','ghost','×');
   remove.type = 'button'; remove.setAttribute('aria-label','Remove time');
-  remove.onclick = () => row.remove();
+  remove.onclick = () => { row.remove(); previewSchedule(); };
   row.append(input,remove); $('times').append(row);
 }
 $('addTime').onclick = () => addTime('');
@@ -2393,7 +2988,10 @@ function updateRepeatFields() {
   $('monthlyFields').hidden = $('monthDay').disabled = kind !== 'monthly';
   $('intervalFields').hidden = $('dayInterval').disabled = $('anchorDate').disabled = kind !== 'interval';
 }
-$('repeatKind').onchange = updateRepeatFields;
+$('repeatKind').onchange = () => { updateRepeatFields(); previewSchedule(); };
+$('scheduleForm').oninput = event => {
+  if (event.target.matches('#enabled, #times input, #monthDay, #dayInterval, #anchorDate')) previewSchedule();
+};
 $('scheduleEdit').onclick = () => {
   $('repeatKind').value = schedule.calendar?.kind ?? 'weekly';
   $('monthDay').value = schedule.calendar?.day ?? 1;
@@ -2411,11 +3009,15 @@ $('scheduleEdit').onclick = () => {
     const day = element('button','',name);
     day.type = 'button';
     day.setAttribute('aria-pressed', schedule.revision && !schedule.calendar ? schedule.days.includes(i) : true);
-    day.onclick = () => day.setAttribute('aria-pressed',day.getAttribute('aria-pressed') !== 'true');
+    day.onclick = () => {
+      day.setAttribute('aria-pressed',day.getAttribute('aria-pressed') !== 'true');
+      previewSchedule();
+    };
     $('weekdays').append(day);
   });
   $('times').replaceChildren();
   (schedule.revision ? schedule.times : ['09:00']).forEach(addTime);
+  previewSchedule();
   $('scheduleDialog').showModal();
 };
 async function saveSchedule(next) {
@@ -2453,28 +3055,102 @@ $('scheduleForm').onsubmit = event => {
     parameters = JSON.parse($('defaults').value || '{}');
     if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) throw Error();
   } catch { $('scheduleError').textContent = 'Enter a JSON object.'; return; }
-  const times = [...$('times').querySelectorAll('input')].map(input => input.value);
-  const kind = $('repeatKind').value;
-  const calendar = kind === 'weekly' ? undefined : kind === 'monthly' ? {kind,day:$('monthDay').valueAsNumber}
-    : kind === 'interval' ? {kind,every:$('dayInterval').valueAsNumber,start:$('anchorDate').value} : {kind};
-  const days = calendar ? [] : weekdays.map((_,i) => i).filter(i => $('weekdays').children[i].getAttribute('aria-pressed') === 'true');
+  const {times,days,calendar} = scheduleFields();
   if (!calendar && times.length && !days.length) { $('scheduleError').textContent = 'Choose at least one day.'; return; }
   if ($('enabled').checked && !times.length) { $('scheduleError').textContent = 'Add a start time.'; return; }
   saveSchedule({...schedule,schedule_name:$('scheduleName').value.trim(),enabled:$('enabled').checked,hold_on_failure:$('holdOnFailure').checked,times,days,calendar,parameters});
 };
 
+let logSnapshot, logEvents = [];
+function resetLogs() {
+  logSnapshot = null;
+  logEvents = [];
+  $('logBlock').replaceChildren(new Option('All blocks',''));
+  $('logPartition').textContent = $('logPartition').title = '';
+  $('logFollow').checked = true;
+  badge($('logState'), 'checking');
+  $('logStream').replaceChildren();
+}
+function updateLogs() {
+  if (!current || run.pipeline !== current.uuid || !run.partition) {
+    if (logSnapshot) resetLogs();
+    badge($('logState'), 'idle');
+    if (!$('logStream').textContent) $('logStream').textContent = 'No recent run in this controller.';
+    return;
+  }
+  const fresh = logSnapshot?.partition !== run.partition;
+  if (fresh) {
+    resetLogs();
+    $('logPartition').textContent = $('logPartition').title = run.partition;
+    for (const name of run.blocks) $('logBlock').add(new Option(name,name));
+  }
+  badge($('logState'), run.state);
+  const prior = logSnapshot;
+  logSnapshot = run;
+  if (prior && !run.logs?.length && prior.completed === run.completed && prior.state === run.state &&
+      prior.message === run.message && prior.stalled === run.stalled) return;
+  if (run.logs?.length) {
+    logEvents = run.logs.slice(-500);
+  } else {
+    if (fresh) logEvents.push({timestamp_ms:run.started_ms, message:'Started ' + run.pipeline});
+    for (let i = prior?.completed ?? 0; i < run.completed; i++) {
+      const ms = run.stage_ms?.[i], count = run.attempts[i];
+      logEvents.push({block:run.blocks[i], state:'completed',
+        message:'Completed' + (ms == null ? '' : ' · ' + duration(ms)) + (count > 1 ? ' · ' + count + ' attempts' : '')});
+    }
+    const block = run.attempts[run.completed] ? run.blocks[run.completed] : null;
+    if (run.message && (prior?.message !== run.message || prior?.state !== run.state) &&
+        (block || run.state !== 'running')) {
+      logEvents.push({block, state:run.state, message:run.message,
+        timestamp_ms:run.state === 'running' ? run.progress_ms : null});
+    }
+    if (run.stalled && !prior?.stalled) logEvents.push({block,state:'unknown',message:'No recent progress. Check the worker.'});
+    logEvents = logEvents.slice(-500);
+  }
+  if (!$('logs').hidden) renderLogs();
+}
+function renderLogs() {
+  if (!logSnapshot) return;
+  const stream = $('logStream'), block = $('logBlock').value;
+  const rows = logEvents.filter(e => !block || e.block === block);
+  if (!rows.length) {
+    stream.textContent = 'No events for this block yet.';
+    return;
+  }
+  if (!stream.childElementCount) stream.replaceChildren();
+  rows.forEach((event, i) => {
+    const time = event.timestamp_ms ? logTime.format(event.timestamp_ms) : '';
+    const heading = [time, event.block].filter(Boolean).join(' · ');
+    const previous = stream.children[i];
+    if (previous && previous.textContent === heading + event.message) return;
+    const line = element('div');
+    if (event.state) line.dataset.state = event.state;
+    if (heading) line.append(element('small','',heading));
+    line.append(event.message);
+    if (previous) previous.replaceWith(line);
+    else stream.append(line);
+  });
+  while (stream.childElementCount > rows.length) stream.lastElementChild.remove();
+  if ($('logFollow').checked) stream.scrollTop = stream.scrollHeight;
+}
+const logTime = new Intl.DateTimeFormat('en-GB', {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+$('logBlock').onchange = $('logFollow').onchange = renderLogs;
 let historyMinute = null;
-function switchTab(history, minute = null) {
+function switchTab(history, minute = null, logs = false) {
   historyMinute = minute;
   $('historyTab').setAttribute('aria-pressed', history);
-  $('runTab').setAttribute('aria-pressed', !history);
-  $('execution').hidden = history;
+  $('logsTab').setAttribute('aria-pressed', logs);
+  $('runTab').setAttribute('aria-pressed', !history && !logs);
+  $('execution').hidden = history || logs;
+  $('logs').hidden = !logs;
+  if (logs) renderLogs();
   $('history').hidden = !history;
   $('update').title = history ? 'Refresh history' : 'Refresh status';
   $('update').setAttribute('aria-label', $('update').title);
   if (history) loadHistory();
 }
 $('runTab').onclick = () => switchTab(false);
+$('logsTab').onclick = () => switchTab(false, null, true);
 $('historyTab').onclick = () => switchTab(true);
 $('jumpRun').onclick = () => {
   expand(false);
@@ -2519,6 +3195,12 @@ function runHealth(rows) {
     strip.append(bar);
   }
   box.append(stats, strip, element('small', '', 'Recent finished runs · oldest to newest'));
+  if (rows.length > 1) {
+    const compare = element('button','','Compare runs');
+    compare.setAttribute('aria-haspopup','dialog');
+    compare.onclick = () => compareRuns(comparisonGroups(rows.map(row => row.event)));
+    box.append(compare);
+  }
   return box;
 }
 async function loadHistory() {

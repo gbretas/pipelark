@@ -71,18 +71,20 @@ async fn protect(
         let Some(access) = policy.authorize(h) else {
             return (StatusCode::UNAUTHORIZED, "Studio access token required").into_response();
         };
-        if let Some(id) = params.get("id") {
-            let action = match *req.method() {
-                _ if req.uri().path().starts_with("/api/schedule/") => "schedule",
-                axum::http::Method::PUT => "edit",
-                axum::http::Method::POST => "run",
-                _ => "view",
-            };
-            if !access.allows(id, "view") || !access.allows(id, action) {
-                return StatusCode::FORBIDDEN.into_response();
-            }
-        }
         req.extensions_mut().insert(access);
+    }
+    if let Some(access) = req.extensions().get::<Access>()
+        && let Some(id) = params.get("id")
+    {
+        let action = match *req.method() {
+            _ if req.uri().path().starts_with("/api/schedule/") => "schedule",
+            axum::http::Method::PUT => "edit",
+            axum::http::Method::POST => "run",
+            _ => "view",
+        };
+        if !access.allows(id, "view") || !access.allows(id, action) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
     }
     if recovery()
         && req.method() != axum::http::Method::GET
@@ -170,7 +172,7 @@ fn create(project: &Project, id: &str, language: &str, connection: &str) -> Resu
     Ok(())
 }
 
-fn block_path(project: &Project, id: &str, uuid: &str) -> Result<PathBuf> {
+pub(crate) fn block_path(project: &Project, id: &str, uuid: &str) -> Result<PathBuf> {
     let blocks = plan::load(&project.root, id).context("Unable to load pipeline blocks")?;
     let block = blocks
         .iter()
@@ -198,9 +200,9 @@ fn block_path(project: &Project, id: &str, uuid: &str) -> Result<PathBuf> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
-    revision: Option<String>,
-    code: String,
-    original: String,
+    pub(crate) revision: Option<String>,
+    pub(crate) code: String,
+    pub(crate) original: String,
 }
 
 pub fn git_write() -> bool {
@@ -347,6 +349,7 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
             data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(
                 !recovery()
+                    && !crate::auth::enabled()
                     && access.is_none()
                     && project.runtime == "native"
                     && env::var_os("PIPELARK_GIT_BRANCH").is_none()
@@ -619,7 +622,12 @@ pub async fn serve(project: Project) -> Result<()> {
         store.watch(project, runs).await;
         return Ok(());
     }
-    let hooks = crate::webhook::load(&project, policy.is_some())?;
+    let (user_policy, token_policy) = if crate::auth::enabled() {
+        (policy, None)
+    } else {
+        (None, policy)
+    };
+    let hooks = crate::webhook::load(&project, token_policy.is_some())?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let port = listener.local_addr()?.port();
     if recovery() {
@@ -650,6 +658,7 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/mcp", post(crate::mcp::http))
         .route("/api/operate", post(operations::http))
         .route("/api/inspect", get(inspect))
+        .route("/api/report/{id}/{report}", get(crate::reports::http))
         .route("/api/check", post(check))
         .route("/api/history", get(history))
         .route("/api/runs/active", get(runs::active))
@@ -680,10 +689,16 @@ pub async fn serve(project: Project) -> Result<()> {
     };
     let app = app
         .with_state((project, runs))
-        .route_layer(middleware::from_fn_with_state((policy, port), protect));
+        .route_layer(middleware::from_fn_with_state(
+            (token_policy, port),
+            protect,
+        ));
     let app = if crate::auth::enabled() {
-        app.route_layer(middleware::from_fn(crate::auth::guard))
-            .merge(crate::auth::routes())
+        app.route_layer(middleware::from_fn_with_state(
+            user_policy,
+            crate::auth::guard,
+        ))
+        .merge(crate::auth::routes())
     } else {
         app
     };

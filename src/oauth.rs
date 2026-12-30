@@ -1,4 +1,5 @@
-use crate::auth::{allowed, csrf, db, digest, issuer, now, origin, random, resource, session};
+use crate::auth::{allowed, csrf, digest, issuer, now, origin, random, resource, session};
+use crate::identity_db::write;
 use axum::{
     Form, Json, Router,
     extract::{OriginalUri, Query, rejection::FormRejection},
@@ -7,7 +8,6 @@ use axum::{
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -26,18 +26,6 @@ pub fn routes() -> Router {
         .route("/.well-known/oauth-authorization-server", get(metadata))
         .route("/oauth/authorize", get(authorize).post(consent))
         .route("/oauth/token", post(token))
-}
-
-pub fn schema(c: &Connection) -> anyhow::Result<()> {
-    c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS oauth_grants(
-        hash TEXT PRIMARY KEY, stage TEXT NOT NULL, email TEXT NOT NULL, audience TEXT NOT NULL,
-        expires INTEGER NOT NULL, challenge TEXT NOT NULL, state TEXT NOT NULL,
-        family TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0
-    );
-    CREATE INDEX IF NOT EXISTS oauth_expiration ON oauth_grants(expires);",
-    )?;
-    Ok(())
 }
 
 async fn protected() -> Json<Value> {
@@ -98,22 +86,23 @@ async fn authorize(
         return Ok(Redirect::to(login.as_str()).into_response());
     };
     let nonce = random();
-    let c = db().map_err(|_| UNAVAILABLE)?;
-    c.execute("DELETE FROM oauth_grants WHERE expires<=?", [now()])
-        .map_err(|_| UNAVAILABLE)?;
-    c.execute(
-        "INSERT INTO oauth_grants(hash,stage,email,audience,expires,challenge,state,family)
-        VALUES(?,'consent',?,?,?,?,?,?)",
-        params![
-            digest(&nonce),
-            email,
-            q.resource,
-            now() + 300,
-            q.code_challenge,
-            q.state,
-            random()
-        ],
-    )
+    write(|tx| {
+        let t = now();
+        tx.execute("DELETE FROM oauth_grants WHERE expires<=$1", &[&t])?;
+        tx.execute(
+            "INSERT INTO oauth_grants(hash,stage,email,audience,expires,challenge,state,family)
+             VALUES($1,'consent',$2,$3,$4,$5,$6,$7)",
+            &[
+                &digest(&nonce),
+                &email,
+                &q.resource,
+                &(t + 300),
+                &q.code_challenge,
+                &q.state,
+                &random(),
+            ],
+        )
+    })
     .map_err(|_| UNAVAILABLE)?;
     let escaped = email
         .replace('&', "&amp;")
@@ -142,25 +131,17 @@ async fn consent(h: HeaderMap, Form(form): Form<Decision>) -> Result<Redirect, S
     } else {
         "denied"
     };
-    let state: String = db()
-        .map_err(|_| UNAVAILABLE)?
-        .query_row(
-            "UPDATE oauth_grants SET hash=?, stage=?, expires=? WHERE hash=? AND stage='consent'
-         AND email=? AND audience=? AND expires>? RETURNING state",
-            params![
-                digest(&code),
-                stage,
-                now() + 60,
-                digest(&form.nonce),
-                email,
-                resource(),
-                now()
-            ],
+    let state: String = write(|tx| {
+        let t = now();
+        tx.optional(
+            "UPDATE oauth_grants SET hash=$1, stage=$2, expires=$3 WHERE hash=$4 AND stage='consent'
+             AND email=$5 AND audience=$6 AND expires>$7 RETURNING state",
+            &[&digest(&code), &stage, &(t + 60), &digest(&form.nonce), &email, &resource(), &t],
             |r| r.get(0),
         )
-        .optional()
-        .map_err(|_| UNAVAILABLE)?
-        .ok_or(StatusCode::BAD_REQUEST)?;
+    })
+    .map_err(|_| UNAVAILABLE)?
+    .ok_or(StatusCode::BAD_REQUEST)?;
     let mut target = Url::parse(CALLBACK).map_err(|_| UNAVAILABLE)?;
     let (key, value) = if stage == "code" {
         ("code", code.as_str())
@@ -244,61 +225,66 @@ async fn token(h: HeaderMap, form: Result<Form<Exchange>, FormRejection>) -> Res
 }
 
 fn exchange(stage: &str, secret: &str, challenge: &str) -> anyhow::Result<Option<Value>> {
-    let mut c = db()?;
-    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let time = now();
     let hash = digest(secret);
-    let Some((email, family, expires, used)) = tx
-        .query_row(
-            "SELECT email,family,expires,used FROM oauth_grants WHERE hash=? AND stage=?
-         AND audience=? AND challenge=? AND expires>?",
-            params![hash, stage, resource(), challenge, time],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, bool>(3)?,
-                ))
-            },
-        )
-        .optional()?
-    else {
-        return Ok(None);
-    };
-    if !allowed(&email) {
-        return Ok(None);
-    }
-    // A spent code or refresh token voids the whole grant, including its replacement.
-    let previous = tx.execute(
-        "DELETE FROM tokens WHERE email=? AND kind='oauth' AND family=?",
-        params![email, family],
-    )?;
-    if used || (stage == "refresh" && previous == 0) {
-        tx.commit()?;
-        return Ok(None);
-    }
-    tx.execute("UPDATE oauth_grants SET used=1 WHERE hash=?", [hash])?;
-    let deadline = if stage == "code" {
-        time + GRANT_TTL
-    } else {
-        expires
-    };
-    let ttl = ACCESS_TTL.min(deadline - time);
-    let access = random();
-    let refresh = random();
-    tx.execute(
-        "INSERT INTO oauth_grants(hash,stage,email,audience,expires,challenge,state,family)
-        VALUES(?,'refresh',?,?,?,'','',?)",
-        params![digest(&refresh), email, resource(), deadline, family],
-    )?;
-    tx.execute(
-        "INSERT INTO tokens(hash,email,expires,kind,label,created,family)
-        VALUES(?,?,?,'oauth','Claude',?,?)",
-        params![digest(&access), email, time + ttl, time, family],
-    )?;
-    tx.commit()?;
-    Ok(Some(
-        json!({"access_token":access,"token_type":"Bearer","expires_in":ttl,"refresh_token":refresh,"scope":SCOPE}),
-    ))
+    write(|tx| {
+        // Recheck the grant under the family lock shared with revocation and replay.
+        let Some(family): Option<String> = tx.optional(
+            "SELECT family FROM oauth_grants WHERE hash=$1",
+            &[&hash],
+            |r| r.get(0),
+        )?
+        else {
+            return Ok(None);
+        };
+        tx.lock(&family)?;
+        let time = now();
+        let Some((email, expires, used)) = tx.optional(
+            "SELECT email,expires,used FROM oauth_grants WHERE hash=$1 AND stage=$2
+             AND audience=$3 AND challenge=$4 AND expires>$5 AND family=$6",
+            &[&hash, &stage, &resource(), &challenge, &time, &family],
+            |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?, r.get::<i64>(2)?)),
+        )?
+        else {
+            return Ok(None);
+        };
+        if !allowed(&email) {
+            return Ok(None);
+        }
+        // A spent code or refresh token voids the whole grant, including its replacement.
+        let previous = tx.execute(
+            "DELETE FROM tokens WHERE email=$1 AND kind='oauth' AND family=$2",
+            &[&email, &family],
+        )?;
+        if used != 0 || (stage == "refresh" && previous == 0) {
+            return Ok(None);
+        }
+        if tx.execute(
+            "UPDATE oauth_grants SET used=1 WHERE hash=$1 AND used=0",
+            &[&hash],
+        )? != 1
+        {
+            return Ok(None);
+        }
+        let deadline = if stage == "code" {
+            time + GRANT_TTL
+        } else {
+            expires
+        };
+        let ttl = ACCESS_TTL.min(deadline - time);
+        let access = random();
+        let refresh = random();
+        tx.execute(
+            "INSERT INTO oauth_grants(hash,stage,email,audience,expires,challenge,state,family)
+             VALUES($1,'refresh',$2,$3,$4,'','',$5)",
+            &[&digest(&refresh), &email, &resource(), &deadline, &family],
+        )?;
+        tx.execute(
+            "INSERT INTO tokens(hash,email,expires,kind,label,created,family)
+             VALUES($1,$2,$3,'oauth','Claude',$4,$5)",
+            &[&digest(&access), &email, &(time + ttl), &time, &family],
+        )?;
+        Ok(Some(
+            json!({"access_token":access,"token_type":"Bearer","expires_in":ttl,"refresh_token":refresh,"scope":SCOPE}),
+        ))
+    })
 }

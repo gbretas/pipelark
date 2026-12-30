@@ -37,7 +37,8 @@
       ol { margin:8px 0; padding:0; max-height:180px; overflow:auto }
       li { display:flex; justify-content:space-between; gap:10px; padding:5px 0; border-top:1px solid #303643 }
       li span { font:12px/1.5 ui-monospace,monospace }
-      li small { flex:none; color:#b1bbca }
+      li small { flex:none; color:#b1bbca; text-align:right; font-variant-numeric:tabular-nums }
+      #events { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.5 ui-monospace,monospace; color:#c4cbda }
       li[data-state="Done"] small { color:#79e8be }
       li[data-state="Running"] small { color:#9cd9ff }
       li[data-state="Failed"] small, li[data-state="Cancelled"] small { color:#ffb6ae }
@@ -64,7 +65,8 @@
       <output aria-live="polite"></output>
       <details id="steps" hidden>
         <summary></summary>
-        <ol aria-label="Execution order"></ol>
+        <ol aria-label="Block status and elapsed time" tabindex="0"></ol>
+        <div id="events" role="log" aria-label="Recent run events"></div>
       </details>
       <button id="start">Run saved pipeline</button>
       <button id="stop" hidden>Stop run</button>
@@ -80,6 +82,7 @@
     if (steps.dataset.partition !== run.partition) {
       steps.dataset.partition = run.partition;
       steps.open = true;
+      el('#events').replaceChildren();
       el('ol').replaceChildren(...run.blocks.map(name => {
         const row = document.createElement('li');
         const label = document.createElement('span');
@@ -88,15 +91,22 @@
         return row;
       }));
     }
-    el('#steps summary').textContent = run.completed + ' of ' + run.blocks.length + ' blocks completed';
+    el('#steps summary').textContent = (active ? 'Live log' : 'Run log') + ' · ' + run.completed + ' of ' + run.blocks.length + ' complete';
     Array.from(el('ol').children).forEach((row, i) => {
       const count = run.attempts[i];
-      let state = active ? 'Waiting' : 'Skipped';
+      let state = active || run.state === 'unknown' ? 'Waiting' : 'Skipped';
       if (i < run.completed) state = 'Done';
       else if (count) state = run.state[0].toUpperCase() + run.state.slice(1);
       row.dataset.state = state;
-      row.lastChild.textContent = state + (count > 1 ? ' · ×' + count : '');
+      const ms = run.stage_ms?.[i];
+      const time = ms == null ? '' : ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s';
+      row.lastChild.textContent = state + (count > 1 ? ' · ×' + count : '') + (time ? ' · ' + time : '');
     });
+    const events = el('#events');
+    const lines = run.logs?.slice(-4).map(e => [e.block,e.message].filter(Boolean).join(' · ')).join('\n');
+    const progress = run.progress_ms && active ? 'Last progress · ' + new Date(run.progress_ms).toLocaleTimeString() : '';
+    const message = [lines, progress, run.stalled && 'No recent progress. Check the worker.'].filter(Boolean).join('\n');
+    if (events.textContent !== message) events.textContent = message;
   }
   const variables = el('textarea');
   const pipeline = () => location.pathname.match(/^\/pipelines\/([^/]+)\/edit\/?$/)?.[1];
@@ -204,7 +214,8 @@
       progress.hidden = !own;
       progress.max = run.blocks.length || 1;
       progress.value = run.completed;
-      showSteps(run, active);
+      if (own) showSteps(run, active);
+      else steps.hidden = true;
       output.textContent = run.busy ? 'Another pipeline is running.' : run.message;
       if (notice) output.textContent = notice;
       toggle.textContent = active && own ? 'Pipelark · ' + run.completed + '/' + run.blocks.length : 'Run with Pipelark';
