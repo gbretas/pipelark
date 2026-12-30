@@ -13,11 +13,8 @@ Renaming leaves earlier events unchanged. Manual runs and unnamed schedules
 have a null name. Older records can omit it. Use the pipeline and partition
 to identify a run because names can repeat.
 
-Upgrade all controllers before naming schedules. Older controllers reject
-unknown settings. Before rolling back, clear the names with the current
-version, read the settings back and confirm `schedule_name` is absent.
-Preserve the latest queue and its hidden minute records. Restoring an older
-queue to remove names risks replaying deliveries.
+Upgrade all controllers before naming schedules. For older binaries,
+follow the [downgrade procedure](#downgrade-with-named-schedules).
 
 | Environment variable | Where to set it | Default |
 | --- | --- | --- |
@@ -46,6 +43,39 @@ Reading never changes retention or recovers discarded events. Direct CLI
 access uses the operating system account and its database credentials.
 Pipe Studio, `pipelark studio runs.history` and MCP keep their 50-event
 window before [team filtering](teams.md).
+
+## Downgrade with named schedules
+
+A controller built from `372eba1` rejects a schedule file containing
+`schedule_name`. Rehearse this procedure on a private copy before changing
+versions. It assumes the older controller supports the other settings.
+
+1. Stop dispatch and prevent manual starts. Drain workers and reconcile
+   outstanding writes. **Pause cancels queued starts.** To preserve them,
+   stop the scheduler in a split deployment or keep the affected schedule
+   on its existing review hold. Record the pending and review minutes.
+2. With writers stopped, privately back up history and the entire schedule
+   directory, including hidden files. Keep the original names for later.
+3. Use the current version to read `schedules.get` and send the returned
+   settings through `schedules.set` with only `schedule_name` changed to
+   `""`. Keep the revision and leave any review hold in place. A split web
+   controller can edit schedules while its scheduler is stopped. Recovery
+   mode only permits pausing. Verify the field is absent on disk and the
+   pending and review minutes still match before stopping the controller.
+4. Start a single compatible controller with the latest schedule directory.
+   Verify the destination before releasing any hold. Reapply names only
+   after all controllers support them again.
+
+**Local JSON history.** The first write by `372eba1` strips names from
+earlier events as it rewrites the file. For reporting, fill missing names
+from the private backup by matching project, pipeline, partition and
+scheduled minute. Leave unmatched events unnamed. This lookup does not
+restore labels in Studio. Replacing live history with the backup would
+discard newer events.
+
+**PostgreSQL history.** With the same project ID and pruning disabled,
+the older writer appended events without changing earlier names. Verify
+retention and backups before relying on those rows.
 
 ## Keep more events locally
 
