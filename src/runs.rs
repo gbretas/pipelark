@@ -22,6 +22,7 @@ struct Run {
     completed: usize,
     started_ms: u64,
     scheduled_minute: Option<i64>,
+    schedule_name: Option<String>,
     stage_ms: Vec<u64>,
     stage_start_ms: Option<u64>,
     progress_ms: u64,
@@ -209,11 +210,12 @@ pub fn admit(
         )
             .into_response();
     }
-    let (mut overrides, hold_on_failure) = runs
+    let (mut overrides, hold_on_failure, name) = runs
         .schedule
         .as_ref()
         .map(|s| s.defaults(&id))
         .unwrap_or_default();
+    let schedule_name = scheduled_minute.and(name);
     if let Some(Json(values)) = values {
         overrides.extend(values);
     }
@@ -262,6 +264,7 @@ pub fn admit(
             completed: 0,
             started_ms,
             scheduled_minute,
+            schedule_name: schedule_name.clone(),
             stage_ms: Vec::new(),
             stage_start_ms: None,
             progress_ms: started_ms,
@@ -320,6 +323,7 @@ pub fn admit(
                     started,
                     partition: &partition,
                     scheduled_minute,
+                    schedule_name: schedule_name.as_deref(),
                     overrides,
                 },
                 async {

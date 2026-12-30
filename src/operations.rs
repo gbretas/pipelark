@@ -43,7 +43,7 @@ enum Action {
     #[serde(rename = "schedules.set")]
     SetSchedule {
         pipeline: String,
-        input: crate::schedule::Schedule,
+        input: Box<crate::schedule::Schedule>,
     },
     #[serde(rename = "pipelines.list")]
     List {},
@@ -203,7 +203,7 @@ pub async fn call(
             crate::schedule::settings(state, Path(pipeline), access, None).await
         }
         SetSchedule { pipeline, input } => {
-            crate::schedule::settings(state, Path(pipeline), access, Some(Json(input))).await
+            crate::schedule::settings(state, Path(pipeline), access, Some(Json(*input))).await
         }
         List {} => inspect(access, state).await,
         Check {} => check(access, state).await,

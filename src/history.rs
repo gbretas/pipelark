@@ -40,6 +40,7 @@ struct Event {
     schedule_delay_ms: Option<u64>,
     schedule_elapsed_ms: Option<u64>,
     scheduled_minute: Option<i64>,
+    schedule_name: Option<String>,
     duration_ms: u64,
     #[serde(default)]
     blocks: Vec<String>,

@@ -67,6 +67,7 @@ struct Trace<'a> {
     pipeline: &'a str,
     partition: &'a str,
     scheduled_minute: Option<i64>,
+    schedule_name: Option<&'a str>,
     started: std::time::Instant,
     started_ms: u64,
     finished: bool,
@@ -97,7 +98,7 @@ impl Trace<'_> {
             "worker_usage": self.worker_usage,
             "blocks": self.blocks, "stage_ms":durations,
             "pipeline": self.pipeline, "partition": self.partition, "state":state,
-            "scheduled_minute":self.scheduled_minute, "revision":self.project.revision, "completed": self.completed,
+            "schedule_name":self.schedule_name, "scheduled_minute":self.scheduled_minute, "revision":self.project.revision, "completed": self.completed,
             "block":self.block, "attempts":self.attempts,
             "timestamp_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
             "duration_ms": duration_ms
@@ -137,6 +138,7 @@ struct RunInput<'a> {
     started: std::time::Instant,
     partition: &'a str,
     scheduled_minute: Option<i64>,
+    schedule_name: Option<&'a str>,
     overrides: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -193,6 +195,7 @@ impl Project {
             pipeline: id,
             partition,
             scheduled_minute,
+            schedule_name: input.schedule_name,
             started: input.started,
             started_ms: input.started_ms,
             finished: false,
@@ -825,6 +828,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                         started: std::time::Instant::now(),
                         partition: &partition(),
                         scheduled_minute: None,
+                        schedule_name: None,
                         overrides: Default::default(),
                     },
                     std::future::pending(),
