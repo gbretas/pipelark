@@ -241,6 +241,12 @@ pub fn admit(
     {
         return (StatusCode::CONFLICT, "This pipeline is already running").into_response();
     }
+    if let (Some(minute), Some(store)) = (scheduled_minute, &runs.schedule)
+        && let Err(error) = store.claim_minute(&id, minute)
+    {
+        eprintln!("Cannot claim {id} at minute {minute}: {error}. Review the destination.");
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
     let (stop, cancel) = oneshot::channel();
     let partition = crate::partition();
     let started_ms = now();
