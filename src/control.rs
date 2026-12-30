@@ -14,7 +14,7 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
         _ => bail!("Unknown operation"),
     }
     let id = args["pipeline"].as_str().context("Expected pipeline")?;
-    let revision = project.revision().await?;
+    let revision = project.plan_revision(id).await?;
     graph(&revision.project, id).map_err(|e| anyhow::anyhow!(inventory::reason(&e)))
 }
 

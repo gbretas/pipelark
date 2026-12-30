@@ -795,7 +795,11 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             } else {
                 Vec::new()
             };
-            let revision = project.revision().await?;
+            let revision = if cmd == "plan" {
+                project.plan_revision(id).await?
+            } else {
+                project.revision().await?
+            };
             if cmd == "plan" && json_plan {
                 println!("{}", control::graph(&revision.project, id)?);
                 return Ok(());

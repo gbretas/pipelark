@@ -118,6 +118,10 @@ pub(crate) fn valid_commit(sha: &str) -> bool {
 }
 
 pub(crate) async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf)> {
+    snapshot(root, sha, None).await
+}
+
+async fn snapshot(root: &Path, sha: &str, plan_id: Option<&str>) -> Result<(TempDir, PathBuf)> {
     ensure!(valid_commit(sha), "Expected a full Git commit ID");
     check_tree(root, sha).await?;
     let dir = tempfile::tempdir()?;
@@ -133,14 +137,20 @@ pub(crate) async fn checkout(root: &Path, sha: &str) -> Result<(TempDir, PathBuf
         "read-tree",
     )
     .await?;
-    output(
-        git(root)
-            .env("GIT_INDEX_FILE", &index)
-            .args(["checkout-index", "--all"])
-            .arg(format!("--prefix={}/", path.display())),
-        "checkout-index",
-    )
-    .await?;
+    let mut checkout = git(root);
+    checkout
+        .env("GIT_INDEX_FILE", &index)
+        .arg("checkout-index")
+        .arg(format!("--prefix={}/", path.display()));
+    if let Some(id) = plan_id {
+        crate::plan::validate_id(id)?;
+        checkout
+            .args(["--", "metadata.yaml"])
+            .arg(format!("pipelines/{id}/metadata.yaml"));
+    } else {
+        checkout.arg("--all");
+    }
+    output(&mut checkout, "checkout-index").await?;
     ensure!(
         path.join("metadata.yaml").is_file() && path.join("pipelines").is_dir(),
         "Revision lacks a Mage project at the repository root"
@@ -326,6 +336,14 @@ pub async fn sync(project: &Project, branch: &str) -> Result<String> {
 
 impl Project {
     pub async fn revision(&self) -> Result<Revision> {
+        self.read_revision(None).await
+    }
+
+    pub async fn plan_revision(&self, id: &str) -> Result<Revision> {
+        self.read_revision(Some(id)).await
+    }
+
+    async fn read_revision(&self, plan_id: Option<&str>) -> Result<Revision> {
         let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") else {
             return Ok(Revision {
                 project: self.clone(),
@@ -334,7 +352,7 @@ impl Project {
             });
         };
         let sha = accepted(&self.root, &branch).await?;
-        let (dir, root) = checkout(&self.root, &sha).await?;
+        let (dir, root) = snapshot(&self.root, &sha, plan_id).await?;
         if let Ok(files) = env::var("PIPELARK_LOCAL_FILES") {
             for name in files.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 ensure!(

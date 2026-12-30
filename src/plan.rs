@@ -97,11 +97,16 @@ pub fn inspect(
     Ok((blocks, settings))
 }
 
-fn pipeline(root: &Path, id: &str) -> Result<(Vec<Block>, Value)> {
+pub fn validate_id(id: &str) -> Result<()> {
     ensure!(
         !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),
         "Invalid pipeline UUID"
     );
+    Ok(())
+}
+
+fn pipeline(root: &Path, id: &str) -> Result<(Vec<Block>, Value)> {
+    validate_id(id)?;
     if let Ok(executor) = std::env::var("DEFAULT_EXECUTOR_TYPE") {
         ensure!(
             matches!(
