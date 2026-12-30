@@ -57,6 +57,16 @@ event without a terminal event can indicate an interrupted process.
 History does not contain parameters, results or stderr. Storage errors
 are reported on stderr and do not retry block writes.
 
+On Linux and macOS, local and SSH native runs report the latest `worker_usage`
+sample. `cpu_ms` adds user and system CPU time since Python started.
+`peak_rss_bytes` is that process's peak resident memory. Both include
+startup and earlier blocks, excluding subprocesses and controller work.
+The worker samples before calling a block and after its output handling,
+including on Python exceptions. A `before` sample can be all that survives
+cancellation, timeout or a hard crash. These are checkpoints, not final
+process totals or per-block costs. Older SSH workers, Mage mode, older events
+and early startup failures may have no sample. Treat missing values as unknown.
+
 Local history uses a private directory under `$PIPELARK_STATE_DIR/history`
 or `~/.local/state/pipelark/history`. Use an absolute path outside Git.
 Mount persistent storage for containers. Local history is keyed by the

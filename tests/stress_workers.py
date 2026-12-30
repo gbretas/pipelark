@@ -35,6 +35,11 @@ def exercise():
                                 text=True, capture_output=True, timeout=12)
         assert (result.returncode == 0 if not error else
                 result.returncode != 0 and error in result.stderr), (n, result.stderr[-600:])
+        if n in (163, 174, 175):
+            event = json.loads(subprocess.check_output(['pipelark', 'history', local]))['events'][0]
+            assert event['state'] == ('failed' if error else 'completed'), event
+            usage = event['worker_usage']
+            assert usage['phase'] == 'after' and usage['cpu_ms'] > 0 and usage['peak_rss_bytes'] > 0
         if n:
             print(n, 'PASS', description, flush=True)
 

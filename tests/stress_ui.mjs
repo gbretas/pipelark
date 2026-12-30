@@ -316,6 +316,11 @@ async function exercise(context) {
   assert.deepEqual(await find('#history .status').allTextContents(), ['Cancelled','Completed','Failed','Completed']);
   await find('.event summary').first().click();
   await visible('.event[open] dd:text-is("summary")');
+  if (['linux', 'darwin'].includes(process.platform)) {
+    await visible('.event[open] dd:text-is("Before block · partial")');
+    await visible('.event[open] dt:text-is("Worker CPU")');
+    await visible('.event[open] dt:text-is("Peak RSS")');
+  }
   await pipeline('offline_sql').click();
   await ready('load_offline_sql.sql');
   await click('#historyTab');

@@ -2450,6 +2450,11 @@ async function loadHistory() {
       const info = element('dl');
       details(info, { Completed:event.completed, Attempts:event.attempts, 'Last block':event.block,
         ...(event.scheduled_minute != null ? {'Scheduled for':new Date(event.scheduled_minute * 60000).toISOString()} : {}),
+        ...(event.worker_usage ? {
+          'Worker CPU':event.worker_usage.cpu_ms + ' ms',
+          'Peak RSS':(event.worker_usage.peak_rss_bytes / 1048576).toFixed(1) + ' MiB',
+          'Worker sample':event.worker_usage.phase === 'before' ? 'Before block · partial' : 'After block'
+        } : {}),
         Revision:event.revision, Partition:event.partition });
       if (unresolved) entry.append(element('p', 'muted', 'No final result recorded. Check the worker and destination before retrying.'));
       for (const [i,ms] of (event.stage_ms || []).entries()) {
