@@ -52,6 +52,21 @@ Restore the previous known-good release and configuration. Confirm the
 last successful partition directly at the destination before re-enabling
 exactly one scheduler. Never infer that a failed worker made no writes.
 
+## Recovery and migration checks at 8dbfe6a
+
+A clean archive built offline with locked dependencies on macOS ARM64.
+CLI, Studio and MCP reported 0.1.0-beta.10. The isolated checks covered
+a missing secret alias, two-way Git publishing, 20 local migration cases,
+calendar recovery, history loss and a full controller rewind after a
+destination commit. The 13 [migration comparisons](../benchmarks/parity.py)
+matched Mage 0.9.78 with Python 3.11.18 and network access disabled.
+
+In two further exporter drills, both CLIs returned failure even when
+SQLite had already committed the report. Retrying produced one row with
+a total of 4,950 and an even count of 50. The destination key and conflict
+policy prevented duplicates. A failed run alone cannot establish whether
+a retry is safe. These checks did not use live pipelines.
+
 ## Candidate validation at 9ed1b15
 
 CI and Conventional Commits passed on the main commit. A clean source
