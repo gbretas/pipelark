@@ -89,9 +89,15 @@ the same independent expectations.
   branches for lists, tuples, singleton lists, empty lists, None and lists
   of records. Results are compared after JSON serialization.
 
-These are CLI replays with in-memory output caching. They do not establish
-equivalence for persisted Mage variables, production datasets, database
-transactions, external services or recovery after a partial write.
+Two additional SQLite cases interrupt the exporter before or after commit,
+then run the same batch again. Both engines report a failure in both cases.
+Before commit the table stays empty. After commit it already contains the
+report. Retrying leaves one row because the exporter uses a stable batch key
+and ignores conflicts. That policy would also ignore a corrected value for
+the same batch. Choose an explicit correction policy before migration.
+
+These CLI replays do not establish equivalence for persisted Mage variables,
+production datasets, other database transactions or external services.
 
 ## CSV to SQLite
 

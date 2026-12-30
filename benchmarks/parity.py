@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -124,8 +125,47 @@ def reject_total(total, *args, **kwargs):
     raise RuntimeError(f'Unexpected validation behavior for {engine.name} {flags}: {proc.stdout[-500:]!r}')
 
 
+def check_export_retry(home, engine, fault):
+    root = home / 'project'
+    setup(root, 100)
+    sink = home / 'report.db'
+    with sqlite3.connect(sink) as db:
+        db.execute('CREATE TABLE report (batch INTEGER PRIMARY KEY, total INTEGER, even_count INTEGER)')
+    (root / 'data_exporters/report.py').write_text("""import os, sqlite3
+
+@data_exporter
+def deliver(total, even_count, **kwargs):
+    with sqlite3.connect(os.environ['DEST']) as db:
+        db.execute('INSERT INTO report VALUES (1, ?, ?) ON CONFLICT(batch) DO NOTHING', (total, even_count))
+        if os.environ['FAULT'] == 'before':
+            raise RuntimeError('synthetic interrupt')
+    if os.environ['FAULT'] == 'after':
+        raise RuntimeError('synthetic interrupt')
+""")
+    env = dict(HOME=str(home), PATH=str(MAGE.parent) + os.pathsep + os.defpath,
+               PIPELARK_PYTHON=sys.executable, PIPELARK_RUNTIME='native',
+               MAGE_DATA_DIR=str(home / 'mage_data'), DEST=str(sink),
+               READY=str(home / 'ready'), PYTHONNOUSERSITE='1', LANG='en_US.UTF-8')
+    for stage in (fault, 'retry'):
+        proc = subprocess.run([engine, 'run', root, 'orders'], cwd=home, env=dict(env, FAULT=stage),
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        if stage == 'retry':
+            proc.check_returncode()
+        elif not proc.returncode or b'synthetic interrupt' not in proc.stdout:
+            raise RuntimeError(f'{engine.name} missed the {fault}-commit failure')
+        with sqlite3.connect(sink) as db:
+            rows = db.execute('SELECT * FROM report').fetchall()
+        expected = [] if stage == 'before' else [(1, 4950, 50)]
+        if rows != expected:
+            raise ValueError(f'{engine.name} {fault} {stage}: {rows!r} != {expected!r}')
+
+
 def main():
     with TemporaryDirectory() as tmp:
+        for fault in ('before', 'after'):
+            for engine in (PIPELARK, MAGE):
+                check_export_retry(Path(tmp) / fault / engine.name, engine, fault)
+            print(f'{fault}-commit failure and retry PASS', flush=True)
         check_validation_mode(Path(tmp) / 'native_checks', PIPELARK)
         check_validation_mode(Path(tmp) / 'mage_default', MAGE)
         check_validation_mode(Path(tmp) / 'mage_checks', MAGE, '--test')
