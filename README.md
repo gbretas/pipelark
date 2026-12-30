@@ -339,7 +339,10 @@ Before switching schedulers, [compare the committed rows](docs/reconciliation.md
 Use the [migration skill](.agents/skills/migrate-mage/SKILL.md) or start with `inspect` and `plan` on a copy. Run `pipelark pipelines check --cwd ./project --json` to find unsupported
 native settings, missing files, incompatible Mage imports and SQL blocks
 that need connection aliases. In a local native Pipe Studio workspace,
-choose **Check sources** next to the refresh button, then **Review**.
+choose **Check sources** next to the refresh button. Use **Review** to filter
+issues, or select a pipeline and open **Settings** to see its
+declared exporters. The CLI and MCP report them under `exporters_to_review`.
+[Verify replay safety](docs/reconciliation.md#before-replaying-a-write) before retrying a failed export.
 The check uses an isolated Python interpreter to compile saved blocks without
 running them. It checks local files, including unsynchronized Git edits.
 It does not install packages, verify credentials or test business results.

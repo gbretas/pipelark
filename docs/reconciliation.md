@@ -85,3 +85,29 @@ and fingerprints. Counts can still reveal business volume.
    deliveries at the destination. Restore the known-good runner and
    configuration. Resume only one scheduler from the first uncommitted
    partition after checking replay safety. A failed run may have written data.
+
+## Before replaying a write
+
+A failed run can leave committed data. Run `pipelark pipelines check --cwd PROJECT --json`
+on a trusted local copy. Each plannable pipeline with declared exporters
+lists their block IDs in `exporters_to_review`. This is an inventory.
+Check loaders, custom blocks, database triggers and callbacks separately.
+
+1. Stop new attempts and confirm the previous writer has stopped. Look up
+   the logical batch in each destination. Check committed rows, audit entries,
+   the input watermark and notification receipts separately.
+2. If the batch is complete, reconcile the recorded outcome without resending.
+   If any effect is uncertain or partial, hold the retry until the owner
+   reconciles it. Retry a missing effect only when it can be isolated safely.
+3. In a disposable copy, fail the exporter just after commit and replay
+   the same input. Verify each intended effect once, including the audit.
+   Record attempts separately if the audit must track every try.
+
+For a transactional sink, use a unique key scoped to the destination,
+pipeline, logical input partition and source revision of the data. Keep
+that key stable across attempts. Store a content digest with the receipt.
+Claim the key and write the rows, delivery audit and watermark in one
+transaction. On conflict, skip a confirmed identical delivery and stop
+on a digest mismatch. Give a genuine correction a new input revision.
+A run ID that changes on retry cannot protect a delivery. For external
+calls, verify the provider's deduplication and receipt lookup separately.

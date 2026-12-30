@@ -115,6 +115,7 @@ def exercise(home, number):
             assert entry['timeout'] == original.get('timeout')
         report = json.loads(cli('pipelines', 'check', '--cwd', root, '--json'))
         assert report['source_issues'] == {} and not output.exists()
+        assert report['pipelines'][0]['exporters_to_review'] == ['publish']
         cli('pipelines', 'run', folder.name, '--cwd', root)
         assert json.loads(output.read_text()) == expected
         events = json.loads(cli('history', root))['events']

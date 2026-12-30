@@ -29,6 +29,11 @@ function seed() {
     mkdirSync(join(project, 'pipelines', id));
     write('pipelines/' + id + '/metadata.yaml', JSON.stringify({ uuid: id, blocks: [loader] }));
   }
+  mkdirSync(join(project, 'data_exporters'), { recursive: true });
+  write('data_exporters/publish.py', '@data_exporter\ndef publish(*args, **kwargs): pass\n');
+  write('pipelines/sample_0/metadata.yaml', JSON.stringify({ uuid: 'sample_0', blocks: [
+    loader, { uuid: 'publish', type: 'data_exporter', upstream_blocks: ['orders'] },
+  ] }));
   mkdirSync(join(project, 'pipelines/broken'));
   write('pipelines/broken/metadata.yaml', 'blocks: []');
   const blocks = Array.from({ length: 80 }, (_, i) => ({
@@ -77,6 +82,17 @@ async function exercise(context) {
   await visible('#reviewSource button:text-is("summary")');
   await ready('summary.py');
   assert.match(await find('#scanResult').textContent(), /1 with source issues/);
+  await pipeline('sample_0').click();
+  await ready('orders.py');
+  await click('#openSettings');
+  await visible('#exportReview:text("sample_0")');
+  assert.match(await find('#exportReview').textContent(), /publish/);
+  await click('#closeSettings');
+  await pipeline('daily_sales').click();
+  await ready('summary.py');
+  await click('#openSettings');
+  assert(await find('#exportReview').isHidden());
+  await click('#closeSettings');
   write('transformers/summary.py', source);
   await click('#refresh');
   await ready('orders.py');
