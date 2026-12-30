@@ -52,6 +52,31 @@ Restore the previous known-good release and configuration. Confirm the
 last successful partition directly at the destination before re-enabling
 exactly one scheduler. Never infer that a failed worker made no writes.
 
+## Shared storage recovery at f139ce3
+
+Two Ubuntu ARM64 VMs on one Mac used NFS 4.1 with a 12-second lease and
+attribute caching disabled. These drills used synthetic deliveries.
+
+- **Client loss.** A competing CLI run was refused. After the client VM
+  stopped, a manual run acquired the lock after about 13 seconds. A
+  separate scheduled trial kept the original minute on hold and retained
+  one delivery. The lock alone cannot deduplicate manual reruns.
+- **Storage server loss.** After a synced write, the lab powered off the
+  file server and stopped the writer. A fresh VM mounted a copy of the
+  crashed ext4 disk. Studio returned the schedule after 15.67 seconds.
+  The start record matched the single delivered partition. The minute
+  remained on hold through another scheduler pass.
+- **Storage network loss.** Both VMs stayed up. Traffic to NFS stopped,
+  while a second network still reached an HTTP service backed by SQLite.
+  The replacement controller held the minute for review. The previous
+  worker committed a row about 24 seconds after the network cut, after
+  review was already available. One request reached the service. The
+  operator did not release the hold.
+
+Follow the [interrupted run procedure](teams.md#queue-limits-and-recovery)
+before allowing another writer. These timings do not establish EFS
+behavior, recovery from a stale backup, or an availability objective.
+
 ## Scheduled write recovery after Beta 9
 
 On local ARM64 in isolated Docker containers, `tests/stress_partial_write.py`

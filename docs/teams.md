@@ -230,7 +230,8 @@ persists it as `last_uncertain`. It keeps that marker until it observes
 a terminal outcome allowed by the policy below. If the controller dies, later
 scheduled starts stay queued and manual starts through Studio return
 a conflict for this pipeline. Other pipelines continue. Queue limits and
-expiry still apply. The standalone `pipelark run` command bypasses Studio.
+expiry still apply. Configure the [direct CLI](cli.md) with the same schedule
+file to enforce the hold outside Studio.
 
 1. In **Schedule**, look for **Review required**. With a schedule file,
    a local supervisor holds the pipeline lock and stops the worker process
@@ -249,8 +250,21 @@ copy its current `settings` object and add `acknowledge_minute` equal to
 the exact integer from `queue.review_minute`. Pass that object as
 `{"input": ...}` on stdin to `pipelark studio schedules.set daily_sales --input`.
 MCP uses the same input with action `schedules.set` and the pipeline ID.
-A stale revision, a different minute or a still-active run rejects the
-acknowledgment. Never automate the acknowledgment on restart.
+Studio rejects stale revisions, mismatched minutes and runs it can still
+detect as active. Never automate acknowledgment on restart.
+
+**After a storage network failure**, the old controller can lose its file
+lock while a worker keeps writing over a separate network. An available
+lock or empty destination at one instant cannot prove that writer stopped.
+
+1. Keep the minute on hold. Identify the previous controller and all workers,
+   including detached processes and remote jobs.
+2. Shut them down or deny their writes at every destination. Verify that
+   open sessions and submitted jobs cannot still commit.
+3. Reconcile each destination against the scheduled minute, partition and
+   last committed watermark. Check partial writes before any backfill.
+4. Confirm only one controller owns the schedule before releasing the hold.
+   If the old writer cannot be isolated, leave the hold in place.
 
 **Protect pipelines that can leave partial writes (Beta 7).**
 In **Edit schedule**, select **Require review after failure or cancellation**.

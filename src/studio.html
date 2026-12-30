@@ -2170,9 +2170,9 @@ async function loadSchedule(p, refresh = false) {
       $('scheduleState').textContent = 'Review required';
       $('scheduleState').dataset.state = 'failed';
       const stamp = new Date(review * 60000).toISOString().slice(0,16).replace('T',' ') + ' UTC';
-      $('reviewDetails').textContent = 'Starts are on hold. Check the worker, history and destination for ' + stamp + ' before releasing the queue.';
+      $('reviewDetails').textContent = 'Starts on hold for ' + stamp + '. A disconnected worker may still write. Stop it or revoke its write access, then check history and the destination.';
       $('ackSchedule').onclick = () => {
-        if (confirm('Have you verified that the previous worker stopped and reconciled its writes? The interrupted start will not be retried. Later queued starts may run immediately.')) {
+        if (confirm('Have you verified that the previous worker can no longer write and reconciled its output? The interrupted start will not be retried. Later queued starts may run immediately.')) {
           saveSchedule({...schedule, acknowledge_minute: review});
         }
       };
