@@ -33,10 +33,21 @@ with TemporaryDirectory() as tmp:
         rule = dict(kind='interval',every=2,start=(slot.date()-timedelta(days=days)).isoformat())
         state.write_text(json.dumps({pipeline:dict(saved,enabled=True,calendar=rule,
             times=[slot.strftime('%H:%M')],queue=dict(checked_through=minute-1))}))
+        snapshot = state.read_bytes()
         with server(home,'write',restore=True,config=config) as (cli,mcp,bridge):
             wait(lambda: cli('schedules.get',pipeline)['queue']['checked_through'] >= minute)
             if expected:
                 wait(lambda: any(e['state']=='completed' for e in cli('runs.history')['events']))
             events = cli('runs.history')['events']
             assert [e['scheduled_minute'] for e in events] == [minute]*(2*expected)
+    state.write_bytes(snapshot)
+    with server(home, 'write', restore=True, config=config) as (cli, mcp, bridge):
+        wait(lambda: cli('schedules.get', pipeline)['queue']['review_minute'] == minute)
+        report = mcp('schedules.get', pipeline)
+        assert report['queue']['pending'] == []
+        cli('runs.start', pipeline, fail=True)
+        bridge('schedules.set', pipeline, input=dict(report['settings'], acknowledge_minute=minute))
+        assert cli('schedules.get', pipeline)['queue']['last_uncertain'] is None
+        assert mcp('runs.history')['events'] == events
+    print('PASS restored schedule held and released without a second partition')
     print('PASS calendar validation, cross-client persistence, skipped day and restart catch-up')

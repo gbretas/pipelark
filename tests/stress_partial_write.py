@@ -28,16 +28,14 @@ def exercise(home, crash):
     queue.chmod(0o600)
     snapshot = queue.read_bytes()
     with sqlite3.connect(sink) as db:
-        db.execute('CREATE TABLE deliveries (partition TEXT, slot INTEGER PRIMARY KEY)')
+        db.execute('CREATE TABLE deliveries (partition TEXT, slot INTEGER)')
     (root / 'data_loaders/orders.py').write_text(f'''
 @data_loader
 def orders(*, execution_partition, pipelark_scheduled_minute):
     import os, sqlite3, time
     with sqlite3.connect("{sink}") as db:
-        inserted = db.execute("INSERT INTO deliveries VALUES (?, ?) ON CONFLICT(slot) DO NOTHING",
-                              (execution_partition, pipelark_scheduled_minute))
-        if not inserted.rowcount:
-            return {{"orders": [{{"customer":"A","amount":42}}]}}
+        db.execute("INSERT INTO deliveries VALUES (?, ?)",
+                   (execution_partition, pipelark_scheduled_minute))
         if db.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0] > 1:
             return {{"orders": [{{"customer":"A","amount":42}}]}}
     if "{crash}" == "controller":
@@ -109,12 +107,10 @@ def orders(*, execution_partition, pipelark_scheduled_minute):
             server.wait(5)
             queue.write_bytes(snapshot)
             server = start()
-            until(lambda: read('/api/history')['events'][0]['state'] == 'completed')
-            replay = read('/api/history')['events'][0]
-            assert replay['partition'] != events[0]['partition']
-            assert replay['scheduled_minute'] == minute
+            until(lambda: read('/api/schedule/daily_sales')['queue']['review_minute'] == minute)
+            assert read('/api/history') == history
             assert deliveries() == [(events[0]['partition'], minute)]
-            print('Stale queue restored. Destination deduplicated two partitions for one minute.')
+            print('Restored slot held for review without a unique destination key.')
         else:
             def cli(*args, data=None):
                 return subprocess.run(['pipelark', 'studio', *args], env=env, timeout=5,
