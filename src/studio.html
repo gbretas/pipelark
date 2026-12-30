@@ -2185,13 +2185,16 @@ async function loadSchedule(p, refresh = false) {
       $('scheduleState').textContent = 'Review required';
       $('scheduleState').dataset.state = 'failed';
       const stamp = new Date(review * 60000).toISOString().slice(0,16).replace('T',' ') + ' UTC';
-      $('reviewDetails').textContent = 'Starts on hold for ' + stamp + '. A disconnected worker may still write. Stop it or revoke its write access, then check history and the destination.';
+      $('reviewDetails').textContent = 'Starts on hold for ' + stamp + '. Check that workers and database sessions can no longer write. Compare history with the destination and recover any missing data before releasing.';
       $('reviewHistory').onclick = () => {
         switchTab(true, review);
         $('historyTab').focus();
       };
       $('ackSchedule').onclick = () => {
-        if (confirm('Release ' + p.uuid + ' for ' + stamp + '? Confirm that the previous worker can no longer write and you have checked the destination. This skips the held minute. Later queued starts may run immediately.')) {
+        const queued = pendingStarts.length;
+        const warning = queued === 1 ? 'One queued start may run immediately.'
+          : queued ? queued + ' queued starts may run immediately.' : 'Future starts can resume.';
+        if (confirm('Release ' + p.uuid + ' for ' + stamp + '? Confirm that no previous session can still write and the destination is reconciled. This skips the held minute. ' + warning)) {
           saveSchedule({...schedule, acknowledge_minute: review});
         }
       };
@@ -2356,7 +2359,7 @@ async function saveSchedule(next) {
   try {
     ++scheduleRequest;
     const {enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure} = next;
-    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure, expected_pending:clearsQueue ? pendingStarts : []}));
+    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure, expected_pending:clearsQueue || acknowledge_minute != null ? pendingStarts : []}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);

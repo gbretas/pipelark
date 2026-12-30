@@ -149,6 +149,12 @@ run before resubmitting. Read `schedules.get`, change `settings.enabled`,
 `times`, `days` or `parameters`, then send the whole settings object as
 `input` to `schedules.set`. Preserve its revision.
 
+Never release a hold automatically. After an operator confirms that old
+sessions cannot commit and reconciles missing or partial deliveries, include
+`acknowledge_minute` from `queue.review_minute` and `expected_pending` from
+`queue.pending` in the settings. A conflict requires a new review. Releasing
+skips the held minute and can dispatch the next queued start immediately.
+
 In [recovery mode](deployment.md#inspect-a-stale-backup-before-starting-the-scheduler),
 inspect the queue and compare the destination independently before acting.
 With operations enabled, MCP exposes inspection and schedule pause only.

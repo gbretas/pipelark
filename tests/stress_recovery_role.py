@@ -81,7 +81,11 @@ def orders(*, batch, execution_partition):
         report = bridge('schedules.get', pipeline)
         assert report['queue']['pending'] == [minute+1]
         assert not mcp('runs.history')['events'] and deliveries() == committed
-        mcp('schedules.set', pipeline, input=dict(report['settings'], acknowledge_minute=minute))
+        release = dict(report['settings'], acknowledge_minute=minute)
+        for request in (cli, mcp, bridge):
+            request('schedules.set', pipeline, input=dict(release, expected_pending=[]), fail=True)
+        assert cli('schedules.get', pipeline) == report and deliveries() == committed
+        mcp('schedules.set', pipeline, input=dict(release, expected_pending=report['queue']['pending']))
     with server(home, 'write', restore=True, config=guarded) as (cli, _, _):
         wait(lambda: any(e['state'] == 'completed' and e['scheduled_minute'] == minute+1
                          for e in cli('runs.history')['events']))

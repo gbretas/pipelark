@@ -675,7 +675,8 @@ pub async fn settings(
             )
                 .into_response();
         }
-        if let Some(minute) = s.acknowledge_minute.take() {
+        let releasing = s.acknowledge_minute.take();
+        if let Some(minute) = releasing {
             if review != Some(minute) {
                 return (
                     StatusCode::CONFLICT,
@@ -727,7 +728,7 @@ pub async fn settings(
             || s.calendar != current.calendar
             || s.parameters != current.parameters;
         let expected = s.expected_pending.take();
-        if reset
+        if (reset || releasing.is_some())
             && expected
                 .as_ref()
                 .is_some_and(|seen| *seen != current.queue.pending)

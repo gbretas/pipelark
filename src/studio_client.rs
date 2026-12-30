@@ -28,6 +28,9 @@ In runs.history, running records a start. Check runs.active and match the partit
 If no outcome is recorded, check the worker and destination before retrying.
 For schedules.set use weekdays or days=[] with calendar kind monthly, last_day or interval.
 Use hold_on_failure=true in schedule settings to require review after failure or cancellation.
+Before releasing a hold, stop outstanding writes and reconcile missing deliveries.
+Send acknowledge_minute=queue.review_minute and expected_pending=queue.pending with settings.
+Releasing skips that minute and may immediately start queued work.
 Set PIPELARK_STUDIO_PORT for another local port and PIPELARK_TOKEN_FILE for team access.
 
 Examples:
