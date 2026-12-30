@@ -184,6 +184,9 @@ pub fn admit(
     values: Option<Json<serde_json::Map<String, serde_json::Value>>>,
     scheduled_minute: Option<i64>,
 ) -> Response {
+    if std::env::var("PIPELARK_DISABLE_RUNS").as_deref() == Ok("1") {
+        return (StatusCode::FORBIDDEN, "Runs disabled on this controller").into_response();
+    }
     let mut locks = Vec::new();
     if let Some(store) = &runs.schedule {
         let Ok(project) = store.project_lock(true) else {

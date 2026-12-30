@@ -104,17 +104,12 @@ fn respond<T: IntoResponse>(result: Result<T>) -> Response {
     }
 }
 
-fn writable() -> Result<()> {
+fn create(project: &Project, id: &str, language: &str, connection: &str) -> Result<()> {
     ensure!(!recovery(), "Recovery mode blocks edits");
     ensure!(
-        env::var_os("PIPELARK_GIT_BRANCH").is_none(),
-        "Git mode is read-only. Edit the source repository."
+        env::var_os("PIPELARK_GIT_BRANCH").is_none() || (git_write() && project.revision.is_some()),
+        "Cannot create in a live Git checkout"
     );
-    Ok(())
-}
-
-fn create(project: &Project, id: &str, language: &str, connection: &str) -> Result<StatusCode> {
-    writable()?;
     ensure!(
         !id.is_empty()
             && id.len() <= 96
@@ -167,7 +162,7 @@ fn create(project: &Project, id: &str, language: &str, connection: &str) -> Resu
         .persist_noclobber(loaders.join(format!("{block}.{ext}")))
         .context("Cannot create loader. Check for a conflicting name.")?;
     fs::rename(temp.path(), target)?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 fn block_path(project: &Project, id: &str, uuid: &str) -> Result<PathBuf> {
@@ -340,6 +335,7 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
             data["mcp_operate"] = json!(operations::operate());
             data["mcp_admin"] = json!(!recovery() && operations::operate() && operations::admin());
             data["mcp_write"] = json!(crate::code_mode::writable());
+            data["runs_disabled"] = json!(env::var("PIPELARK_DISABLE_RUNS").as_deref() == Ok("1"));
             data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(
                 !recovery()
@@ -350,8 +346,21 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
             if let Some(Extension(a)) = &access {
                 scope(&mut data, a);
             }
-            data["can_create"] =
-                json!(!recovery() && access.as_ref().is_none_or(|a| a.can_create()));
+            data["can_create"] = json!(
+                !recovery()
+                    && (env::var_os("PIPELARK_GIT_BRANCH").is_none() || git_write())
+                    && access.as_ref().is_none_or(|a| a.can_create())
+            );
+            data["git_revision"] = json!(project.sync.lock().unwrap().revision);
+            data["git_display_name"] = json!(
+                env::var("PIPELARK_GIT_DISPLAY_NAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty()
+                        && s.len() <= 96
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b" _./-".contains(&b)))
+                    .unwrap_or_else(|| "origin".into())
+            );
             data["git_write"] = json!(git_write());
             data["git_branch"] = json!(env::var("PIPELARK_GIT_BRANCH").ok());
             Json(data)
@@ -412,24 +421,94 @@ struct NewPipeline {
 }
 
 async fn create_pipeline(
+    state: State<App>,
+    access: Option<Extension<Access>>,
+    body: Json<NewPipeline>,
+) -> Response {
+    create_at_revision(state, access, axum::http::HeaderMap::new(), body).await
+}
+
+async fn create_at_revision(
     State((project, runs)): State<App>,
     access: Option<Extension<Access>>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<NewPipeline>,
 ) -> Response {
-    if let Some(Extension(a)) = access
-        && !a.allows(&body.pipeline, "create")
+    let git = env::var_os("PIPELARK_GIT_BRANCH").is_some();
+    if recovery()
+        || (git && !git_write())
+        || access.as_ref().is_some_and(|a| {
+            !a.allows(&body.pipeline, "create")
+                || (git
+                    && ["view", "edit", "publish"]
+                        .iter()
+                        .any(|action| !a.allows(&body.pipeline, action)))
+        })
     {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(_guard) = runs.edit() else {
         return (StatusCode::CONFLICT, "A run or edit is active").into_response();
     };
-    respond(create(
-        &project,
-        &body.pipeline,
-        body.language.as_deref().unwrap_or("python"),
-        &body.connection,
-    ))
+    let revision = headers
+        .get("x-pipelark-revision")
+        .and_then(|v| v.to_str().ok());
+    if git && revision.is_none_or(|v| !crate::source::valid_commit(v)) {
+        return (
+            StatusCode::PRECONDITION_REQUIRED,
+            "Refresh to select a synchronized Git revision.",
+        )
+            .into_response();
+    }
+    respond(create_and_publish(&project, body, revision, access.is_some()).await)
+}
+
+async fn create_and_publish(
+    project: &Project,
+    body: NewPipeline,
+    revision: Option<&str>,
+    team_access: bool,
+) -> Result<Response> {
+    let id = &body.pipeline;
+    let language = body.language.as_deref().unwrap_or("python");
+    let rev = project.revision().await?;
+    ensure!(
+        rev.sha.as_deref() == revision,
+        "Revision changed. Reload the workspace before creating."
+    );
+    create(&rev.project, id, language, &body.connection)?;
+    let Some(base) = rev.sha else {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let branch = env::var("PIPELARK_GIT_BRANCH")?;
+    let root = &rev.project.root;
+    let loader = format!("data_loaders/load_{id}.{}", plan::extension(language)?);
+    plan::load(root, id).context("Check the starter pipeline metadata")?;
+    if team_access {
+        let block = format!("load_{id}");
+        let report = inventory::report(root)?;
+        for row in report["pipelines"]
+            .as_array()
+            .context("Missing inventory")?
+        {
+            let other = row["uuid"].as_str().context("Missing pipeline ID")?;
+            if other != id {
+                let blocks = plan::load(root, other).context("Cannot verify loader ownership")?;
+                ensure!(
+                    !blocks
+                        .iter()
+                        .any(|b| b.uuid == block && b.kind() == "data_loader"),
+                    "Another pipeline references this loader. Choose a different ID."
+                );
+            }
+        }
+    }
+    let metadata = fs::read_to_string(root.join("pipelines").join(id).join("metadata.yaml"))?;
+    let code = fs::read_to_string(root.join(&loader))?;
+    let sha =
+        crate::publish::create(project, &branch, &base, id, &loader, &metadata, &code).await?;
+    let active = crate::source::refresh(project, &branch).await.ok();
+    Ok(Json(json!({"published":sha,"synced":active.as_ref()==Some(&sha)})).into_response())
 }
 
 async fn read_block(
@@ -571,7 +650,7 @@ pub async fn serve(project: Project) -> Result<()> {
         )
         .route("/api/ssh/hosts", post(crate::keys::register))
         .route("/api/plan/{id}", get(graph))
-        .route("/api/create", post(create_pipeline))
+        .route("/api/create", post(create_at_revision))
         .route("/api/block/{id}/{uuid}", get(read_block).put(save_block))
         .route("/_pipelark/run/{id}", post(runs::start))
         .route("/_pipelark/status/{id}", get(runs::status))

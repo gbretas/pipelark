@@ -17,9 +17,15 @@ fn git(root: &Path) -> Command {
 }
 
 async fn check_base(root: &Path, branch: &str, base: &str) -> Result<()> {
+    let checked = output(
+        git(root).args(["check-ref-format", "--branch", branch]),
+        "branch validation",
+    )
+    .await?;
+    ensure!(checked == branch, "Expected a literal Git branch name");
     ensure!(
         source::accepted(root, branch).await? == base,
-        "The accepted revision changed. Sync and reload the block."
+        "The accepted revision changed. Sync and reload the workspace."
     );
     let status = output(
         git(root).args([
@@ -89,12 +95,6 @@ pub async fn push(
     code: &str,
 ) -> Result<String> {
     let root = &project.root;
-    let checked = output(
-        git(root).args(["check-ref-format", "--branch", branch]),
-        "branch validation",
-    )
-    .await?;
-    ensure!(checked == branch, "Expected a literal Git branch name");
     check_base(root, branch, base).await?;
 
     let path = relative.to_str().context("Invalid block path")?;
@@ -120,6 +120,65 @@ pub async fn push(
     if relative.extension().is_some_and(|ext| ext == "py") {
         check_python(project, code).await?;
     }
+    publish(
+        project,
+        branch,
+        base,
+        &[(mode, path, code)],
+        "chore: update pipeline block",
+    )
+    .await
+}
+
+pub async fn create(
+    project: &crate::Project,
+    branch: &str,
+    base: &str,
+    id: &str,
+    loader: &str,
+    metadata: &str,
+    code: &str,
+) -> Result<String> {
+    let root = &project.root;
+    check_base(root, branch, base).await?;
+    let pipeline = format!("pipelines/{id}");
+    let entries = output(
+        git(root).args(["ls-tree", "-z", base, "--", &pipeline, loader]),
+        "new file check",
+    )
+    .await?;
+    ensure!(entries.is_empty(), "Pipeline or loader already exists");
+    let folder = output(
+        git(root).args(["ls-tree", "-z", base, "--", "data_loaders"]),
+        "loader directory check",
+    )
+    .await?;
+    ensure!(
+        folder.is_empty() || folder.starts_with("040000 tree "),
+        "Expected a regular loader directory"
+    );
+    if loader.ends_with(".py") {
+        check_python(project, code).await?;
+    }
+    let path = format!("{pipeline}/metadata.yaml");
+    publish(
+        project,
+        branch,
+        base,
+        &[("100644", &path, metadata), ("100644", loader, code)],
+        "feat: create pipeline",
+    )
+    .await
+}
+
+async fn publish(
+    project: &crate::Project,
+    branch: &str,
+    base: &str,
+    files: &[(&str, &str, &str)],
+    message: &str,
+) -> Result<String> {
+    let root = &project.root;
     let destinations = output(
         git(root).args(["remote", "get-url", "--push", "--all", "origin"]),
         "origin lookup",
@@ -144,12 +203,21 @@ pub async fn push(
         "temporary index setup",
     )
     .await?;
-    let new_blob = blob(root, code, true).await?;
-    output(
-        staged().args(["update-index", "--cacheinfo", mode, &new_blob, path]),
-        "block staging",
-    )
-    .await?;
+    for &(mode, path, code) in files {
+        let new_blob = blob(root, code, true).await?;
+        output(
+            staged().args([
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                mode,
+                &new_blob,
+                path,
+            ]),
+            "file staging",
+        )
+        .await?;
+    }
     let tree = output(staged().arg("write-tree"), "tree creation").await?;
     let commit = output(
         staged().args([
@@ -161,7 +229,7 @@ pub async fn push(
             "-p",
             base,
             "-m",
-            "chore: update pipeline block",
+            message,
         ]),
         "commit creation",
     )
@@ -199,7 +267,7 @@ pub async fn push(
     })?;
     ensure!(
         pushed.lines().any(|line| line.starts_with(" \t")),
-        "Git did not report a fast-forward. Sync and reload the block."
+        "Git did not report a fast-forward. Sync and reload the workspace."
     );
     Ok(commit)
 }
