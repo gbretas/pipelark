@@ -59,7 +59,22 @@ def transactions(env):
             raise AssertionError('expected a uniqueness conflict')
         assert write([], {'id': i}) == {'rowcount': 1}
     assert prepare('SELECT COUNT(*) AS n FROM items')([], {}) == [{'n': 101}]
-    return '100 partial writes rolled back, 100 retries committed'
+    env['PIPELARK_CONNECTIONS'] = json.dumps({'db': dict(driver='sqlite', env='DB', require_existing=True)})
+    original = Path(env['DB'])
+    target = original.with_name('vendas #1?mode=rwc & ação.sqlite')
+    env['DB'] = str(target)
+    guarded = prepare('INSERT INTO items VALUES (:id)')
+    try:
+        guarded([], {'id': 101})
+    except RuntimeError as error:
+        assert 'existing file' in str(error) and 'vendas' not in str(error)
+    else:
+        raise AssertionError('missing database created')
+    assert not target.exists()
+    original.rename(target)
+    assert guarded([], {'id': 101}) == {'rowcount': 1}
+    assert prepare('SELECT COUNT(*) AS n FROM items')([], {}) == [{'n': 102}]
+    return '100 rollbacks, 100 retries, missing database refused and restored file reused'
 
 
 def mysql_options(env):

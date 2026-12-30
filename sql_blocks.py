@@ -25,19 +25,21 @@ def _sql_connection(block):
         raise ValueError('SQL blocks require a configuration.connection alias')
     registry = _sql_registry(os.environ.get('PIPELARK_CONNECTIONS', '{}'))
     spec = registry.get(alias) if isinstance(registry, dict) else None
-    if not isinstance(spec, dict) or spec.keys() - {'reuse'} != {'driver', 'env'}:
-        raise ValueError('Expected driver, env and optional reuse in PIPELARK_CONNECTIONS')
+    if not isinstance(spec, dict) or spec.keys() - {'reuse', 'require_existing'} != {'driver', 'env'}:
+        raise ValueError('Expected driver, env and optional reuse or require_existing in PIPELARK_CONNECTIONS')
     driver, name = spec['driver'], spec['env']
     if driver not in ('sqlite', 'postgresql', 'mysql', 'sqlalchemy', 'bigquery'):
         raise ValueError('Unsupported SQL driver in PIPELARK_CONNECTIONS')
     if 'reuse' in spec and (driver not in ('postgresql', 'mysql') or type(spec['reuse']) is not bool):
         raise ValueError('Expected a boolean reuse option for PostgreSQL or MySQL only')
+    if 'require_existing' in spec and (driver != 'sqlite' or type(spec['require_existing']) is not bool):
+        raise ValueError('Expected a boolean require_existing option for SQLite only')
     if not isinstance(name, str) or not name.isascii() or not name.isidentifier():
         raise ValueError('Expected an environment variable name for the SQL connection')
     value = os.environ.get(name)
     if not value or not value.strip():
         raise ValueError('Missing SQL connection environment variable')
-    return driver, value, alias if spec.get('reuse') else None
+    return driver, value, alias if spec.get('reuse') else None, spec.get('require_existing', False)
 
 
 def _sql_rows(columns, rows):
@@ -158,14 +160,20 @@ def _bigquery_runner(value, statement):
     return run
 
 
-def _sql_runner(driver, value, statement, sessions=None, alias=None):
+def _sql_runner(driver, value, statement, sessions=None, alias=None, *, require_existing=False):
     if driver == 'sqlite':
         import sqlite3
         if value != ':memory:' and not Path(value).is_absolute():
             raise ValueError('Expected an absolute SQLite path or :memory:')
 
+        if require_existing and value == ':memory:':
+            raise ValueError('require_existing needs an absolute SQLite file path')
+
         def connect(open_db=sqlite3.connect):
-            db = open_db(value)
+            if require_existing:
+                db = open_db(Path(value).as_uri() + '?mode=rw', uri=True)
+            else:
+                db = open_db(value)
             try:
                 if value != ':memory:':
                     # Sync the journal deletion as well as the database pages.
@@ -226,14 +234,14 @@ def _sql_runner(driver, value, statement, sessions=None, alias=None):
 
 
 def prepare_sql(path, block, sessions=None):
-    driver, value, alias = _sql_connection(block)
+    driver, value, alias, require_existing = _sql_connection(block)
     statement = path.read_text(encoding='utf-8').strip()
     if '\0' in statement:
         raise ValueError(f'{path.name} contains a NUL byte')
     if not statement:
         raise ValueError('Expected a nonempty SQL block')
     try:
-        run = _sql_runner(driver, value, statement, sessions, alias)
+        run = _sql_runner(driver, value, statement, sessions, alias, require_existing=require_existing)
     except ImportError:
         packages = {'postgresql': 'psycopg', 'mysql': 'PyMySQL', 'sqlite': 'sqlite3',
                     'bigquery': 'google-cloud-bigquery>=3.14'}
@@ -251,6 +259,8 @@ def prepare_sql(path, block, sessions=None):
                 raise ValueError('Expected finite SQL parameters')
             return run(params)
         except Exception as error:
+            if require_existing and getattr(error, 'sqlite_errorname', '') == 'SQLITE_CANTOPEN':
+                raise RuntimeError('SQLite requires an existing file. Check the mount and file permissions.') from None
             raise RuntimeError(
                 f'{driver} block failed ({type(error).__name__}). Check connection, SQL and parameters.'
             ) from None

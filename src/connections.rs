@@ -10,6 +10,7 @@ struct Alias {
     driver: String,
     env: String,
     reuse: Option<bool>,
+    require_existing: Option<bool>,
 }
 
 fn registry() -> Result<BTreeMap<String, Alias>> {
@@ -17,6 +18,10 @@ fn registry() -> Result<BTreeMap<String, Alias>> {
     let entries: BTreeMap<String, Alias> =
         serde_json::from_str(&raw).context("Check PIPELARK_CONNECTIONS")?;
     for (name, entry) in &entries {
+        ensure!(
+            entry.require_existing.is_none() || entry.driver == "sqlite",
+            "require_existing applies only to SQLite"
+        );
         ensure!(
             !name.is_empty()
                 && name
@@ -38,10 +43,14 @@ pub fn list() -> Result<Value> {
     let aliases: Vec<_> = entries
         .iter()
         .map(|(name, s)| {
-            json!({
+            let mut item = json!({
                 "name":name,"driver":s.driver,"reuse":s.reuse.unwrap_or(false),
                 "can_check":matches!(s.driver.as_str(),"mysql"|"postgresql")
-            })
+            });
+            if s.driver == "sqlite" {
+                item["require_existing"] = json!(s.require_existing.unwrap_or(false));
+            }
+            item
         })
         .collect();
     Ok(json!({"scope":"controller","connections":aliases}))
@@ -65,7 +74,7 @@ pub async fn check(project: &Project, alias: &str) -> Result<Value> {
         r#"
 import time
 load_secret_files(only=_sql_registry(os.environ['PIPELARK_CONNECTIONS'])[sys.argv[1]]['env'])
-driver,value,_ = _sql_connection({'configuration':{'connection':sys.argv[1]}})
+driver,value,_,_ = _sql_connection({'configuration':{'connection':sys.argv[1]}})
 if driver not in ('mysql','postgresql'):
     raise SystemExit(1)
 try:

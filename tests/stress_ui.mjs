@@ -158,6 +158,8 @@ async function exercise(context) {
   pass(81, 'invalid plan repaired on disk, reload without navigation');
 
   await click('#openSettings');
+  await click('[aria-controls="connectionSettings"]');
+  await visible('#connectionSettings small:text-is("Existing database file required")');
   await click('[aria-controls="alertSettings"]');
   await visible('#notifyCancelled');
   assert.equal(await find('#notifyCancelled').isChecked(), false);
@@ -403,6 +405,9 @@ async function exercise(context) {
 
 try {
   seed();
+  env.PIPELARK_CONNECTIONS = JSON.stringify({
+    fixture_only: {driver:'sqlite', env:'DB_PATH', require_existing:true},
+  });
   env.PIPELARK_ALERTS_FILE = join(home, 'alerts.json');
   writeFileSync(env.PIPELARK_ALERTS_FILE, '{"stall_seconds":900}', {mode:0o600});
   mkdirSync(join(home, 'schedules'), {mode:0o700});

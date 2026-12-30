@@ -495,6 +495,13 @@ the first partition was present once. Review released only the next minute.
 The hold came from the retained schedule state. It does not detect a missing
 mount on an otherwise healthy schedule.
 
+Three further trials used [`require_existing`](connections.md#protect-an-existing-sqlite-file)
+without a pending schedule review. A native SQL block inserted a row on the
+first boot. The same command failed with the destination disk detached on
+the second boot and the mount point stayed empty. On the third boot the
+original disk held both successful inserts. History recorded one failure
+between the two successes. This tests absence, not a wrong mounted database.
+
 A separate Linux ext4 guest measured the cost of opening a connection,
 inserting and committing, then closing it. Median time per transaction
 increased from 0.403 to 0.524 ms for one row and from 0.752 to 0.873 ms
