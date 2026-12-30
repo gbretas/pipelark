@@ -79,6 +79,26 @@ databases used temporary memory-backed storage. The Python blocks opened
 their own connections. This short run does not measure connector pooling,
 cross-host latency, durable disk performance or long-term capacity.
 
+### Database restart after all writers drained
+
+A second run on the same Linux build used Docker volumes for both
+databases and stored Studio history in PostgreSQL. PostgreSQL reported
+`fsync=on` and `synchronous_commit=on`. MySQL reported
+`innodb_flush_log_at_trx_commit=1`. The four clients completed 440 runs
+in 40.31 seconds. Every partition had one start and one completion.
+
+After Studio stopped, both database containers restarted with a zero
+second stop timeout. Their readiness probes passed after 1.98 seconds.
+Before allowing new submissions, the lab verified an identical digest
+of all 880 ordered history events and 44,000 destination rows. A fresh
+Studio required the last terminal partition at startup and accepted 68
+more runs. All 508 partitions reconciled with 1,016 history events and
+50,800 destination rows. The lab checked every batch and customer total.
+
+These probes measure database availability only. The drill kept the
+same host and volumes, with no in-flight writes at restart. It does not
+establish a recovery time for host loss or a cross-database transaction.
+
 ## Recovery and migration checks at 8dbfe6a
 
 A clean archive built offline with locked dependencies on macOS ARM64.
