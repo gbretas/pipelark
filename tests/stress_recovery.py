@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 import json
+import shlex
 import subprocess
 import sys
 import time
@@ -92,10 +93,18 @@ def exercise(cid, image):
     admin(backup, 'restored')
     assert json.loads(client('pipelark history', 'restored').stdout) == original
     print(f'Restored exact events and permissions in {time.monotonic()-start:.2f}s', flush=True)
-    client('pipelark run daily_sales', 'restored')
+    required = 'export PIPELARK_PG_REQUIRED_PARTITION='
+    verified = required + shlex.quote(original['events'][0]['partition']) + '; '
+    assert json.loads(client(verified + 'pipelark status', 'restored').stdout)['required_partition_verified']
+    client(verified + 'pipelark run daily_sales', 'restored')
     events = json.loads(client('pipelark history', 'restored').stdout)['events']
     assert len(events) == 4 and events[2:] == original['events']
     assert events[0]['partition'] != events[2]['partition']
+    newer = required + shlex.quote(events[0]['partition']) + '; '
+    stale = json.loads(client(newer + 'pipelark status').stdout)
+    assert stale['history_available'] and not stale['required_partition_verified']
+    denied = client(newer + 'if pipelark run daily_sales; then exit 1; fi')
+    assert 'Required terminal event missing' in denied.stderr
     assert json.loads(client('pipelark history').stdout) == original
     print('Restored database accepted one new partition, source unchanged', flush=True)
 

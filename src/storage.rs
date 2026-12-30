@@ -28,6 +28,29 @@ pub fn validate_retention() -> Result<()> {
     Ok(())
 }
 
+pub async fn verify_restore(root: &Path) -> Result<()> {
+    let Some(partition) = env::var_os("PIPELARK_PG_REQUIRED_PARTITION") else {
+        return Ok(());
+    };
+    ensure!(
+        partition
+            .to_str()
+            .is_some_and(|s| !s.trim().is_empty() && s.len() <= 256)
+            && env::var_os("PIPELARK_PG_SERVICE").is_some(),
+        "Set PIPELARK_PG_SERVICE and a nonempty PIPELARK_PG_REQUIRED_PARTITION"
+    );
+    let sql = "SELECT to_json(EXISTS (
+        SELECT 1 FROM public.pipelark_events
+        WHERE project=:'project' AND event->>'partition'=:'required_partition'
+        AND event->>'state' IN ('completed','failed','cancelled')
+    ));";
+    ensure!(
+        query(root, sql, None).await? == true,
+        "Required terminal event missing from PostgreSQL history. Check the restored project in recovery mode."
+    );
+    Ok(())
+}
+
 pub fn record(root: &Path, event: Value) -> Result<()> {
     if env::var_os("PIPELARK_PG_SERVICE").is_none() {
         let max_events = event_limit("PIPELARK_HISTORY_MAX_EVENTS")?.unwrap_or(1000);
@@ -124,6 +147,9 @@ async fn query_postgres(root: &Path, sql: &str, event: Option<&Value>) -> Result
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if let Ok(partition) = env::var("PIPELARK_PG_REQUIRED_PARTITION") {
+        cmd.args(["-v", &format!("required_partition={partition}")]);
+    }
     if let Some(value) = event {
         cmd.args(["-v", &format!("event={value}")]);
     }

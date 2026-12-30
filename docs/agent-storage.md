@@ -94,6 +94,31 @@ connection setup. If a server stops responding after accepting a write,
 check the partition in history before retrying. The insert may have committed
 before the connection stalled.
 
+## Require a known event after a restore
+
+A stale database can answer history queries. Before a planned cutover,
+drain writers and record the partition of a recent terminal event outside
+the backup. For an unplanned outage, use an independently recorded partition
+from the same project. Do not choose it from the restored history.
+
+Set `PIPELARK_PG_REQUIRED_PARTITION` to that exact ID alongside the PostgreSQL
+service and project ID on each controller and direct CLI runner. Use
+`pipelark status "$PROJECT"` to check `required_partition_verified`. The same
+field appears in Code Mode status when configured. A start event alone
+does not count. The check looks beyond the latest 50 events.
+
+- Normal `serve` startup (including web and scheduler roles) and direct
+  `run` commands stop if the check fails. Inspect with `history` or start
+  native Studio with `PIPELARK_ROLE=recovery` to keep execution disabled.
+- Confirm the archive coverage, pending exports, scheduler files and
+  actual destination writes independently. A matching event establishes
+  only that this project retains that terminal partition. It does not prove
+  that later or concurrent writes survived.
+- This is an opt-in startup check. It does not monitor a live database
+  switch. Restart controllers after restoring. Rotate the reference before
+  retention prunes it or remove it after completing the recovery review.
+  Do not remove the check to bypass a missing event.
+
 ## Share and retain events
 
 Each row stores a project key (`project text`), run metadata (`event jsonb`)

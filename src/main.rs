@@ -715,6 +715,9 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     );
     if matches!(args[0].as_str(), "run" | "serve") {
         storage::validate_retention()?;
+        if !studio::recovery() {
+            storage::verify_restore(&root).await?;
+        }
     }
     let project = Project {
         runtime: env::var("PIPELARK_RUNTIME").unwrap_or_else(|_| "native".into()),
