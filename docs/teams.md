@@ -248,7 +248,10 @@ file to enforce the hold outside Studio.
 
 From the CLI, run `pipelark studio schedules.get daily_sales`. After review,
 copy its current `settings` object and add `acknowledge_minute` equal to
-the exact integer from `queue.review_minute`. Pass that object as
+the exact integer from `queue.review_minute`. Include `expected_pending` with
+the complete `queue.pending` array, even when empty. If that list has changed,
+read the schedule and review it again. Older clients that omit this field
+only check the revision and held minute when releasing. Pass the object as
 `{"input": ...}` on stdin to `pipelark studio schedules.set daily_sales --input`.
 MCP uses the same input with action `schedules.set` and the pipeline ID.
 Studio rejects stale revisions, mismatched minutes and runs it can still
