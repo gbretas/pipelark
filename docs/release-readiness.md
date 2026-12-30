@@ -463,6 +463,23 @@ The [CI run](https://github.com/gbretas/pipelark/actions/runs/52575191234)
 and [commit check](https://github.com/gbretas/pipelark/actions/runs/52575191304)
 are separate from the local recovery and browser exercises.
 
+## Check a PostgreSQL restore before startup
+
+A disposable PostgreSQL 17 instance took a physical backup after one
+synthetic run. Three further runs committed before the source stopped.
+With the final archived WAL segment withheld, the restored server accepted
+queries but returned only two history events and one pending export.
+The [required partition check](agent-storage.md#require-a-known-event-after-a-restore)
+blocked direct execution and normal Studio startup. Recovery Studio started.
+Neither history nor pending exports changed during the rejected starts.
+
+Restoring the same base with the complete archive reproduced all eight
+events and four pending exports. A different project failed the check.
+The correct project accepted a fifth run and queued its terminal event.
+Both restores reached a verified read in under a second using local
+memory-backed storage. This excludes provisioning and remote transfer.
+The exercise covers history and its outbox, not business data or schedule files.
+
 ## Abrupt guest shutdown during a SQLite export
 
 A disposable ARM64 Linux VM ran a scheduled loader, native SQL insert and

@@ -72,7 +72,7 @@ pub async fn status(project: &Project, events: Option<&Value>) -> Value {
     let latest = events
         .and_then(|v| v["events"].as_array())
         .and_then(|rows| rows.iter().max_by_key(|row| row["timestamp_ms"].as_u64()));
-    json!({
+    let mut status = json!({
         "history_available":events.is_some(),
         "history_backend":if env::var_os("PIPELARK_PG_SERVICE").is_some() {"postgresql"}else{"local"},
         "last_event":latest,
@@ -82,5 +82,10 @@ pub async fn status(project: &Project, events: Option<&Value>) -> Value {
         "branch": branch, "revision": revision,
         "mcp_write":crate::code_mode::writable(), "git_write":crate::studio::git_write(),
         "sync_required": branch.is_some() && revision.is_none()
-    })
+    });
+    if env::var_os("PIPELARK_PG_REQUIRED_PARTITION").is_some() {
+        status["required_partition_verified"] =
+            json!(events.is_some() && storage::verify_restore(&project.root).await.is_ok());
+    }
+    status
 }
