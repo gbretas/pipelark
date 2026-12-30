@@ -122,6 +122,7 @@ main { display:flex; flex-direction:column; min-height:0; min-width:0 }
 #setupActions button { min-height:40px; padding:0 16px }
 #setupStatus { flex-wrap:wrap; margin-top:24px; padding-top:16px; border-top:1px solid var(--line); gap:8px 18px }
 #setupStatus .status { font-weight:450 }
+#setupSource, #createTitle { white-space:normal; overflow-wrap:anywhere }
 #projectSetup { margin-top:20px; color:var(--soft); font-size:13px }
 #projectSetup summary:hover { color:var(--ink) }
 #projectSetup[open] summary { color:var(--ink); font-weight:600 }
@@ -1035,6 +1036,7 @@ async function api(path, method = 'GET', body, action = 'studio', revision) {
     const reason = await response.text();
     throw Error(reason || (response.status === 409 ? 'The worker is busy or the run has changed.' : 'Request failed (' + response.status + ').'));
   }
+  if (response.status !== 204 && path === '/api/create') return response.json();
   if (method === 'GET' || path === '/api/check' || path === '/api/operate' || path.startsWith('/api/block/')) return response.json();
 }
 
@@ -1044,6 +1046,11 @@ let statusRequest = 0, historyRequest = 0;
 const dirty = () => !!file?.loaded && file.value !== code.value;
 const gitBranch = () => run?.git_branch ?? inventory?.git_branch;
 const gitMode = () => gitBranch() != null || !!plan?.revision;
+const gitSource = () => (inventory?.git_display_name || 'origin') + ' · ' + gitBranch();
+const canCreate = () => inventory?.can_create && (canWrite() ||
+  (gitMode() && !recovering() && inventory.git_write && inventory.git_revision &&
+    !run?.editing_locked && !busy() && (!current || online) &&
+    (!run?.sync?.revision || run.sync.revision === inventory.git_revision)));
 const busy = () => active(run) || run?.busy;
 const running = () => active(run) && run.pipeline === current?.uuid;
 const changed = () => !!run?.sync?.revision && run.sync.revision !== plan?.revision;
@@ -1056,10 +1063,10 @@ const canEdit = () => canWrite() || (canPublish() && online && !busy() && !run?.
 function controls() {
   const locked = submitting || creating || file?.saving;
   const held = !$('scheduleBox').hidden && !$('scheduleReview').hidden;
-  const canRun = !recovering() && !file?.pendingRevision && !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
+  const canRun = !inventory?.runs_disabled && !recovering() && !file?.pendingRevision && !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
     (!gitMode() || (run.sync.revision && !changed()));
-  $('new').disabled = $('createFirst').disabled = !canWrite() || inventory?.can_create === false || locked || inspecting;
-  $('new').title = gitMode() ? 'Create new pipelines in the source repository' : inventory?.can_create === false ? 'Creation is restricted by your team policy' : 'Create a pipeline';
+  $('new').disabled = $('createFirst').disabled = !canCreate() || locked || inspecting;
+  $('new').title = gitMode() ? inventory?.git_write ? (canCreate() ? 'Create and publish to ' + gitSource() : 'Check permissions and refresh after Git sync') : 'Create new pipelines in the source repository' : inventory?.can_create === false ? 'Creation is restricted by your team policy' : 'Create a pipeline';
   $('refresh').disabled = inspecting || locked;
   $('check').hidden = !inventory?.can_check;
   $('check').disabled = inspecting || locked || dirty();
@@ -1190,13 +1197,14 @@ function selectPipeline(p, selected) {
   showSource();
   controls();
   if (!p) {
-    const create = inventory.can_create && !gitMode();
+    const create = canCreate();
     $('setupStatus').hidden = $('setupSettings').hidden = false;
     $('setupRuntime').textContent = label(inventory.runtime) + ' runtime';
-    $('setupSource').textContent = gitMode() ? 'Git sync' : 'Local files';
+    $('setupSource').textContent = gitMode() ? gitSource() : 'Local files';
     $('setupAccess').textContent = inventory.team_access ? 'Team access' : 'No sign-in';
     $('welcome').textContent = create ? 'Create your first pipeline' : inventory.team_access ? 'No visible pipelines' : 'No pipelines in this checkout';
     $('intro').textContent = create ? (inventory.team_access ? 'Create a pipeline using an ID assigned to your team.' : 'Choose a language for your first data loader. Review the starter code before you run it.')
+      : gitMode() && inventory.git_write && !inventory.git_revision ? 'Waiting for Git sync. Refresh to check for an accepted revision.'
       : inventory.team_access ? 'Ask your operator to check your team’s pipeline IDs and view permissions.'
       : 'Add a pipeline to the source repository and reload your workspace.';
     $('createFirst').hidden = !create;
@@ -1247,7 +1255,9 @@ async function inspect(preferred, check = false) {
 }
 $('refresh').onclick = $('retryInspect').onclick = () => inspect();
 $('new').onclick = $('createFirst').onclick = () => {
-  if (!canWrite() || !inventory.can_create) return;
+  if (!canCreate()) return;
+  $('submitCreate').textContent = gitMode() ? 'Create & push' : 'Create pipeline';
+  $('createTitle').textContent = gitMode() ? 'New pipeline · ' + gitSource() : 'New pipeline';
   navigation(false);
   $('createError').textContent = $('pipelineName').value = $('connection').value = '';
   $('language').value = $('defaultLanguage').value;
@@ -1259,20 +1269,22 @@ $('createDialog').oncancel = event => { if (creating) event.preventDefault(); };
 $('createForm').onsubmit = async event => {
   event.preventDefault();
   if (creating || !canLeave()) return;
-  if (!canWrite() || !inventory.can_create) {
+  if (!canCreate()) {
     $('createError').textContent = 'This workspace is currently read-only.';
     return;
   }
   const pipeline = $('pipelineName').value;
+  if (gitMode() && !confirm('Create ' + pipeline + ' and push to ' + gitSource() + ' at ' + short(inventory.git_revision) + '? This publishes the starter files for everyone on this branch.')) return;
   $('createError').textContent = '';
   creating = $('submitCreate').disabled = $('cancelCreate').disabled = $('pipelineName').disabled = true;
   controls();
   try {
-    await api('/api/create', 'POST', JSON.stringify({ pipeline, language:$('language').value, connection:$('connection').disabled ? '' : $('connection').value }));
+    const result = await api('/api/create', 'POST', JSON.stringify({ pipeline, language:$('language').value, connection:$('connection').disabled ? '' : $('connection').value }), 'studio', inventory.git_revision);
     $('createDialog').close();
     $('search').value = '';
     reviewOnly = false;
     await inspect(pipeline);
+    if (result?.published && !result.synced) $('inventoryError').textContent = 'Published ' + short(result.published) + '. Refresh to check Git sync before making another change.';
   } catch (error) {
     $('createError').textContent = error.message;
   } finally {
@@ -1717,11 +1729,11 @@ function showSource() {
   const sync = run?.sync;
   const git = gitMode();
   const branch = gitBranch();
-  const available = sync?.revision;
+  const available = sync?.revision ?? inventory?.git_revision;
   const newer = git && changed() && (!!plan || !$('retryPlan').hidden);
   $('sourceIcon').setAttribute('href', git ? '#branch' : '#folder');
-  $('sourceLabel').textContent = git ? [branch, short(plan?.revision)].filter(Boolean).join(' · ') : 'Local files';
-  $('source').title = git ? 'Git · ' + branch + ' · ' + (plan?.revision || 'No revision selected') : 'Local files';
+  $('sourceLabel').textContent = git ? gitSource() + ' · ' + short(plan?.revision || available) : 'Local files';
+  $('source').title = git ? 'Git · ' + gitSource() + ' · ' + (plan?.revision || available || 'No revision selected') : 'Local files';
   $('source').classList.toggle('attention', !!(newer || sync?.error));
   const warning = [recovering() ? 'Recovery mode · Runs and Git sync are stopped. Check the destination before restarting.' : '', sync?.error, newer ? (plan?.revision ? 'Current plan ' + short(plan.revision) + '. ' : '') + 'Review the new commit before running.'
     : git && sync && !available ? 'Waiting for a synchronized commit.' : ''].filter(Boolean).join(' ');
@@ -1732,13 +1744,14 @@ function showSource() {
   $('useRevision').title = available || '';
   $('useRevision').disabled = !!busy() || submitting;
   $('sourceText').textContent = git
-    ? canPublish() ? 'Commit & push publishes one block to origin. Runs stay pinned to their starting commit.' : 'Git is read-only. Runs use the selected commit.'
+    ? canCreate() ? 'Create & push publishes a new pipeline and its starter loader. Runs stay pinned to their starting commit.'
+    : canPublish() ? 'Commit & push publishes one block to origin. Runs stay pinned to their starting commit.' : 'Git is read-only. Runs use the selected commit.'
     : 'Runs use saved block files in this workspace. Save your edits before running.';
   $('sourceError').textContent = $('statusError').textContent || warning;
   const runtime = {Pipelark:inventory?.version, Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust};
   details($('sourceInfo'), git ? {
     ...runtime,
-    Branch:branch, 'Plan revision':plan?.revision || '—', 'Synced revision':available || '—',
+    Repository:inventory?.git_display_name, Branch:branch, 'Plan revision':plan?.revision || '—', 'Synced revision':available || '—',
     [running() ? 'Running' : 'Last run']:run?.revision,
     'Last checked':sync?.checking ? 'Checking origin…' : sync?.checked_at
       ? new Date(sync.checked_at * 1000).toLocaleString('en') : 'Waiting for sync'
@@ -1910,7 +1923,7 @@ function renderSettings() {
   if (loaded) details($('workspaceInfo'), {
     'Pipeline plans': inventory.summary.plannable + ' of ' + total + ' plannable',
     'Saved sources': inventory.source_issues ? inventory.summary.source_issues + ' pipelines with issues' : 'Not checked',
-    Source:gitMode() ? 'Git · ' + gitBranch() : 'Local files',
+    Source:gitMode() ? gitSource() : 'Local files',
     Access:inventory.team_access ? 'Team policy' : 'No sign-in'
   });
   const exporters = loaded && current?.exporters_to_review;
