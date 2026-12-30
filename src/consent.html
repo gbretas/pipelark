@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Claude · Pipelark</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#f2f7f8;background:#0d141a;font:16px/1.55 system-ui,sans-serif;display:grid;place-items:center;min-height:100svh;padding:20px}
+main{max-width:470px;width:100%}
+header{font-weight:650;display:flex;align-items:center;gap:10px;margin-bottom:24px}
+svg{color:#63e8c5}
+section{background:#131c23;border:1px solid #2a3943;border-radius:12px;padding:clamp(20px,5vw,32px)}
+h1{font-size:26px;letter-spacing:-.04em;margin:0}
+p{color:#c4d2da;font-size:15px;margin:8px 0 18px;overflow-wrap:anywhere}
+strong{color:#63e8c5;font-weight:550}
+aside{border-block:1px solid #2a3943;padding:18px 0 1px}
+small{color:#a9bdc8;display:block;margin:18px 0}
+form{display:flex;gap:12px}
+button{padding:11px;border-radius:6px;border:1px solid #41535e;font:600 15px system-ui;color:inherit;background:transparent;cursor:pointer;flex:1}
+button:last-child{background:#63e8c5;color:#062922;border-color:#63e8c5;flex:2}
+button:hover{opacity:.85}
+button:focus-visible{outline:3px solid #90c7ff;outline-offset:3px}
+</style>
+</head>
+<body>
+<main>
+<header><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 24V5h12a6 6 0 0 1 0 12H6m0-6h12"/></svg>Pipelark</header>
+<section>
+<h1>Connect Claude?</h1>
+<p>Signed in as <strong>{{email}}</strong></p>
+<aside>
+<strong>Read-only access</strong>
+<p>Claude can read pipeline details, run history and workspace status through MCP. It cannot edit, publish or run pipelines.</p>
+</aside>
+<small>Allow access for up to 30 days. You can revoke access in Settings. Only continue if you started this connection in Claude.</small>
+<form method="post" action="/oauth/authorize">
+<input type="hidden" name="nonce" value="{{nonce}}">
+<button name="decision" value="deny">Cancel</button>
+<button name="decision" value="allow">Allow read access</button>
+</form>
+</section>
+</main>
+</body>
+</html>

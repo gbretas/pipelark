@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Sign in · Pipe Studio</title>
+<style>
+:root{color-scheme:dark;background:#0d141a;color:#f2f7f8;font:15px/1.5 system-ui,sans-serif}
+*{box-sizing:border-box}
+body{min-height:100vh;min-height:100dvh;display:grid;place-items:center;margin:0;padding:24px;background:radial-gradient(#233038 1px, transparent 1px) center/24px 24px}
+main{max-width:428px;width:100%;padding:clamp(24px,6vw,44px);background:#131c23;border:1px solid #334550;border-radius:14px;box-shadow:0 18px 65px #0004}
+header{display:flex;align-items:center;gap:10px;font-weight:650;letter-spacing:-.03em}
+svg{color:#63e8c5;width:35px}
+h1{font-size:28px;line-height:1.15;letter-spacing:-.04em;margin:36px 0 12px}
+p{margin:0 0 24px;color:#b4c5cf;font-size:14px}
+label{font-size:14px;font-weight:550;display:block;margin:18px 0 7px}
+input,button{display:block;width:100%;padding:12px 14px;border-radius:6px;font:inherit}
+input{border:1px solid #41535e;background:#0d141a;color:inherit}
+button{cursor:pointer;background:#63e8c5;border:1px solid transparent;color:#062922;font-weight:650;margin-top:24px}
+button:not(:disabled):hover{filter:brightness(1.12)}
+button:disabled{opacity:.65;cursor:wait}
+:focus-visible{outline:2px solid #63e8c5;outline-offset:3px}
+#switch{color:#b9f6e4;background:none;border-color:#41535e;margin-top:12px;font-weight:500}
+#status{margin:14px 0 0;font-size:14px;color:#ffbdab}
+[hidden],#status:empty{display:none}
+</style>
+</head>
+<body>
+<main>
+<header><svg viewBox="0 0 36 28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+<path d="M8 14h5c7 0 4-9 11-9h3m-14 9c7 0 4 9 11 9h3"/>
+<circle cx="5" cy="14" r="3.5"/><circle cx="30" cy="5" r="3.5"/><circle cx="30" cy="23" r="3.5"/></svg>Pipe Studio</header>
+<h1>Sign in</h1>
+<p id="hint">Use your work email and password. For first access or a forgotten password, choose an email code.</p>
+<form method="post">
+<div id="account"><label for="email">Email</label>
+<input id="email" type="email" autocomplete="username" required autofocus maxlength="320"></div>
+<label for="credential">Password</label>
+<input type="password" id="credential" autocomplete="current-password" required>
+<div id="repeat" hidden><label for="confirm">Confirm password</label>
+<input id="confirm" type="password" autocomplete="new-password"></div>
+<div id="status" role="alert"></div>
+<button id="submit">Sign in</button>
+<button type="button" id="switch">Email me a sign-in code</button>
+</form>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const form=document.querySelector('form'), email=$('email'), field=$('credential'), other=$('switch');
+const setting=location.pathname==='/auth/password';
+const next=new URLSearchParams(location.search).get('next')||'/';
+const destination=next.startsWith('/oauth/authorize?')||next==='/auth/password'?next:'/';
+let mode='password',busy=false;
+function show(method){
+  mode=method;
+  const code=mode==='code';
+  $('account').hidden=setting;
+  email.disabled=setting;
+  email.readOnly=code;
+  field.value='';
+  field.type=code?'text':'password';
+  field.autocomplete=setting?'new-password':code?'one-time-code':'current-password';
+  field.minLength=setting?15:1;
+  $('repeat').hidden=!setting;
+  $('confirm').required=setting;
+  document.querySelector('label[for=credential]').textContent=setting?'New password':code?'Sign-in code':'Password';
+  document.querySelector('h1').textContent=setting?'Set your password':code?'Check your email':'Sign in';
+  $('hint').textContent=setting?'Use 15 or more characters. Saving signs you out of all browser sessions.':code?'If your email has access, a sign-in code will arrive shortly. It expires in 10 minutes.':'Use your work email and password. For first access or a forgotten password, choose an email code.';
+  $('submit').textContent=setting?'Save password':code?'Verify code':'Sign in';
+  other.hidden=setting;
+  other.textContent=code?'Back to sign in':'Email me a sign-in code';
+  $('status').textContent='';
+  (setting||code?field:email).focus();
+}
+async function send(method){
+  if(busy)return;
+  busy=true;
+  $('status').textContent='';
+  $('submit').disabled=other.disabled=true;
+  try{
+    if(setting && field.value!==$('confirm').value){$('status').textContent='Passwords do not match.';return}
+    const payload=setting?{password:field.value}:{method,email:email.value.trim(),value:method==='email'?'':field.value};
+    const response=await fetch(setting?'/auth/password':'/auth/login',{method:'POST',redirect:'error',
+      headers:{'Content-Type':'application/json','X-Pipelark':'login'},body:JSON.stringify(payload)});
+    if(setting && response.status===401){location.replace('/auth/login?next=/auth/password');return}
+    if(!response.ok){
+      $('status').textContent=response.status===429?'Too many attempts. Try again in five minutes.':setting?'Unable to save. Check the password and sign in again.':'Could not sign in. Check your details or try again in five minutes.';
+      return;
+    }
+    if(method==='email'){show('code');return}
+    location.replace(setting?'/auth/login':destination);
+  }catch{$('status').textContent='Connection interrupted. Please try again.'}
+  finally{busy=false;$('submit').disabled=other.disabled=false}
+}
+form.onsubmit=event=>{event.preventDefault();send(mode)};
+other.onclick=()=>{if(mode==='code')show('password');else if(email.reportValidity())send('email')};
+show('password');
+</script>
+</body>
+</html>

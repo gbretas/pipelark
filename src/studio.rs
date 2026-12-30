@@ -50,8 +50,13 @@ async fn protect(
     if !h
         .get(header::HOST)
         .is_some_and(|v| v == &format!("127.0.0.1:{port}"))
-        || h.get(header::ORIGIN)
-            .is_some_and(|v| v != &format!("http://127.0.0.1:{port}"))
+        || h.get(header::ORIGIN).is_some_and(|v| {
+            if crate::auth::enabled() {
+                v != crate::auth::origin().as_str()
+            } else {
+                v != &format!("http://127.0.0.1:{port}")
+            }
+        })
         || (req.uri().path() != "/"
             && (h
                 .get("sec-fetch-site")
@@ -328,6 +333,9 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
     respond(
         inventory::inventory(&project.root, project.runtime == "native").map(|mut data| {
             data["version"] = json!(env!("CARGO_PKG_VERSION"));
+            if crate::auth::enabled() {
+                data["mcp_resource"] = json!(crate::auth::resource());
+            }
             data["team_access"] = json!(access.is_some());
             data["role"] = json!(env::var("PIPELARK_ROLE").unwrap_or_else(|_| "combined".into()));
             data["runtime"] = json!(project.runtime);
@@ -571,6 +579,11 @@ pub async fn serve(project: Project) -> Result<()> {
         (1..=64).contains(&limit),
         "PIPELARK_MAX_RUNS must be 1 to 64"
     );
+    crate::auth::init(&project.root)?;
+    ensure!(
+        !crate::auth::enabled() || (project.runtime == "native" && bind.ip().is_loopback()),
+        "Native authentication requires native runtime behind a local HTTPS proxy"
+    );
     let policy = crate::access::load()?;
     if let Some(path) = env::var_os("PIPELARK_ACCESS_FILE") {
         ensure!(
@@ -668,6 +681,12 @@ pub async fn serve(project: Project) -> Result<()> {
     let app = app
         .with_state((project, runs))
         .route_layer(middleware::from_fn_with_state((policy, port), protect));
+    let app = if crate::auth::enabled() {
+        app.route_layer(middleware::from_fn(crate::auth::guard))
+            .merge(crate::auth::routes())
+    } else {
+        app
+    };
     eprintln!("Pipe Studio ready at http://127.0.0.1:{port}");
     eprintln!("MCP Code Mode at http://127.0.0.1:{port}/mcp");
     axum::serve(listener, app).await?;

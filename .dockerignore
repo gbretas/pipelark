@@ -22,3 +22,5 @@ deploy/**
 !deploy/worker-sshd.conf
 !alerts.py
 !src/project.gitignore
+!src/login.html
+!src/consent.html

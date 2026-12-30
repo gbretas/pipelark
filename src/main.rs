@@ -1,5 +1,6 @@
 mod access;
 mod alerts;
+mod auth;
 mod calendar;
 mod cli;
 mod code_mode;
@@ -10,7 +11,9 @@ mod gateway;
 mod history;
 mod inventory;
 mod keys;
+mod login;
 mod mcp;
+mod oauth;
 mod outbox;
 mod plan;
 mod publish;
