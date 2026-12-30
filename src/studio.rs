@@ -527,6 +527,7 @@ pub async fn serve(project: Project) -> Result<()> {
         store.watch(project, runs).await;
         return Ok(());
     }
+    let hooks = crate::webhook::load(&project, policy.is_some())?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     let port = listener.local_addr()?.port();
     if recovery() {
@@ -574,7 +575,18 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/api/block/{id}/{uuid}", get(read_block).put(save_block))
         .route("/_pipelark/run/{id}", post(runs::start))
         .route("/_pipelark/status/{id}", get(runs::status))
-        .route("/_pipelark/cancel/{id}/{partition}", post(runs::cancel))
+        .route("/_pipelark/cancel/{id}/{partition}", post(runs::cancel));
+    let app = if let Some(hooks) = hooks {
+        app.route(
+            "/api/webhooks/{id}",
+            post(crate::webhook::receive)
+                .layer::<_, std::convert::Infallible>(Extension(hooks))
+                .layer(axum::extract::DefaultBodyLimit::max(0)),
+        )
+    } else {
+        app
+    };
+    let app = app
         .with_state((project, runs))
         .route_layer(middleware::from_fn_with_state((policy, port), protect));
     eprintln!("Pipe Studio ready at http://127.0.0.1:{port}");

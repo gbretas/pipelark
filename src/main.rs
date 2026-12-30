@@ -20,6 +20,7 @@ mod source;
 mod storage;
 mod studio;
 mod studio_client;
+mod webhook;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::process::Stdio;
