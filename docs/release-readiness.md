@@ -84,6 +84,21 @@ both schedule names and a manual run. This small restore used existing
 roles. It does not cover a site outage, live warehouse credentials,
 business reconciliation or operator approval for a cutover.
 
+### Controller downgrade with a pending start
+
+The [named schedule rollback](history.md#downgrade-with-named-schedules)
+used Linux builds matching `9ed1b15` and `372eba1`. A synthetic worker wrote
+once and failed with the next minute queued. The older binary rejected the
+named file. Clearing the label with the newer controller preserved both
+the hold and the pending minute. The older controller denied a manual
+start. After reconciliation and acknowledgement, only the next minute
+ran. Returning to the newer binary showed four events and two deliveries.
+
+The local JSON trial recovered earlier names in a separate report using
+the backup. PostgreSQL 16 retained the original events unchanged. The
+PostgreSQL trial used a web controller for the edit and combined mode for
+execution. Neither trial exercised remote execution, EFS or a live sink.
+
 ## Shared storage recovery at f139ce3
 
 Two Ubuntu ARM64 VMs on one Mac used NFS 4.1 with a 12-second lease and
