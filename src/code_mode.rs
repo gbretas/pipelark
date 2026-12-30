@@ -63,7 +63,7 @@ fn actions() -> Vec<&'static str> {
     if studio::recovery() {
         return vec![
             "runs.active lists live jobs on this controller",
-            "runs.history lists the latest 50 events in the restored history",
+            "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
             "runs.status requires pipeline",
             "pipelines.list returns visible pipelines and permissions",
             "pipelines.plan requires pipeline",
@@ -73,7 +73,7 @@ fn actions() -> Vec<&'static str> {
     }
     let mut fields = vec![
         "runs.active lists live jobs, progress, stage_ms, stalled and can_stop",
-        "runs.history lists the latest 50 events",
+        "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
         "runs.status requires pipeline",
         "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
         "runs.stop requires pipeline and exact partition, does not undo writes",

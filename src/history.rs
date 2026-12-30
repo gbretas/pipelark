@@ -157,8 +157,11 @@ pub fn latest_minutes_since(root: &Path, first: i64) -> Result<crate::storage::L
     Ok(latest)
 }
 
-pub fn recent(root: &Path, limit: usize) -> Result<Value> {
+pub fn recent(root: &Path, limit: usize, slot: Option<(&str, i64)>) -> Result<Value> {
     let mut events = read(&history_path(root)?)?;
+    if let Some((pipeline, minute)) = slot {
+        events.retain(|e| e.pipeline == pipeline && e.scheduled_minute == Some(minute));
+    }
     events.truncate(limit);
     Ok(json!({"events":events}))
 }

@@ -10,7 +10,7 @@ use std::{env, fs, io, num::NonZeroU16, time::Duration};
 const HELP: &str = r#"Usage: pipelark studio <action> [pipeline] [--input] [--json]
 
 Use the workspace served by native Pipe Studio at 127.0.0.1:7788.
-  runs.active                  runs.history
+  runs.active                  runs.history [<id> --input]
   runs.status <id>             runs.start <id> [--input]
   runs.stop <id> --input
   pipelines.list               pipelines.check
@@ -23,6 +23,7 @@ Use the workspace served by native Pipe Studio at 127.0.0.1:7788.
   ssh.register --input         git.sync
 
 Read extra fields as one JSON object from stdin with --input. Output is JSON.
+For runs.history <id> --input use {"input":{"scheduled_minute":30000000}} to filter before the 50-event limit.
 In runs.history, running records a start. Check runs.active and match the partition.
 If no outcome is recorded, check the worker and destination before retrying.
 For schedules.set use weekdays or days=[] with calendar kind monthly, last_day or interval.

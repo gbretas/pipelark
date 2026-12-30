@@ -2446,7 +2446,10 @@ async function loadHistory() {
   const panel = $('history');
   panel.replaceChildren(element('p', 'center', 'Loading history…'));
   try {
-    const { events } = await api('/api/history');
+    const { events } = minute == null ? await api('/api/history')
+      : await api('/api/operate', 'POST', JSON.stringify({
+          action:'runs.history', pipeline:current.uuid, input:{scheduled_minute:minute}
+        }));
     if (request !== historyRequest) return;
     panel.replaceChildren();
     if (minute != null) {
@@ -2504,7 +2507,7 @@ async function loadHistory() {
     }
     if (minute == null && finished.length) panel.prepend(runHealth(finished));
     if (!seen.size) panel.append(element('p', 'center', minute == null ? 'No recent runs for this pipeline.'
-      : 'No matching run in recent history. This does not rule out a write.'));
+      : 'No matching run in retained history. This does not rule out a write.'));
   } catch (error) {
     if (request === historyRequest) panel.replaceChildren(element('p', 'notice', error.message));
   }

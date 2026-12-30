@@ -45,7 +45,7 @@ pub async fn verify_restore(root: &Path) -> Result<()> {
         AND event->>'state' IN ('completed','failed','cancelled')
     ));";
     ensure!(
-        query(root, sql, None).await? == true,
+        query(root, sql, None, None).await? == true,
         "Required terminal event missing from PostgreSQL history. Check the restored project in recovery mode."
     );
     Ok(())
@@ -75,7 +75,7 @@ pub fn record(root: &Path, event: Value) -> Result<()> {
     }
     // Trace also records the terminal event synchronously from Drop.
     tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(query(root, &sql, Some(&event)))
+        tokio::runtime::Handle::current().block_on(query(root, &sql, Some(&event), None))
     })
     .map(|_| ())
 }
@@ -94,40 +94,64 @@ pub async fn latest_minutes_since(root: &Path, first: i64) -> Result<LatestMinut
             GROUP BY event->>'pipeline'
          ) AS scheduled;"
     );
-    Ok(serde_json::from_value(query(root, &sql, None).await?)?)
+    Ok(serde_json::from_value(
+        query(root, &sql, None, None).await?,
+    )?)
 }
 
 pub async fn recent(root: &Path) -> Result<Value> {
-    read(root, DEFAULT_LIMIT).await
+    read(root, DEFAULT_LIMIT, None).await
 }
 
 pub async fn cli_history(root: &Path) -> Result<Value> {
     let limit = event_limit("PIPELARK_HISTORY_LIMIT")?.unwrap_or(DEFAULT_LIMIT);
-    read(root, limit).await
+    read(root, limit, None).await
 }
 
-async fn read(root: &Path, limit: usize) -> Result<Value> {
+pub async fn scheduled_history(root: &Path, pipeline: &str, minute: i64) -> Result<Value> {
+    read(root, DEFAULT_LIMIT, Some((pipeline, minute))).await
+}
+
+async fn read(root: &Path, limit: usize, slot: Option<(&str, i64)>) -> Result<Value> {
     if env::var_os("PIPELARK_PG_SERVICE").is_none() {
-        return crate::history::recent(root, limit);
+        return crate::history::recent(root, limit, slot);
     }
+    let predicate = if slot.is_some() {
+        "AND event->>'pipeline' = :'pipeline' AND (event->>'scheduled_minute')::bigint = :'minute'::bigint"
+    } else {
+        ""
+    };
     let sql = format!(
         "SELECT coalesce(jsonb_agg(event ORDER BY id DESC),'[]'::jsonb) FROM (
             SELECT event,id FROM public.pipelark_events
-            WHERE project=:'project' ORDER BY id DESC LIMIT {limit}
+            WHERE project=:'project' {predicate} ORDER BY id DESC LIMIT {limit}
         ) AS recent;"
     );
     let mut result = serde_json::json!({});
-    result["events"] = query(root, &sql, None).await?;
+    result["events"] = query(root, &sql, None, slot).await?;
     Ok(result)
 }
 
-async fn query(root: &Path, sql: &str, event: Option<&Value>) -> Result<Value> {
-    tokio::time::timeout(Duration::from_secs(7), query_postgres(root, sql, event))
-        .await
-        .context("PostgreSQL history operation timed out after 7s")?
+async fn query(
+    root: &Path,
+    sql: &str,
+    event: Option<&Value>,
+    slot: Option<(&str, i64)>,
+) -> Result<Value> {
+    tokio::time::timeout(
+        Duration::from_secs(7),
+        query_postgres(root, sql, event, slot),
+    )
+    .await
+    .context("PostgreSQL history operation timed out after 7s")?
 }
 
-async fn query_postgres(root: &Path, sql: &str, event: Option<&Value>) -> Result<Value> {
+async fn query_postgres(
+    root: &Path,
+    sql: &str,
+    event: Option<&Value>,
+    slot: Option<(&str, i64)>,
+) -> Result<Value> {
     let service = env::var("PIPELARK_PG_SERVICE")?;
     ensure!(!service.is_empty(), "Missing PostgreSQL service name");
     let project = env::var("PIPELARK_PROJECT_ID").unwrap_or_else(|_| root.display().to_string());
@@ -152,6 +176,14 @@ async fn query_postgres(root: &Path, sql: &str, event: Option<&Value>) -> Result
         .stderr(Stdio::null());
     if let Ok(partition) = env::var("PIPELARK_PG_REQUIRED_PARTITION") {
         cmd.args(["-v", &format!("required_partition={partition}")]);
+    }
+    if let Some((pipeline, minute)) = slot {
+        cmd.args([
+            "-v",
+            &format!("pipeline={pipeline}"),
+            "-v",
+            &format!("minute={minute}"),
+        ]);
     }
     if let Some(value) = event {
         cmd.args(["-v", &format!("event={value}")]);

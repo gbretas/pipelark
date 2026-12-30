@@ -74,6 +74,14 @@ with TemporaryDirectory() as tmp:
         assert 'schedule_name' not in json.loads(state.read_text())[pipeline]
     history, = (home / '.local/state/pipelark/history').glob('*.json')
     legacy = json.loads(history.read_text())
+    noise = [dict(legacy[0], pipeline='other', partition=f'other_{i}') for i in range(51)]
+    history.write_text(json.dumps(noise + legacy))
+    with server(home, 'write', restore=True, config=config) as clients:
+        for client in clients:
+            assert all(e['pipeline'] == 'other' for e in client('runs.history')['events'])
+            assert client('runs.history', pipeline, input={'scheduled_minute': minute})['events'] == events
+            assert not client('runs.history', pipeline, input={'scheduled_minute': minute-1})['events']
+    print('PASS scheduled history filters before the recent event limit')
     for event in legacy:
         for key in ('schedule_name', 'started_ms', 'schedule_delay_ms', 'schedule_elapsed_ms', 'worker_usage'):
             del event[key]

@@ -358,8 +358,18 @@ After Beta 9, native blocks can also use the
 [original scheduled minute](languages.md#stable-keys-for-scheduled-writes-after-beta-9)
 to deduplicate a replay after restoring an older queue snapshot.
 
-For example, in MCP Code Mode, use
-`history.filter(e => e.pipeline === "daily_sales" && e.scheduled_minute === 30000000)`.
+**Check history** searches retained events for the pipeline and minute
+before applying the 50-event limit. For the same lookup through Studio CLI,
+replace the example number with `queue.review_minute`.
+
+```sh
+printf '%s\n' '{"input":{"scheduled_minute":30000000}}' | pipelark studio runs.history daily_sales --input
+```
+
+With Studio operations enabled, MCP Code Mode accepts
+`{"action":"runs.history","pipeline":"daily_sales","input":{"scheduled_minute":30000000}}`.
+Filtering the JavaScript `history` snapshot alone only searches recent events.
+Neither lookup recovers events removed by retention.
 A start without a terminal result can mean an interrupted controller or
 a lost history write. A failed run can already have committed data. Confirm
 the actual destination state in both cases before rerunning.

@@ -125,6 +125,7 @@ def exercise():
             assert not request('runs.active')['runs']
             assert request('pipelines.plan', pipeline)['pipeline'] == pipeline
             request('runs.status', 'other', fail=True)
+            request('runs.history', 'other', input={'scheduled_minute': 30000000}, fail=True)
             request('runs.start', pipeline, fail=True)
             request('schedules.get', pipeline, fail=True)
             request('alerts.get', fail=True)
