@@ -472,12 +472,35 @@ def output_handlers(blocks, archive=None):
     return store, read, release
 
 
+def usage_reporter(replies):
+    enabled = os.environ.pop('PIPELARK_INTERNAL_USAGE', None)
+    if enabled != '1' or sys.platform not in ('linux', 'darwin'):
+        return lambda phase: None
+    try:
+        import resource
+    except ImportError:
+        return lambda phase: None
+    scale = 1 if sys.platform == 'darwin' else 1024
+
+    def report(phase):
+        try:
+            usage = resource.getrusage(resource.RUSAGE_SELF)
+        except OSError:
+            return
+        data = dict(cpu_ms=round((usage.ru_utime + usage.ru_stime) * 1000),
+                    peak_rss_bytes=usage.ru_maxrss * scale, phase=phase)
+        print('usage ' + json.dumps(data), file=replies, flush=True)
+
+    return report
+
+
 def main(project, pipeline, partition):
     replies = os.fdopen(os.dup(1), 'w', encoding='utf-8')
     os.dup2(2, 1)
     commands = os.fdopen(os.dup(0), 'r', encoding='utf-8')
     with open(os.devnull) as empty:
         os.dup2(empty.fileno(), 0)
+    report = usage_reporter(replies)
     root = Path(project).resolve()
     overrides, inputs, defaults, blocks, toolchains = json.loads(commands.readline())
     # Resolve standard library tools before adding project modules to the import path.
@@ -502,20 +525,24 @@ def main(project, pipeline, partition):
         for key, parents in inputs:
             if json.loads(commands.readline()) != key:
                 raise ValueError('Block order changed')
+            report('before')
             print(1, file=replies, flush=True)
             kwargs = variables
             if (blocks[key].get('language') or 'python') == 'python':
                 kwargs = dict(variables, pipeline_uuid=pipeline, block_uuid=key, repo_path=str(root),
                               execution_partition=partition, configuration=blocks[key].get('configuration') or {},
                               context=context, retry={'attempts': 1})
-            value = runners[key]([read(p, cache[p]) for p in parents], kwargs)
-            if remaining[key]:
-                cache[key] = store(key, value)
-            del value
-            for parent in parents:
-                remaining[parent] -= 1
-                if not remaining[parent]:
-                    release(parent, cache.pop(parent))
+            try:
+                value = runners[key]([read(p, cache[p]) for p in parents], kwargs)
+                if remaining[key]:
+                    cache[key] = store(key, value)
+                del value
+                for parent in parents:
+                    remaining[parent] -= 1
+                    if not remaining[parent]:
+                        release(parent, cache.pop(parent))
+            finally:
+                report('after')
             print('done', file=replies, flush=True)
 
 

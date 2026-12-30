@@ -127,7 +127,7 @@ pub async fn call(
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
         let mut fields = vec![
             "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?, edit?, publish?, run?, schedule?}>",
-            "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, timestamp_ms, scheduled_minute, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. A running event alone does not confirm a live worker.",
+            "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, worker_usage?: {cpu_ms, peak_rss_bytes, phase} | null, timestamp_ms, scheduled_minute, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. A running event alone does not confirm a live worker.",
             "status: {history_available, runtime, role, version, branch, revision, last_event, history_backend, sync_required, mcp_write, git_write, block_limit_seconds}",
             "plan: null or {pipeline, revision, executor, toolchains, blocks: Array<{uuid, kind, language, extension, upstream, timeout, output?: {policy, consumers, suggestion: {policy, reason, basis, read_only, flat_dataframe_with_retention_pressure}}}>}. Supply pipeline to execute.",
         ];

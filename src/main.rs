@@ -73,6 +73,7 @@ struct Trace<'a> {
     attempts: usize,
     block: Option<String>,
     blocks: Vec<String>,
+    worker_usage: Option<history::WorkerUsage>,
     stage_ms: Vec<u64>,
     stage_start: Option<std::time::Instant>,
 }
@@ -84,6 +85,7 @@ impl Trace<'_> {
             durations.push(start.elapsed().as_millis() as u64);
         }
         let event = serde_json::json!({
+            "worker_usage": self.worker_usage,
             "blocks": self.blocks, "stage_ms":durations,
             "pipeline": self.pipeline, "partition": self.partition, "state":state,
             "scheduled_minute":self.scheduled_minute, "revision":self.project.revision, "completed": self.completed,
@@ -182,32 +184,40 @@ impl Project {
             attempts: 0,
             block: None,
             blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
+            worker_usage: None,
             stage_ms: Vec::new(),
             stage_start: None,
         };
         trace.emit("running");
         let result = self
-            .dispatch(id, blocks, input, cancel, |block, event| {
-                trace.block = Some(block.to_owned());
-                match event {
-                    BlockEvent::Attempt(_) => {
-                        trace.attempts += 1;
-                        trace
-                            .stage_start
-                            .get_or_insert_with(std::time::Instant::now);
-                    }
-                    BlockEvent::Completed => {
-                        trace.completed += 1;
-                        trace.stage_ms.push(
+            .dispatch(
+                id,
+                blocks,
+                input,
+                cancel,
+                &mut trace.worker_usage,
+                |block, event| {
+                    trace.block = Some(block.to_owned());
+                    match event {
+                        BlockEvent::Attempt(_) => {
+                            trace.attempts += 1;
                             trace
                                 .stage_start
-                                .take()
-                                .map_or(0, |t| t.elapsed().as_millis() as u64),
-                        );
+                                .get_or_insert_with(std::time::Instant::now);
+                        }
+                        BlockEvent::Completed => {
+                            trace.completed += 1;
+                            trace.stage_ms.push(
+                                trace
+                                    .stage_start
+                                    .take()
+                                    .map_or(0, |t| t.elapsed().as_millis() as u64),
+                            );
+                        }
                     }
-                }
-                progress(block, event, trace.stage_ms.last().copied());
-            })
+                    progress(block, event, trace.stage_ms.last().copied());
+                },
+            )
             .await;
         trace.state = match result {
             Ok(Outcome::Completed) => "completed",
@@ -223,6 +233,7 @@ impl Project {
         blocks: Vec<plan::Block>,
         input: RunInput<'_>,
         cancel: impl Future<Output = ()>,
+        usage: &mut Option<history::WorkerUsage>,
         mut progress: impl FnMut(&str, BlockEvent),
     ) -> Result<Outcome> {
         let RunInput {
@@ -273,6 +284,9 @@ impl Project {
             )?
         } else {
             let mut cmd = self.local_worker(locks)?;
+            if native {
+                cmd.env("PIPELARK_INTERNAL_USAGE", "1");
+            }
             cmd.arg("-c")
                 .arg(if native {
                     NATIVE
@@ -359,6 +373,14 @@ impl Project {
                                 format!("Block {} failed. See terminal for details.", block.uuid)
                             }
                         })?;
+                        if native
+                            && remote.is_none()
+                            && let Some(sample) = event.strip_prefix("usage ")
+                        {
+                            *usage =
+                                Some(serde_json::from_str(sample).context("Invalid worker usage")?);
+                            continue;
+                        }
                         if event == "done" {
                             progress(&block.uuid, BlockEvent::Completed);
                             return Ok::<(), anyhow::Error>(());
@@ -467,6 +489,7 @@ async fn remote_worker(
     cmd.args(["-c", NATIVE])
         .arg(path)
         .args([id, partition])
+        .env_remove("PIPELARK_INTERNAL_USAGE")
         .env_remove("PIPELARK_ACCESS_FILE")
         .env_remove("PIPELARK_NOTIFY")
         .env_remove("PIPELARK_TOKEN_FILE")

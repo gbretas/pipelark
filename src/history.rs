@@ -12,7 +12,22 @@ use tempfile::NamedTempFile;
 
 // Only run metadata crosses the storage boundary, even if the caller adds fields.
 #[derive(Deserialize, Serialize)]
+pub(crate) struct WorkerUsage {
+    cpu_ms: u64,
+    peak_rss_bytes: u64,
+    phase: Phase,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Before,
+    After,
+}
+
+#[derive(Deserialize, Serialize)]
 struct Event {
+    worker_usage: Option<WorkerUsage>,
     pipeline: String,
     partition: String,
     state: String,
