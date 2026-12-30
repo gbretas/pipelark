@@ -339,6 +339,20 @@ the schedule directory and history to a point before a write can hide it.
 Restore with the scheduler stopped and reconcile against the destination
 in recovery mode before resuming. Keep destination-side duplicate protection.
 
+If history and minute files both rolled back, stop the old writer and record
+the last minute it could have started work, in Unix minutes (epoch seconds
+divided by 60, rounded down). On the replacement scheduler or combined
+controller, set `PIPELARK_REVIEW_THROUGH_MINUTE` to that fixed number before
+resuming. Keep it across restarts until reconciliation finishes. The value
+must be positive and cannot be in the future. Do not recompute it on boot.
+
+This optional cutoff applies to every pipeline. It holds each pending minute
+through that value for review, including catch-up minutes. More recent
+retained history still takes precedence. Check each destination before
+acknowledging. Later work can proceed after the holds clear. The cutoff
+does not stop manual runs, restore expired slots or detect an unannounced
+rollback. Use recovery mode when the old writer's stopping point is unknown.
+
 After Beta 9, native blocks can also use the
 [original scheduled minute](languages.md#stable-keys-for-scheduled-writes-after-beta-9)
 to deduplicate a replay after restoring an older queue snapshot.

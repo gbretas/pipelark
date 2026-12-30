@@ -161,6 +161,13 @@ exercise also held a minute older than the retained run. If all evidence
 for a pipeline predates the write, reconcile the destination before enabling
 the schedule. The scheduler cannot reconstruct missing evidence.
 
+In a separate full rewind at `a5e4517`, restoring the controller to its
+pre-delivery snapshot and starting normally wrote batch 1 twice. In
+`tests/stress_recovery_role.py`, setting `PIPELARK_REVIEW_THROUGH_MINUTE`
+on the replacement held the old minute despite empty history. After MCP
+acknowledgement and restart, the only new SQLite row matched the next
+scheduled partition. This requires an independently known cutoff.
+
 ## Scheduled write recovery after Beta 9
 
 On local ARM64 in isolated Docker containers, `tests/stress_partial_write.py`

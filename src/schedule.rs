@@ -126,6 +126,7 @@ pub struct Store {
     _leader: Arc<fs::File>,
     _topology: Arc<fs::File>,
     split: bool,
+    review_through: Option<i64>,
     state: Arc<Mutex<ScheduleState>>,
     dispatch: Arc<tokio::sync::Mutex<()>>,
 }
@@ -218,6 +219,12 @@ impl Store {
         };
         let leader = lock_file(&parent.join(name), false)
             .context("Another controller owns this role or locking is unavailable")?;
+        let review_through = env::var_os("PIPELARK_REVIEW_THROUGH_MINUTE")
+            .map(|value| {
+                value.to_str().and_then(|v| v.parse::<i64>().ok())
+                    .filter(|minute| (1..=now_seconds() / 60).contains(minute))
+                    .context("PIPELARK_REVIEW_THROUGH_MINUTE must be a positive Unix minute no later than now")
+            }).transpose()?;
         let entries = Self::read(&path, true)?;
         Ok(Some(Self {
             path,
@@ -225,6 +232,7 @@ impl Store {
             _leader: Arc::new(leader),
             _topology: Arc::new(topology),
             split: role != "combined",
+            review_through,
             state: Arc::new(Mutex::new(ScheduleState {
                 entries,
                 unsaved: false,
@@ -504,9 +512,14 @@ impl Store {
                 return Err(error);
             }
             // FIFO dispatch cannot normally go backwards, even if retention removed the exact slot.
-            if let Some(latest) = previous.get(id).filter(|&&seen| minute <= seen) {
+            if let Some(latest) = previous
+                .get(id)
+                .copied()
+                .max(self.review_through)
+                .filter(|&seen| minute <= seen)
+            {
                 eprintln!(
-                    "Restored minute {minute} for {id} is at or before recorded minute {latest}. Review the destination before releasing the queue."
+                    "Restored minute {minute} for {id} is at or before the review cutoff {latest}. Review the destination before releasing the queue."
                 );
                 return Ok(());
             }
