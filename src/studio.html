@@ -960,7 +960,7 @@ const svgNS = 'http://www.w3.org/2000/svg';
 const segment = encodeURIComponent;
 const short = sha => sha?.slice(0, 9) || '—';
 const active = run => run?.state === 'running' || run?.state === 'stopping';
-const label = state => state.charAt(0).toUpperCase() + state.slice(1);
+const label = state => state === 'started' ? 'No result' : state.charAt(0).toUpperCase() + state.slice(1);
 const countLabel = n => n + (n === 1 ? ' block' : ' blocks');
 function element(tag, cls, value) {
   const item = document.createElement(tag);

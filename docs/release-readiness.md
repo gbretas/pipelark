@@ -99,6 +99,26 @@ the backup. PostgreSQL 16 retained the original events unchanged. The
 PostgreSQL trial used a web controller for the edit and combined mode for
 execution. Neither trial exercised remote execution, EFS or a live sink.
 
+### Controller loss followed by an executor VM restart at 66414a1
+
+A macOS ARM64 controller and a Linux x86_64 executor on a separate physical
+host ran the same source revision over SSH. A synthetic loader committed
+one SQLite row on the VM disk without a uniqueness constraint. A failed
+lab precondition stopped the controller before the VM shutdown request.
+The test resumed with the same queue and disk, then shut down the guest
+normally. The first partition had a start event and no terminal event.
+
+After rotating the SSH keys, the old client key was refused. The new key
+worked. SQLite passed its integrity check and still held the first row.
+The restarted controller held the minute for review and denied a manual
+run. After reconciliation and acknowledgement only the next minute ran.
+The two rows matched the two admitted partitions. Neither was duplicated.
+
+The first row was verified 32.25 seconds after the valid shutdown request
+and the second at 38.82 seconds. These times exclude the earlier controller
+interruption and diagnosis. This drill did not simulate power loss, loss of
+the disk, hypervisor failure or EFS recovery.
+
 ## Shared storage recovery at f139ce3
 
 Two Ubuntu ARM64 VMs on one Mac used NFS 4.1 with a 12-second lease and

@@ -61,7 +61,7 @@
 #overviewStats button[aria-pressed=true] { background:var(--green); color:var(--ink); box-shadow:inset 0 -2px var(--teal) }
 #overviewStats strong { color:var(--ink); font-size:18px; font-weight:620; letter-spacing:-.03em }
 #overviewStats button.zero:not([aria-pressed=true]) :is(span,strong) { color:var(--muted) }
-#overviewDialog [data-state=started] { color:var(--blue) }
+#overviewDialog [data-state=started] { color:var(--amber) }
 #overviewDialog .status[data-state=started]::before { background:none; box-sizing:border-box; border:1px solid }
 #overviewDialog .overview-tools { margin:12px 0; flex-wrap:wrap; gap:10px }
 #overviewDialog .search { display:flex; margin:0; flex:1; max-width:360px; min-width:min(100%,225px); font-weight:400 }
@@ -89,6 +89,7 @@
 }
 #overviewList button:is(:hover,:focus-visible):enabled { background:var(--surface); color:var(--teal) }
 #overviewList button:disabled { opacity:1; color:var(--soft) }
+#overviewList .run-reference { display:block; padding:0 10px 10px; overflow-wrap:anywhere; user-select:text }
 #overviewList .overview-name { font:550 13px var(--mono); letter-spacing:-.025em }
 #overviewList .overview-grid:is(:hover,:focus-visible):enabled .overview-name { text-decoration:underline; text-underline-offset:3px }
 #overviewList small, #overviewList time { font-size:12px; font-weight:400; color:var(--soft) }
@@ -188,11 +189,11 @@
         <button type="button" value="completed"><span class="status" data-state="completed">Completed</span><strong></strong></button>
         <button type="button" value="failed"><span class="status" data-state="failed">Failed</span><strong></strong></button>
         <button type="button" value="cancelled"><span class="status" data-state="cancelled">Cancelled</span><strong></strong></button>
-        <button type="button" value="started" title="Starts without a result in recent history"><span class="status" data-state="started">Started</span><strong></strong></button>
+        <button type="button" value="started" title="Starts without a result in recent history"><span class="status" data-state="started">No result</span><strong></strong></button>
       </div>
       <div class="row overview-tools">
         <label class="search row"><svg aria-hidden="true"><use href="#searchIcon"/></svg>
-          <input id="overviewSearch" type="search" placeholder="Search pipelines or blocks" aria-label="Filter history by pipeline or block" aria-controls="overviewList" autocomplete="off" spellcheck="false">
+          <input id="overviewSearch" type="search" placeholder="Pipeline, block, schedule or partition" aria-label="Filter history by pipeline, block, schedule or partition" aria-controls="overviewList" autocomplete="off" spellcheck="false">
         </label>
         <span id="overviewSummary" role="status" aria-atomic="true"></span>
       </div>
@@ -364,12 +365,21 @@
     if (event.duration_ms == null) elapsed.textContent = '—';
     else elapsed.append(track(event.duration_ms, maxDuration, event.state), element('span', '', duration(event.duration_ms)));
     button.append(name, state, block, elapsed, time);
+    if (event.schedule_name) button.title += ' · Schedule ' + event.schedule_name;
+    button.title += ' · Partition ' + event.partition;
     if (event.block) button.title += ' · Last block ' + event.block;
     if (event.state === 'started') button.title += ' · No result in recent history';
     button.setAttribute('aria-label', [button.title, state.textContent, elapsed.textContent, time.title].join(', '));
     const toggle = element('button', 'icon');
     head.append(button, toggle);
     item.append(head);
+    if (event.state === 'started' || search.value.trim()) {
+      const reference = element('small', 'run-reference');
+      if (event.state === 'started') reference.append('Check the worker and destination before retrying. ');
+      if (event.schedule_name) reference.append(event.schedule_name + ' · ');
+      reference.append(element('span', 'mono', event.partition));
+      item.append(reference);
+    }
     if (event.stage_ms?.length && event.blocks?.length) {
       const id = item.dataset.run;
       toggle.append(icon('right'));
@@ -394,7 +404,7 @@
   function render() {
     const term = search.value.trim().toLowerCase();
     const history = runs.filter(r => r.state !== 'started' || !entries.has(key(r)));
-    const matches = history.filter(r => [r.pipeline, r.block || '', ...(r.blocks || [])].some(s => s.toLowerCase().includes(term)));
+    const matches = history.filter(r => [r.pipeline, r.partition || '', r.schedule_name || '', r.block || '', ...(r.blocks || [])].some(s => s.toLowerCase().includes(term)));
     for (const button of filters) {
       const count = matches.filter(r => !button.value || r.state === button.value).length;
       button.setAttribute('aria-pressed', button.value === filter);
