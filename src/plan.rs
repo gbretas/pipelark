@@ -70,11 +70,43 @@ impl Block {
     }
 }
 
+pub fn project_metadata(root: &Path) -> Result<Value> {
+    let mut project: Value =
+        serde_yaml_ng::from_str(&fs::read_to_string(root.join("metadata.yaml"))?)
+            .context("Project metadata requires manual review")?;
+    project.apply_merge()?;
+    validate_retry(&project["retry_config"])?;
+    Ok(project)
+}
+
 pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
+    project_metadata(root)?;
+    pipeline(root, id).map(|(blocks, _)| blocks)
+}
+
+pub fn inspect(
+    root: &Path,
+    id: &str,
+    project: &Value,
+    native: bool,
+) -> Result<(Vec<Block>, Option<NativeSettings>)> {
+    let (blocks, doc) = pipeline(root, id)?;
+    let settings = native
+        .then(|| parameters(project, &doc, &blocks))
+        .transpose()?;
+    Ok((blocks, settings))
+}
+
+pub fn validate_id(id: &str) -> Result<()> {
     ensure!(
         !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)),
         "Invalid pipeline UUID"
     );
+    Ok(())
+}
+
+fn pipeline(root: &Path, id: &str) -> Result<(Vec<Block>, Value)> {
+    validate_id(id)?;
     if let Ok(executor) = std::env::var("DEFAULT_EXECUTOR_TYPE") {
         ensure!(
             matches!(
@@ -84,11 +116,6 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
             "Use Mage for the inherited executor"
         );
     }
-    let mut project: Value =
-        serde_yaml_ng::from_str(&fs::read_to_string(root.join("metadata.yaml"))?)
-            .context("Project metadata requires manual review")?;
-    project.apply_merge()?;
-    validate_retry(&project["retry_config"])?;
     let path = root.join("pipelines").join(id).join("metadata.yaml");
     let text = fs::read_to_string(path).context("Cannot read pipeline metadata")?;
     ensure!(
@@ -213,7 +240,7 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Block>> {
     if let Some(b) = slots.iter().flatten().next() {
         anyhow::bail!("Dependency cycle near {}", b.uuid);
     }
-    Ok(ordered)
+    Ok((ordered, doc))
 }
 
 fn validate_execution(meta: &Value, id: &str) -> Result<()> {
@@ -377,13 +404,15 @@ pub fn fingerprint(root: &Path, id: &str, blocks: &[Block]) -> Result<String> {
 }
 
 pub fn native_parameters(root: &Path, id: &str, blocks: &[Block]) -> Result<NativeSettings> {
-    let mut project: Value =
-        serde_yaml_ng::from_str(&fs::read_to_string(root.join("metadata.yaml"))?)?;
-    project.apply_merge()?;
+    let project = project_metadata(root)?;
     let mut doc: Value = serde_yaml_ng::from_str(&fs::read_to_string(
         root.join("pipelines").join(id).join("metadata.yaml"),
     )?)?;
     doc.apply_merge()?;
+    parameters(&project, &doc, blocks)
+}
+
+fn parameters(project: &Value, doc: &Value, blocks: &[Block]) -> Result<NativeSettings> {
     ensure!(
         !enabled(&project["retry_config"]["retries"]),
         "Project retries require the Mage runtime"
@@ -416,7 +445,7 @@ pub fn native_parameters(root: &Path, id: &str, blocks: &[Block]) -> Result<Nati
     let mut executor = std::env::var("PIPELARK_DEFAULT_EXECUTOR")
         .ok()
         .filter(|v| v != "local");
-    for settings in [&project, &doc] {
+    for settings in [project, doc] {
         if let Some(raw) = settings.get("toolchains") {
             let versions: HashMap<String, String> = serde_yaml_ng::from_value(raw.clone())?;
             ensure!(
