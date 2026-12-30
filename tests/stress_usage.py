@@ -1,15 +1,31 @@
 """Cross-check local Python worker checkpoints through all three clients."""
 from pathlib import Path
+import json
+import os
 import sys
 from tempfile import TemporaryDirectory
 
-from stress_operations import server, wait
+from stress_operations import BIN, server, wait
 
 
-def main():
+def exercise(worker=None, expect_usage=True):
     with TemporaryDirectory() as tmp:
         home = Path(tmp)
-        with server(home, 'write') as (cli, mcp, bridge):
+        config = {}
+        if worker:
+            # Exercise both binaries and the full protocol without a network connection.
+            shim = home / 'ssh'
+            shim.write_text("""#!/bin/sh
+while [ "$#" -gt 0 ] && [ "$1" != pipelark ]; do shift; done
+shift
+exec "$TEST_WORKER" "$@"
+""")
+            shim.chmod(0o700)
+            config = dict(PATH=str(home) + os.pathsep + os.environ['PATH'],
+                          TEST_WORKER=str(worker), PIPELARK_DEFAULT_EXECUTOR='probe',
+                          PIPELARK_EXECUTORS=json.dumps(dict(probe=[
+                              dict(host='loopback', project=str(home / 'project'))])))
+        with server(home, 'write', config=config) as (cli, mcp, bridge):
             loader = home / 'project/data_loaders/orders.py'
             original = loader.read_text()
             for state, action in [
@@ -30,7 +46,9 @@ def main():
                 assert events[0]['partition'] == partition and events[0]['state'] == state
                 assert events[1]['worker_usage'] is None
                 sample = events[0]['worker_usage']
-                if sys.platform in ('linux', 'darwin'):
+                if not expect_usage:
+                    assert sample is None
+                elif sys.platform in ('linux', 'darwin'):
                     assert sample['phase'] == ('before' if state == 'cancelled' else 'after')
                     assert sample['cpu_ms'] > 0 and sample['peak_rss_bytes'] > 0
                     if state == 'failed':
@@ -39,4 +57,5 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    exercise()
+    exercise(BIN)

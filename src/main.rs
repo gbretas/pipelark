@@ -254,7 +254,11 @@ impl Project {
             .collect();
         let mut remote = None;
         let payload = if native {
-            let settings = plan::native_parameters(&self.root, id, &blocks)?;
+            let mut settings = plan::native_parameters(&self.root, id, &blocks)?;
+            // Older workers ignore unknown keys here. Project toolchains only allow Go and Rust.
+            settings
+                .toolchains
+                .insert("__worker_usage".into(), "1".into());
             remote = settings.executor;
             serde_json::to_string(&(
                 overrides,
@@ -284,9 +288,6 @@ impl Project {
             )?
         } else {
             let mut cmd = self.local_worker(locks)?;
-            if native {
-                cmd.env("PIPELARK_INTERNAL_USAGE", "1");
-            }
             cmd.arg("-c")
                 .arg(if native {
                     NATIVE
@@ -373,10 +374,7 @@ impl Project {
                                 format!("Block {} failed. See terminal for details.", block.uuid)
                             }
                         })?;
-                        if native
-                            && remote.is_none()
-                            && let Some(sample) = event.strip_prefix("usage ")
-                        {
+                        if native && let Some(sample) = event.strip_prefix("usage ") {
                             *usage =
                                 Some(serde_json::from_str(sample).context("Invalid worker usage")?);
                             continue;
@@ -489,7 +487,6 @@ async fn remote_worker(
     cmd.args(["-c", NATIVE])
         .arg(path)
         .args([id, partition])
-        .env_remove("PIPELARK_INTERNAL_USAGE")
         .env_remove("PIPELARK_ACCESS_FILE")
         .env_remove("PIPELARK_NOTIFY")
         .env_remove("PIPELARK_TOKEN_FILE")

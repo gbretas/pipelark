@@ -472,8 +472,7 @@ def output_handlers(blocks, archive=None):
     return store, read, release
 
 
-def usage_reporter(replies):
-    enabled = os.environ.pop('PIPELARK_INTERNAL_USAGE', None)
+def usage_reporter(replies, enabled):
     if enabled != '1' or sys.platform not in ('linux', 'darwin'):
         return lambda phase: None
     try:
@@ -500,9 +499,9 @@ def main(project, pipeline, partition):
     commands = os.fdopen(os.dup(0), 'r', encoding='utf-8')
     with open(os.devnull) as empty:
         os.dup2(empty.fileno(), 0)
-    report = usage_reporter(replies)
     root = Path(project).resolve()
     overrides, inputs, defaults, blocks, toolchains = json.loads(commands.readline())
+    report = usage_reporter(replies, toolchains.pop('__worker_usage', None))
     # Resolve standard library tools before adding project modules to the import path.
     if any(b.get('language') not in (None, '', 'python', 'sql') for b in blocks.values()):
         external_tools()
