@@ -42,6 +42,8 @@ def server(home, mode, *, restore=False, config=None):
     with subprocess.Popen([BIN, 'serve', root], env=env, stderr=subprocess.PIPE, text=True) as proc:
         try:
             line = proc.stderr.readline()
+            while line.startswith('Unconfirmed scheduled start for '):
+                line = proc.stderr.readline()
             assert 'Pipe Studio ready' in line, line
             port = int(line.rsplit(':', 1)[1])
 

@@ -304,7 +304,7 @@ pub fn admit(
                 shared.publish(run);
             }
         };
-        let result = {
+        let (result, recorded) = {
             let execution = project.execute(
                 &id,
                 blocks,
@@ -349,12 +349,16 @@ pub fn admit(
                 }
             }
         };
-        let outcome = match &result {
+        let mut outcome = match &result {
             Ok(crate::Outcome::Completed) => ("completed", format!("Completed {id}")),
             Ok(crate::Outcome::Cancelled) => ("cancelled", format!("Stopped {id}")),
             Err(e) => ("failed", format!("{id} · {e:#}")),
         };
-        if (!hold_on_failure || matches!(result, Ok(crate::Outcome::Completed)))
+        if scheduled_minute.is_some() && !recorded {
+            outcome.1.push_str(" · History unconfirmed. Review the scheduled minute and destination before resuming.");
+        }
+        if recorded
+            && (!hold_on_failure || matches!(result, Ok(crate::Outcome::Completed)))
             && let (Some(store), Some(minute)) = (&runs.schedule, scheduled_minute)
         {
             store.finish(&id, minute).await;
