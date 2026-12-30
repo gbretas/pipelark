@@ -57,6 +57,15 @@ event without a terminal event can indicate an interrupted process.
 History does not contain parameters, results or stderr. Storage errors
 are reported on stderr and do not retry block writes.
 
+Use `started_ms` for the Unix time when the controller admitted the run.
+For scheduled runs, `schedule_delay_ms` measures the gap from the original
+due minute to admission. This includes downtime, scheduler polling and
+capacity waits. It does not isolate time in the queue. Add the monotonic
+run duration to this delay to get `schedule_elapsed_ms`. Use terminal events
+for final timings. The Studio P95 still uses `duration_ms` alone.
+Manual runs have no schedule timings. Older records or inconsistent clocks
+can leave timings unavailable. Do not substitute zero for missing values.
+
 On Linux and macOS, local and SSH native runs report the latest `worker_usage`
 sample. `cpu_ms` adds user and system CPU time since Python started.
 `peak_rss_bytes` is that process's peak resident memory. Both include

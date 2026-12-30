@@ -68,6 +68,7 @@ struct Trace<'a> {
     partition: &'a str,
     scheduled_minute: Option<i64>,
     started: std::time::Instant,
+    started_ms: u64,
     state: &'static str,
     completed: usize,
     attempts: usize,
@@ -84,14 +85,22 @@ impl Trace<'_> {
         if let Some(start) = self.stage_start {
             durations.push(start.elapsed().as_millis() as u64);
         }
+        let duration_ms = self.started.elapsed().as_millis() as u64;
+        let schedule_delay_ms = self
+            .scheduled_minute
+            .and_then(|m| u64::try_from(m).ok())
+            .and_then(|m| m.checked_mul(60_000))
+            .and_then(|due| self.started_ms.checked_sub(due));
         let event = serde_json::json!({
+            "started_ms": self.started_ms, "schedule_delay_ms": schedule_delay_ms,
+            "schedule_elapsed_ms": schedule_delay_ms.and_then(|delay| delay.checked_add(duration_ms)),
             "worker_usage": self.worker_usage,
             "blocks": self.blocks, "stage_ms":durations,
             "pipeline": self.pipeline, "partition": self.partition, "state":state,
             "scheduled_minute":self.scheduled_minute, "revision":self.project.revision, "completed": self.completed,
             "block":self.block, "attempts":self.attempts,
             "timestamp_ms":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
-            "duration_ms": self.started.elapsed().as_millis()
+            "duration_ms": duration_ms
         });
         if let Err(e) = storage::record(&self.project.workspace, event) {
             eprintln!("Cannot record run history: {e}");
@@ -120,6 +129,8 @@ impl Drop for WorkerGroup {
 
 struct RunInput<'a> {
     locks: &'a [std::fs::File],
+    started_ms: u64,
+    started: std::time::Instant,
     partition: &'a str,
     scheduled_minute: Option<i64>,
     overrides: serde_json::Map<String, serde_json::Value>,
@@ -178,7 +189,8 @@ impl Project {
             pipeline: id,
             partition,
             scheduled_minute,
-            started: std::time::Instant::now(),
+            started: input.started,
+            started_ms: input.started_ms,
             state: "cancelled",
             completed: 0,
             attempts: 0,
@@ -787,6 +799,8 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     blocks,
                     RunInput {
                         locks: &[],
+                        started_ms: runs::now(),
+                        started: std::time::Instant::now(),
                         partition: &partition(),
                         scheduled_minute: None,
                         overrides: Default::default(),

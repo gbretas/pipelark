@@ -2449,6 +2449,10 @@ async function loadHistory() {
       summary.title = date.toLocaleString('en');
       const info = element('dl');
       details(info, { Completed:event.completed, Attempts:event.attempts, 'Last block':event.block,
+        ...(event.started_ms != null ? {Started:new Date(event.started_ms).toISOString()} : {}),
+        ...(event.schedule_delay_ms != null ? {'Start delay':duration(event.schedule_delay_ms)} : {}),
+        ...(event.schedule_elapsed_ms != null && event.state !== 'running' ?
+          {'From scheduled time':duration(event.schedule_elapsed_ms)} : {}),
         ...(event.scheduled_minute != null ? {'Scheduled for':new Date(event.scheduled_minute * 60000).toISOString()} : {}),
         ...(event.worker_usage ? {
           'Worker CPU':event.worker_usage.cpu_ms + ' ms',

@@ -40,6 +40,12 @@ with TemporaryDirectory() as tmp:
                 wait(lambda: any(e['state']=='completed' for e in cli('runs.history')['events']))
             events = cli('runs.history')['events']
             assert [e['scheduled_minute'] for e in events] == [minute]*(2*expected)
+            if expected:
+                assert events == mcp('runs.history')['events'] == bridge('runs.history')['events']
+                assert events[0]['started_ms'] == events[1]['started_ms']
+                for e in events:
+                    assert e['schedule_delay_ms'] == e['started_ms'] - minute * 60000 >= 180000
+                    assert e['schedule_elapsed_ms'] == e['schedule_delay_ms'] + e['duration_ms']
     state.write_bytes(snapshot)
     with server(home, 'write', restore=True, config=config) as (cli, mcp, bridge):
         wait(lambda: cli('schedules.get', pipeline)['queue']['review_minute'] == minute)
@@ -49,5 +55,19 @@ with TemporaryDirectory() as tmp:
         bridge('schedules.set', pipeline, input=dict(report['settings'], acknowledge_minute=minute))
         assert cli('schedules.get', pipeline)['queue']['last_uncertain'] is None
         assert mcp('runs.history')['events'] == events
+    history, = (home / '.local/state/pipelark/history').glob('*.json')
+    legacy = json.loads(history.read_text())
+    for event in legacy:
+        for key in ('started_ms', 'schedule_delay_ms', 'schedule_elapsed_ms', 'worker_usage'):
+            del event[key]
+    history.write_text(json.dumps(legacy))
+    state.write_bytes(snapshot)
+    with server(home, 'write', restore=True, config=config) as (cli, mcp, bridge):
+        wait(lambda: cli('schedules.get', pipeline)['queue']['review_minute'] == minute)
+        restored = bridge('runs.history')['events']
+        assert len(restored) == 2 and restored[0]['partition'] == events[0]['partition']
+        assert all(e['started_ms'] is None and e['schedule_elapsed_ms'] is None
+                   and e['schedule_delay_ms'] is None and e['worker_usage'] is None for e in restored)
+    print('PASS legacy history preserves replay protection without inventing timings')
     print('PASS restored schedule held and released without a second partition')
     print('PASS calendar validation, cross-client persistence, skipped day and restart catch-up')

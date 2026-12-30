@@ -244,6 +244,7 @@ pub fn admit(
     let (stop, cancel) = oneshot::channel();
     let partition = crate::partition();
     let started_ms = now();
+    let started = std::time::Instant::now();
     latest.insert(
         id.clone(),
         Run {
@@ -309,6 +310,8 @@ pub fn admit(
                 blocks,
                 crate::RunInput {
                     locks: &locks,
+                    started_ms,
+                    started,
                     partition: &partition,
                     scheduled_minute,
                     overrides,
@@ -479,7 +482,7 @@ async fn notify(id: &str, partition: &str, state: &str, recipients: Vec<String>)
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
