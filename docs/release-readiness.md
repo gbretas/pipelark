@@ -52,6 +52,25 @@ Restore the previous known-good release and configuration. Confirm the
 last successful partition directly at the destination before re-enabling
 exactly one scheduler. Never infer that a failed worker made no writes.
 
+## SQL session rotation at d23dfa0
+
+On Linux ARM64, a native SQL pipeline used two writes separated by a
+Python barrier. The disposable PostgreSQL 16 and MySQL 8.0 trials both
+used `reuse=true` and a file mapped through `PIPELARK_SECRET_FILES`.
+Session IDs and committed rows confirmed the following outcomes.
+
+- Rotating the password after the first commit allowed the open session
+  to commit the second write. In a separate trial, explicitly terminating
+  that session stopped the second write. The first commit survived.
+- A new run using the stale file failed without writing. After atomic file
+  replacement, the next run completed both writes on a new session without
+  restarting Studio. Neither synthetic password appeared in the inspected
+  status or history responses.
+
+These tests used the CLI, HTTP MCP and the stdio bridge on isolated Docker
+networks. They did not cover a managed identity provider or a database proxy.
+See [rotation and revocation](connections.md#rotating-a-mounted-database-password).
+
 ## Concurrent PostgreSQL to MySQL exercise at a01e25c
 
 A Linux ARM64 build from `7c12b1d` (same tree as `a01e25c`) ran Studio
