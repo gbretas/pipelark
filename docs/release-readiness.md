@@ -52,6 +52,33 @@ Restore the previous known-good release and configuration. Confirm the
 last successful partition directly at the destination before re-enabling
 exactly one scheduler. Never infer that a failed worker made no writes.
 
+## Concurrent PostgreSQL to MySQL exercise at a01e25c
+
+A Linux ARM64 build from `7c12b1d` (same tree as `a01e25c`) ran Studio
+with four execution slots. Two CLI clients and two HTTP MCP clients each
+submitted one pipeline repeatedly for 60 seconds. Each waited for its
+own partition to complete via MCP status before submitting again. The
+timer included the final drain and status polling at 20 ms intervals.
+
+Each run read 20,000 synthetic rows from PostgreSQL 16 with psycopg,
+added a distinct batch offset, summed signed amounts for 100 customers
+and counted input rows on a second branch. PyMySQL committed the report
+to a shared MySQL 8.0 table keyed by partition and customer.
+
+- All 727 starts completed in 60.27 seconds (12.06 runs/s). Per-client
+  nearest-rank P95 ranged from 344.73 to 345.55 ms.
+- All 72,700 destination rows matched independently calculated totals,
+  counts, batch offsets and partition IDs. The final partition from each
+  client appeared in the 50 visible history events. This was not a full
+  history audit.
+- After Studio stopped, neither database showed additional application
+  sessions beyond the observers. This does not measure peak connections.
+
+The three containers shared an internal network on one host. Both
+databases used temporary memory-backed storage. The Python blocks opened
+their own connections. This short run does not measure connector pooling,
+cross-host latency, durable disk performance or long-term capacity.
+
 ## Recovery and migration checks at 8dbfe6a
 
 A clean archive built offline with locked dependencies on macOS ARM64.
