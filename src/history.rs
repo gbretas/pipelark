@@ -36,6 +36,9 @@ struct Event {
     block: Option<String>,
     attempts: u64,
     timestamp_ms: u64,
+    started_ms: Option<u64>,
+    schedule_delay_ms: Option<u64>,
+    schedule_elapsed_ms: Option<u64>,
     scheduled_minute: Option<i64>,
     duration_ms: u64,
     #[serde(default)]

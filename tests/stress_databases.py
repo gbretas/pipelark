@@ -269,11 +269,20 @@ def consume(rows):
     logs = cli(root, 'run', 'probe', PIPELARK_VARIABLES='{"marker":"private_parameter"}')
     assert 'private_log' in logs
     events = sql('SELECT event FROM pipelark_events WHERE project=%s', str(root))
-    fields = {'pipeline', 'partition', 'state', 'revision', 'completed', 'block',
+    fields = {'worker_usage', 'started_ms', 'schedule_delay_ms', 'schedule_elapsed_ms',
+              'pipeline', 'partition', 'state', 'revision', 'completed', 'block',
               'attempts', 'timestamp_ms', 'duration_ms', 'scheduled_minute', 'blocks', 'stage_ms'}
     assert len(events) == 2 and all(set(row) == fields for row, in events)
     for event, in events:
         assert event['blocks'] == ['step0', 'step1'] and event['scheduled_minute'] is None
+        assert event['schedule_delay_ms'] is None and event['schedule_elapsed_ms'] is None
+        assert event['started_ms'] > 0
+        if event['state'] == 'running':
+            assert event['worker_usage'] is None
+        else:
+            usage = event['worker_usage']
+            assert set(usage) == {'cpu_ms', 'peak_rss_bytes', 'phase'}
+            assert usage['phase'] == 'after' and usage['cpu_ms'] > 0 and usage['peak_rss_bytes'] > 0
         assert len(event['stage_ms']) == event['completed']
         assert all(type(ms) is int and ms >= 0 for ms in event['stage_ms'])
     assert 'private_' not in json.dumps(events)
@@ -354,6 +363,9 @@ def scheduled_replay(root):
                 assert sql('SELECT * FROM slots') == [(minute, 42)]
                 continue
             assert events[0]['state'] == 'completed' and events[0]['scheduled_minute'] == slot
+            event = events[0]
+            assert event['schedule_delay_ms'] == event['started_ms'] - slot * 60000
+            assert event['schedule_elapsed_ms'] == event['schedule_delay_ms'] + event['duration_ms']
             partitions.add(events[0]['partition'])
             assert sql('SELECT * FROM slots ORDER BY slot') == ([(minute, 42)] if slot == minute
                                                                 else [(minute, 42), (minute+1, 84)])
