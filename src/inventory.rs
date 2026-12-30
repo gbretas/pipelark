@@ -120,6 +120,7 @@ fn scan(
     let mut entries = fs::read_dir(&pipelines)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|entry| entry.file_name());
 
+    let metadata = crate::plan::project_metadata(root);
     let mut reports = Vec::new();
     let mut plannable = 0usize;
     for entry in entries {
@@ -134,13 +135,10 @@ fn scan(
             continue;
         }
         let (blocks, reason) = if regular_file(&dir.join("metadata.yaml")) {
-            match crate::plan::load(root, &id).and_then(|blocks| {
-                if native {
-                    crate::plan::native_parameters(root, &id, &blocks)?;
-                }
-                Ok(blocks)
+            match metadata.as_ref().map_err(reason).and_then(|project| {
+                crate::plan::inspect(root, &id, project, native).map_err(|err| reason(&err))
             }) {
-                Ok(plan) => {
+                Ok((plan, _)) => {
                     if let Some(map) = inputs.as_deref_mut() {
                         let sources: Vec<_> = plan
                             .iter()
@@ -156,7 +154,7 @@ fn scan(
                     plannable += 1;
                     (Some(plan.len()), None)
                 }
-                Err(error) => (None, Some(reason(&error))),
+                Err(error) => (None, Some(error)),
             }
         } else {
             (

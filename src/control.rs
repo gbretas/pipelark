@@ -19,7 +19,9 @@ pub async fn call(project: &Project, name: &str, args: Value) -> Result<Value> {
 }
 
 pub fn graph(project: &Project, id: &str) -> Result<Value> {
-    let blocks = plan::load(&project.root, id)?;
+    let metadata = plan::project_metadata(&project.root)?;
+    let (blocks, settings) =
+        plan::inspect(&project.root, id, &metadata, project.runtime == "native")?;
 
     let mut consumers = std::collections::HashMap::new();
     for child in &blocks {
@@ -53,8 +55,7 @@ pub fn graph(project: &Project, id: &str) -> Result<Value> {
         entry
     }).collect();
     let mut result = json!({"pipeline":id,"revision":project.revision,"blocks":graph});
-    if project.runtime == "native" {
-        let config = plan::native_parameters(&project.root, id, &blocks)?;
+    if let Some(config) = settings {
         result["toolchains"] = json!(config.toolchains);
         result["executor"] = json!(config.executor.as_deref().unwrap_or("local"));
     }
