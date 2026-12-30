@@ -316,6 +316,8 @@ async function exercise(context) {
   assert.deepEqual(await find('#history .status').allTextContents(), ['Cancelled','Completed','Failed','Completed']);
   await find('.event summary').first().click();
   await visible('.event[open] dd:text-is("summary")');
+  const partition = await find('.event[open] dt:text-is("Partition") + dd').textContent();
+  assert.ok(partition.startsWith('pipelark_'));
   if (['linux', 'darwin'].includes(process.platform)) {
     await visible('.event[open] dd:text-is("Before block · partial")');
     await visible('.event[open] dt:text-is("Worker CPU")');
@@ -328,6 +330,10 @@ async function exercise(context) {
   assert.equal(await find('.event').count(), 0);
   await click('#openOverview');
   await visible('#overviewList li:nth-child(4)');
+  await find('#overviewSearch').fill(partition);
+  assert.equal(await find('#overviewList li').count(), 1);
+  assert.equal(await find('#overviewList .run-reference .mono').textContent(), partition);
+  await find('#overviewSearch').fill('');
   await click('#overviewStats [value="failed"]');
   assert.equal(await find('#overviewList li').count(), 1);
   await click('#overviewList .overview-grid');

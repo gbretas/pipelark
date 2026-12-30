@@ -23,6 +23,8 @@ Use the workspace served by native Pipe Studio at 127.0.0.1:7788.
   ssh.register --input         git.sync
 
 Read extra fields as one JSON object from stdin with --input. Output is JSON.
+In runs.history, running records a start. Check runs.active and match the partition.
+If no outcome is recorded, check the worker and destination before retrying.
 For schedules.set use weekdays or days=[] with calendar kind monthly, last_day or interval.
 Use hold_on_failure=true in schedule settings to require review after failure or cancellation.
 Set PIPELARK_STUDIO_PORT for another local port and PIPELARK_TOKEN_FILE for team access.

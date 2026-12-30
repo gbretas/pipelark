@@ -44,6 +44,18 @@ access uses the operating system account and its database credentials.
 Pipe Studio, `pipelark studio runs.history` and MCP keep their 50-event
 window before [team filtering](teams.md).
 
+## Investigate a missing result
+
+In **Run overview**, paste the partition from the CLI or MCP, or search by
+schedule name. Search covers the visible history window. **No result** means
+a start has no matching outcome in that window and Studio has no matching
+live run to show. It does not establish whether the destination changed.
+
+The raw `runs.history` event keeps its original `running` state. Match the
+partition against `runs.active`, check the worker and reconcile the destination
+before retrying. Acknowledging a schedule hold releases the queue without
+inventing an outcome for the interrupted partition.
+
 ## Downgrade with named schedules
 
 A controller built from `372eba1` rejects a schedule file containing
