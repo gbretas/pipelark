@@ -1,8 +1,9 @@
-"""Execute static native blocks with in-memory outputs and no Mage imports."""
+"""Execute static native blocks with worker-managed outputs and no Mage imports."""
 
 import ast
 import builtins
 from collections import Counter
+from contextlib import contextmanager, suppress
 from functools import cache, partial
 import inspect
 import json
@@ -313,13 +314,10 @@ def artifact_expiration(rules, provider, prefix, days):
     return 'Prefix' not in rule and rule.get('Filter') == {'Prefix': prefix}
 
 
-def artifact_writer(pipeline, partition, blocks, remaining):
-    def take_secret(name):
-        globals().get('_pipelark_secrets', {}).pop(name, None)
-        return os.environ.pop(name, None)
-
-    access_key = take_secret('R2_ARTIFACTS_ACCESS_KEY_ID')
-    secret_key = take_secret('R2_ARTIFACTS_SECRET_ACCESS_KEY')
+def pipeline_setting(name, pipeline, expected):
+    raw = os.environ.pop(name, None)
+    if raw is None:
+        return None
 
     def unique(pairs):
         obj = dict(pairs)
@@ -327,20 +325,25 @@ def artifact_writer(pipeline, partition, blocks, remaining):
             raise ValueError
         return obj
 
-    def settings(name):
-        raw = os.environ.pop(name, None)
-        if raw is None:
-            return None
-        try:
-            config = json.loads(raw, object_pairs_hook=unique)
-            if not isinstance(config, dict) or (pipeline in config and not isinstance(config[pipeline], dict)):
-                raise ValueError
-            return config.get(pipeline)
-        except (ValueError, RecursionError):
-            raise ValueError(f'Check {name} JSON and duplicate keys') from None
+    try:
+        config = json.loads(raw, object_pairs_hook=unique)
+        if not isinstance(config, dict) or (pipeline in config and type(config[pipeline]) is not expected):
+            raise ValueError
+        return config.get(pipeline)
+    except (ValueError, RecursionError):
+        raise ValueError(f'Check {name} JSON and duplicate keys') from None
 
-    s3 = settings('PIPELARK_S3_ARTIFACTS')
-    r2 = settings('PIPELARK_R2_ARTIFACTS')
+
+def artifact_writer(pipeline, partition, blocks, remaining, *, automatic=False):
+    def take_secret(name):
+        globals().get('_pipelark_secrets', {}).pop(name, None)
+        return os.environ.pop(name, None)
+
+    access_key = take_secret('R2_ARTIFACTS_ACCESS_KEY_ID')
+    secret_key = take_secret('R2_ARTIFACTS_SECRET_ACCESS_KEY')
+
+    s3 = pipeline_setting('PIPELARK_S3_ARTIFACTS', pipeline, dict)
+    r2 = pipeline_setting('PIPELARK_R2_ARTIFACTS', pipeline, dict)
     if s3 is None and r2 is None:
         return None
     if s3 is not None and r2 is not None:
@@ -368,8 +371,11 @@ def artifact_writer(pipeline, partition, blocks, remaining):
         raise ValueError(
             f'Check PIPELARK_{provider}_ARTIFACTS bucket, {location}, days, max_bytes and blocks'
         ) from None
-    if any(not remaining[key] or blocks[key].get('pipelark_output') != 'parquet' for key in selected):
-        raise ValueError('Select intermediate producers with pipelark_output: parquet')
+    for key in selected:
+        block = blocks.get(key, {})
+        eligible = block.get('pipelark_output') == 'parquet' or (automatic and 'pipelark_output' not in block)
+        if not remaining[key] or not eligible:
+            raise ValueError('Select intermediate producers with pipelark_output: parquet or automatic transfer')
 
     sdk = dict(ignore_configured_endpoint_urls=True, connect_timeout=5, read_timeout=15,
                retries={'total_max_attempts': 2})
@@ -400,6 +406,8 @@ def artifact_writer(pipeline, partition, blocks, remaining):
         requirement = 'an unversioned bucket' if provider == 'S3' else 'an R2 bucket'
         raise ValueError(f'Require {requirement} with {days}-day expiration for {prefix}')
 
+    selected = frozenset(selected)
+
     def archive(key, file):
         if key not in selected:
             return
@@ -413,14 +421,62 @@ def artifact_writer(pipeline, partition, blocks, remaining):
             raise RuntimeError(
                 f'{provider} artifact write unconfirmed. Check the partition before retrying.'
             ) from None
+    archive.blocks = selected
     return archive
 
 
-def output_handlers(blocks, archive=None):
-    policies = {key: block.get('pipelark_output', 'shared') for key, block in blocks.items()}
+def record_bytes(rows):
+    """Estimate flat records only when Arrow can preserve their Python types."""
+    if type(rows) is not list or not rows or type(rows[0]) is not dict or not rows[0]:
+        return None
+    fields = tuple(rows[0])
+    if any(type(name) is not str for name in fields):
+        return None
+    size = sys.getsizeof(rows)
+    kinds = {}
+    for row in rows:
+        # Arrow infers names from the first row and can coerce mixed numeric types.
+        if type(row) is not dict or tuple(row) != fields:
+            return None
+        size += sys.getsizeof(row)
+        for name, cell in row.items():
+            if cell is None:
+                continue
+            kind = type(cell)
+            if kind not in (str, bytes, int, float, bool) or kinds.setdefault(name, kind) is not kind:
+                return None
+            if kind is int and not -(2**63) <= cell < 2**63:
+                return None
+            size += sys.getsizeof(cell)
+    return size
+
+
+def flat_column(column):
+    if column.dtype != 'object':
+        return True
+    # Arrow can silently combine bytes with text or replace pandas sentinels with None.
+    kind = None
+    for cell in column:
+        if cell is not None:
+            kind = kind or type(cell)
+            if kind not in (str, bytes) or type(cell) is not kind:
+                return False
+    return True
+
+
+def frame_schema(frame):
+    return (frame.shape, tuple(frame.columns), tuple(frame.dtypes), type(frame.index),
+            frame.index.dtype, frame.index.names, frame.columns.names)
+
+
+def output_handlers(blocks, archive=None, memory_bytes=None):
+    default = 'shared' if memory_bytes is None else 'auto'
+    policies = {key: block.get('pipelark_output', default) for key, block in blocks.items()}
+    retained = {}
+    files = {}
     if 'copy' in policies.values():
         from copy import deepcopy
-    if 'parquet' in policies.values():
+    if {'parquet', 'auto'}.intersection(policies.values()):
         from tempfile import TemporaryFile
         try:
             import pandas as pd
@@ -430,21 +486,44 @@ def output_handlers(blocks, archive=None):
             raise ValueError('Parquet outputs require pandas and pyarrow in PIPELARK_PYTHON') from None
 
     def store(key, value):
-        if policies[key] != 'parquet':
+        nonlocal memory_bytes
+        policy = policies[key]
+        if policy not in ('parquet', 'auto'):
             return value
-        if not isinstance(value, pd.DataFrame):
+        records = False
+        schema = None
+        if policy == 'auto':
+            records = type(value) is not pd.DataFrame
+            size = record_bytes(value) if records else int(value.memory_usage(index=True, deep=True).sum())
+            if archive and key in archive.blocks:
+                if size is None:
+                    raise ValueError(f'{key} requires a DataFrame or flat records for archival')
+            elif size is None:
+                return value
+            elif memory_bytes and size <= memory_bytes:
+                retained[key] = size
+                memory_bytes -= size
+                return value
+            if not records:
+                if (not value.columns.is_unique or any(type(name) is not str for name in value.columns)
+                        or not flat_column(value.index) or any(not flat_column(col) for _, col in value.items())):
+                    raise ValueError(f'{key} requires flat Parquet columns and index. Use shared or copy')
+                schema = frame_schema(value)
+        elif not isinstance(value, pd.DataFrame):
             raise ValueError(f'{key} requires a single pandas DataFrame for Parquet output')
         file = TemporaryFile()
         try:
-            table = Table.from_pandas(value)
+            table = Table.from_pylist(value) if records else Table.from_pandas(value)
             if any(types.is_nested(field.type) for field in table.schema):
                 raise ValueError(f'{key} contains nested Parquet fields. Use copy or flatten the output')
             parquet.write_table(table, file)
             if archive:
                 archive(key, file)
+            files[key] = records, schema
             return file
         except BaseException:
-            file.close()
+            with suppress(Exception):
+                file.close()
             raise
 
     def read(key, value):
@@ -459,17 +538,38 @@ def output_handlers(blocks, archive=None):
                         data = value.iloc[:, i].to_numpy(copy=False)
                         result.isetitem(i, deepcopy(data, memo))
             return result
-        if policies[key] == 'parquet':
+        if key in files:
+            records, schema = files[key]
             value.seek(0)
             table = parquet.ParquetFile(value).read(use_threads=False)
-            return table.to_pandas(use_threads=False)
+            if records:
+                return table.to_pylist()
+            frame = table.to_pandas(use_threads=False)
+            if schema is not None and frame_schema(frame) != schema:
+                raise ValueError(f'{key} changed schema in Parquet. Use shared or copy')
+            return frame
         return value
 
     def release(key, value):
-        if policies[key] == 'parquet':
+        nonlocal memory_bytes
+        if key in retained:
+            memory_bytes += retained.pop(key)
+        if key in files:
+            del files[key]
             value.close()
 
     return store, read, release
+
+
+@contextmanager
+def output_cache(release):
+    cache = {}
+    try:
+        yield cache
+    finally:
+        while cache:
+            with suppress(Exception):
+                release(*cache.popitem())
 
 
 def usage_reporter(replies, enabled):
@@ -506,8 +606,11 @@ def main(project, pipeline, partition):
     if any(b.get('language') not in (None, '', 'python', 'sql') for b in blocks.values()):
         external_tools()
     remaining = Counter(parent for _, parents in inputs for parent in parents)
-    archive = artifact_writer(pipeline, partition, blocks, remaining)
-    store, read, release = output_handlers(blocks, archive)
+    memory_bytes = pipeline_setting('PIPELARK_OUTPUT_MEMORY_BYTES', pipeline, int)
+    if memory_bytes is not None and not 0 <= memory_bytes <= sys.maxsize:
+        raise ValueError('Expected nonnegative byte limits in PIPELARK_OUTPUT_MEMORY_BYTES')
+    archive = artifact_writer(pipeline, partition, blocks, remaining, automatic=memory_bytes is not None)
+    store, read, release = output_handlers(blocks, archive, memory_bytes)
     os.chdir(root)
     sys.path[:0] = [str(root), str(root.parent)]
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
@@ -515,10 +618,9 @@ def main(project, pipeline, partition):
         variables.pop('pipelark_scheduled_minute', None)
     if '__pipelark_trigger' in variables:
         raise ValueError('Saved triggers require the Mage runtime')
-    with sql_sessions() as sessions:
+    with sql_sessions() as sessions, output_cache(release) as cache:
         runners = {key: prepare_block(root, blocks[key], toolchains, parents, sessions)
                    for key, parents in inputs}
-        cache = {}
         context = variables.get('context', {})
         print('ready', file=replies, flush=True)
         for key, parents in inputs:
@@ -533,13 +635,13 @@ def main(project, pipeline, partition):
                               context=context, retry={'attempts': 1})
             try:
                 value = runners[key]([read(p, cache[p]) for p in parents], kwargs)
-                if remaining[key]:
-                    cache[key] = store(key, value)
-                del value
                 for parent in parents:
                     remaining[parent] -= 1
                     if not remaining[parent]:
                         release(parent, cache.pop(parent))
+                if remaining[key]:
+                    cache[key] = store(key, value)
+                del value
             finally:
                 report('after')
             print('done', file=replies, flush=True)

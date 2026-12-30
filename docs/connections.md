@@ -113,8 +113,8 @@ export PIPELARK_CONNECTIONS='{
 }'
 ```
 
-The native worker connects on first use and closes the session at the end of
-the run, including when a later block fails. Each alias has its own session,
+The native worker connects on first use and by default closes the session at
+the end of the run, including when a later block fails. Each alias has its own session,
 even if two aliases point to the same database. Concurrent runs use separate
 workers. Allow one open connection per reused alias per active run.
 
@@ -125,12 +125,72 @@ If a query or commit fails, the worker attempts a rollback, discards the
 connection and stops. It never replays the SQL. If the connection drops
 during a commit, check the database before retrying the run.
 
-### Rotating a mounted database password
+## Pool connections across runs in a persistent Python host
+
+The CLI, Studio and SSH executors start a new Python worker per run. Keeping
+the controller online does not keep those connections alive. Pooling only
+helps a host that keeps the same Python process and SQL module loaded for
+multiple runs in one trusted workspace.
+
+Keep `"reuse": true` on the selected PostgreSQL or MySQL aliases and set
+the process-wide idle limit before starting that host.
+
+```sh
+export PIPELARK_SQL_POOL_SIZE=4
+```
+
+The default is `0` (disabled). Values from `1` to `64` cap **idle** connections
+across all aliases. Budget separately for one connection per active run per
+reused alias. Concurrent runs never borrow the same connection at once.
+The pool keeps at most one idle session per working directory, project ID
+(`PIPELARK_PROJECT_ID`) and alias. It evicts the oldest returns first.
+After 60 seconds idle or 15 minutes from opening, a session is ineligible
+for reuse. Cleanup runs on pool activity. No timer interrupts active blocks
+or closes sockets while the host is inactive.
+
+Run the host from the workspace root. Resolve secrets and prepare blocks
+again inside a new `sql_sessions()` context for each run. Let errors propagate
+out of the context so a failed run closes its connections. For example,
+the host can prepare a single SQL block per run like this.
+
+```python
+from sql_blocks import prepare_sql, sql_sessions
+
+def run_block(path, block, inputs, variables):
+    with sql_sessions() as sessions:
+        execute = prepare_sql(path, block, sessions)
+        return execute(inputs, variables)
+```
+
+On successful return, PostgreSQL runs
+[`DISCARD ALL`](https://www.postgresql.org/docs/current/sql-discard.html)
+outside a transaction. The pool disables Psycopg's
+[automatic preparation](https://www.psycopg.org/psycopg3/docs/advanced/prepare.html).
+MySQL uses [`COM_RESET_CONNECTION`](https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_reset_connection.html)
+and restores the character set, default roles, database and transaction mode.
+Use MySQL 8 with PyMySQL. If the server or driver lacks the required reset
+operations, the worker closes that connection. A failed reset never replays
+a committed block.
+
+Before the first block for an alias, the pool checks a matching idle
+connection with `SELECT 1` or a MySQL ping with reconnect disabled. A failed
+check opens a fresh connection before user SQL starts. Once the worker sends
+the block statement, it never retries the statement or commit.
+
+## Rotating a mounted database password
 
 With native SQL blocks, each new worker reads the file mapped by
 `PIPELARK_SECRET_FILES`. Keep the alias and path stable. Replace the file
 atomically and verify a new connection from the executor. Changing the
 password while a run is active can leave its existing session able to write.
+
+In a persistent host, refresh the resolved environment between runs. The
+startup secret loader reads mounted files only once. The pool compares the
+driver, resolved connection value, alias map and, for PostgreSQL, `PG*`
+environment settings before reuse. A mismatch discards the old connection.
+Changes inside a CA file, service file or password file at an unchanged
+path can go undetected. Drain active runs and call
+`sql_blocks.close_sql_pool()` or restart the host after such changes.
 
 For immediate revocation, pause new starts, isolate the previous writer
 and verify that its database sessions and outstanding jobs have stopped.

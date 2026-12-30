@@ -1,11 +1,15 @@
-"""Prepare native SQL blocks without opening database connections."""
+"""Prepare native SQL blocks and manage their run-scoped connections."""
 
+import atexit
+from collections import namedtuple
 from contextlib import contextmanager, suppress
 from functools import lru_cache, partial
 import json
 import math
 import os
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 
 
 @lru_cache(maxsize=1)
@@ -61,16 +65,139 @@ def _sql_closing(resource):
         resource.close()
 
 
+_IdleSQL = namedtuple('_IdleSQL', 'identity opened returned connection')
+_SQL_MAX_AGE = 15 * 60
+_sql_idle = {}
+_sql_lock = Lock()
+_sql_pid = os.getpid()
+
+
+def _sql_close(connection):
+    with suppress(Exception):
+        connection.close()
+
+
+def _sql_expired(item, now):
+    return now - item.returned >= 60 or now - item.opened >= _SQL_MAX_AGE
+
+
+def _sql_store(limit, key=None, item=None):
+    retired = []
+    with _sql_lock:
+        now = monotonic()
+        for slot, old in list(_sql_idle.items()):
+            if slot == key or _sql_expired(old, now):
+                retired.append(_sql_idle.pop(slot))
+        if item is not None:
+            _sql_idle[key] = item
+        while len(_sql_idle) > limit:
+            retired.append(_sql_idle.pop(next(iter(_sql_idle))))
+    for old in retired:
+        _sql_close(old.connection)
+
+
+@atexit.register
+def close_sql_pool():
+    """Drain idle connections in the owning process."""
+    if os.getpid() == _sql_pid:
+        _sql_store(0)
+
+
+def _sql_reset(driver, connection):
+    if driver == 'postgresql':
+        connection.autocommit = True
+        connection.execute('DISCARD ALL').close()
+    else:
+        # PyMySQL has no public COM_RESET_CONNECTION method. Require an OK packet.
+        connection._execute_command(0x1f, b'')
+        connection._read_ok_packet()
+        connection.set_character_set(connection.charset)
+        with _sql_closing(connection.cursor()) as cursor:
+            cursor.execute('SET ROLE DEFAULT')
+        connection.select_db(connection.db)
+        connection.autocommit(False)
+
+
+def _sql_ping(driver, connection):
+    if driver == 'postgresql':
+        # Keep autocommit on through the probe so it leaves no open transaction.
+        connection.execute('SELECT 1').close()
+        connection.autocommit = False
+    else:
+        connection.ping(reconnect=False)
+
+
+class _PooledSessions(dict):
+    def __init__(self, limit):
+        self.limit = limit
+        self.scope = (os.getcwd(), os.environ.get('PIPELARK_PROJECT_ID'))
+        self.leases = {}
+
+    def acquire(self, alias, driver, value, connect):
+        from hashlib import sha256
+
+        pg = []
+        if driver == 'postgresql':
+            pg = sorted((k, v) for k, v in os.environ.items() if k.startswith('PG'))
+        settings = (driver, value, os.environ.get('PIPELARK_CONNECTIONS'), pg)
+        identity = sha256(json.dumps(settings).encode()).digest()
+        key = (self.scope, alias)
+        with _sql_lock:
+            old = _sql_idle.pop(key, None)
+        if old is not None:
+            if old.identity == identity and not _sql_expired(old, monotonic()):
+                with suppress(Exception):
+                    _sql_ping(driver, old.connection)
+                    self.leases[alias] = (driver, identity, old.opened)
+                    return old.connection
+            _sql_close(old.connection)
+
+        connection = connect()
+        try:
+            if driver == 'postgresql':
+                # DISCARD ALL removes the server's prepared statements.
+                connection.prepare_threshold = None
+        except BaseException:
+            _sql_close(connection)
+            raise
+        self.leases[alias] = (driver, identity, monotonic())
+        return connection
+
+    def release(self, alias, connection):
+        try:
+            driver, identity, opened = self.leases[alias]
+            if monotonic() - opened >= _SQL_MAX_AGE:
+                return _sql_close(connection)
+            _sql_reset(driver, connection)
+        except Exception:
+            return _sql_close(connection)
+        item = _IdleSQL(identity, opened, monotonic(), connection)
+        _sql_store(self.limit, (self.scope, alias), item)
+
+
 @contextmanager
 def sql_sessions():
-    sessions = {}
+    size = os.environ.get('PIPELARK_SQL_POOL_SIZE', '0')
+    if not size.isascii() or not size.isdigit() or len(size) > 2 or int(size) > 64:
+        raise ValueError('Expected PIPELARK_SQL_POOL_SIZE between 0 and 64')
+    limit = int(size)
+    if os.getpid() != _sql_pid:
+        # A forked child must not use or close its parent's sockets.
+        limit = 0
+    elif limit or _sql_idle:
+        _sql_store(limit)
+    sessions = _PooledSessions(limit) if limit else {}
+    completed = False
     try:
         yield sessions
+        completed = True
     finally:
         while sessions:
-            _, connection = sessions.popitem()
-            with suppress(Exception):
-                connection.close()
+            alias, connection = sessions.popitem()
+            if completed and limit:
+                sessions.release(alias, connection)
+            else:
+                _sql_close(connection)
 
 
 def _sql_execute(connect, statement, params, *, sessions=None, alias=None):
@@ -89,8 +216,7 @@ def _sql_execute(connect, statement, params, *, sessions=None, alias=None):
     except BaseException:
         with suppress(Exception):
             connection.rollback()
-        with suppress(Exception):
-            connection.close()
+        _sql_close(connection)
         raise
     if reuse:
         sessions[alias] = connection
@@ -230,6 +356,8 @@ def _sql_runner(driver, value, statement, sessions=None, alias=None, *, require_
                 return _sql_rows(list(result.keys()), result)
         return run
 
+    if alias is not None and isinstance(sessions, _PooledSessions):
+        connect = partial(sessions.acquire, alias, driver, value, connect)
     return partial(_sql_execute, connect, statement, sessions=sessions, alias=alias)
 
 

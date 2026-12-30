@@ -9,6 +9,9 @@ Pipelark uses local history until you set `PIPELARK_PG_SERVICE`. Set it for
 both the process that runs pipelines and the agent that reads their history.
 Switching backends does not copy existing events.
 
+For intermediate block data, see [automatic block transfers](#automatic-block-transfers).
+This worker setting is independent of the history backend.
+
 ## Start PostgreSQL
 
 Use Docker Compose 2.23.1 or newer for
@@ -130,6 +133,71 @@ database login can read events across projects.
 By default `history` returns the latest 50 **events** by descending ID. Start and
 terminal events for one run share a partition. PostgreSQL keeps older rows
 unless you enable [per-project cleanup](history.md). Back up the table separately.
+
+## Automatic block transfers
+
+To give `daily_sales` a 64 MiB budget for intermediate tables, install pandas
+and PyArrow in the native worker's `PIPELARK_PYTHON` environment. Set the
+following on each worker before starting `serve` or `run`.
+
+```sh
+export PIPELARK_OUTPUT_MEMORY_BYTES='{"daily_sales":67108864}'
+```
+
+Use a JSON map of pipeline IDs to nonnegative integer byte counts. Zero
+requests Parquet for every eligible table. Omitted pipelines keep the
+existing defaults. Explicit [output policies](languages.md#python-output-policies)
+always take precedence. Leave `pipelark_output` unset on automatic producers.
+The plan still shows the static default. Only the worker knows the result size.
+Upgrade all workers first. Older workers ignore the budget. The isolated
+`local` command clears inherited settings. SSH workers need their own
+environment.
+
+1. Each run shares one budget across live automatic outputs. The worker
+   estimates a DataFrame with pandas deep memory usage, including its index.
+   For records it counts the list, dictionaries and non-null values. A table
+   that fits stays in memory as one shared object. Treat inputs as read-only.
+2. A table that exceeds the remaining budget goes to one temporary Parquet
+   file. Ten consumers reuse that file and each reads a fresh value. Use a
+   private `TMPDIR` with enough space for simultaneous files.
+3. After the last direct consumer the worker releases the budget or closes
+   the file before storing the next output. Failure also closes open files.
+   Terminal outputs are never cached.
+
+**Supported values.** A pandas DataFrame comes back as a DataFrame. For
+automatic Parquet, use unique string column names and a flat index. Object
+columns and object indexes may contain text or bytes of one kind plus
+`None`. Nested fields and changes to the frame shape, column types or index
+type stop the run. Choose `shared` or `copy` for other Python objects.
+
+SQL and other blocks can pass nonempty lists of dictionaries with the same
+ordered string keys. Each column can contain `None` and one of text, bytes,
+signed 64-bit integers, floats or booleans. These return as lists of
+dictionaries, including single-row SQL results. Other values, including
+empty lists and records with mixed or nested types, stay shared outside
+the budget. Explicit policies, working memory during a block, retained user
+references and conversion buffers also fall outside it. Allow headroom for
+the largest input and for concurrent runs.
+
+### Archive selected tables
+
+Use the existing [S3 or R2 settings](languages.md#keep-selected-intermediate-outputs-in-s3-or-r2)
+for the same pipeline. For example, with the budget above and a bucket
+configured for seven-day expiration, select only `normalize`.
+
+```sh
+export PIPELARK_S3_ARTIFACTS='{"daily_sales":{"bucket":"private-example","region":"us-west-2","days":7,"max_bytes":104857600,"blocks":["normalize"]}}'
+```
+
+Selection forces Parquet even for a small table. The worker uploads the
+same file once with a conditional write. Consumers read it locally.
+Unlisted outputs stay local. An unsupported selected value, a size violation
+or an unconfirmed upload fails the run. Bucket lifecycle rules expire the
+remote object even if a later block fails. The worker never deletes it.
+
+To roll back, remove automatic producers from the archive selection first
+or give compatible Python DataFrames an explicit `parquet` policy. Remove
+the pipeline from `PIPELARK_OUTPUT_MEMORY_BYTES` and restart the workers.
 
 ## Optional services
 
