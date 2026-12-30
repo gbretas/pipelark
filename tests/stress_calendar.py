@@ -68,6 +68,18 @@ with TemporaryDirectory() as tmp:
         assert len(restored) == 2 and restored[0]['partition'] == events[0]['partition']
         assert all(e['started_ms'] is None and e['schedule_elapsed_ms'] is None
                    and e['schedule_delay_ms'] is None and e['worker_usage'] is None for e in restored)
+    with server(home, 'write', restore=True, config=dict(config, PIPELARK_HISTORY_MAX_EVENTS='1')) as (cli, mcp, _):
+        cli('pipelines.create', 'other')
+        mcp('runs.start', 'other')
+        wait(lambda: cli('runs.status', 'other').get('state') == 'completed')
+        remaining = cli('runs.history')['events']
+        assert len(remaining) == 1 and remaining[0]['pipeline'] == 'other'
+    state.write_bytes(snapshot)
+    with server(home, 'write', restore=True, config=config) as (cli, mcp, bridge):
+        wait(lambda: mcp('schedules.get', pipeline)['queue']['review_minute'] == minute)
+        bridge('runs.start', pipeline, fail=True)
+        assert cli('runs.history')['events'] == remaining
+    print('PASS queue-only restore after retention removed both scheduled events')
     print('PASS legacy history preserves replay protection without inventing timings')
     print('PASS restored schedule held and released without a second partition')
     print('PASS calendar validation, cross-client persistence, skipped day and restart catch-up')

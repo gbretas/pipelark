@@ -13,7 +13,10 @@ timings. Parameters, outputs and logs stay out of history.
 
 Use integers from 1 to 100000. Leave a variable unset for its default.
 Invalid retention settings stop `serve` and `run` before dispatch. A remote worker leaves history to its controller. An invalid read limit fails the CLI query. History write errors
-go to stderr and do not stop a pipeline.
+go to stderr. Manual runs can continue. Scheduled runs require a confirmed
+start record and hold the minute for review after an unconfirmed terminal
+write. Keep the [schedule directory](teams.md#reconcile-a-delayed-start)
+when trimming or restoring history.
 
 ## Read more events
 

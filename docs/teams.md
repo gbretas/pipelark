@@ -322,9 +322,17 @@ lock with Studio. They do not consume queued minutes or inherit team
 permissions. Without that shared file and working filesystem locks, the
 CLI cannot see the hold. Coordinate independent writers separately.
 
-The startup check covers the 24-hour catch-up window. A missing file counts as
-empty history. Expired events, a different workspace identity or restoring
-both history and queue from an old backup can hide a previous write.
+Before launching a scheduled worker, the scheduler also records the minute
+in a private `.pipelark-minutes-<pipeline>` file next to the schedule. This
+survives history cleanup and replacement of the schedule JSON alone. On
+each admission it trims minutes outside the 24-hour catch-up window. A
+repeat, an unreadable record or a failed save keeps the minute on hold.
+A record means the worker could have started. Verify the actual delivery.
+
+Back up the entire schedule directory, including hidden files. Preserve
+newer minute files when restoring an older queue. A missing file counts as
+empty. Older releases did not record minutes separately. Restoring both
+the schedule directory and history to a point before a write can hide it.
 Restore with the scheduler stopped and reconcile against the destination
 in recovery mode before resuming. Keep destination-side duplicate protection.
 

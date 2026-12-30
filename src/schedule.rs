@@ -330,6 +330,29 @@ impl Store {
         );
         lock_file(&path.with_file_name(format!(".pipelark-run-{id}")), false)
     }
+    // Called under the pipeline lock before launching a scheduled worker.
+    // History retention can remove both events while the minute is still eligible.
+    pub fn claim_minute(&self, id: &str, minute: i64) -> Result<()> {
+        let path = self.path.with_file_name(format!(".pipelark-minutes-{id}"));
+        let mut minutes: Vec<i64> = if crate::history::private_file_exists(&path)? {
+            serde_json::from_slice(&fs::read(&path)?)?
+        } else {
+            Vec::new()
+        };
+        ensure!(
+            !minutes.contains(&minute),
+            "Scheduled minute already claimed"
+        );
+        let cutoff = now_seconds() / 60 - WINDOW_MINUTES;
+        minutes.retain(|&m| m > cutoff);
+        minutes.push(minute);
+        let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
+        file.write_all(&serde_json::to_vec(&minutes)?)?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        self.directory.sync_all()?;
+        Ok(())
+    }
     fn save(&self, state: &mut ScheduleState) -> Result<()> {
         state.unsaved = true;
         let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
@@ -492,6 +515,10 @@ impl Store {
         .status();
         let mut state = self.state.lock().unwrap();
         let q = &mut state.entries.get_mut(id).unwrap().queue;
+        if status == StatusCode::PRECONDITION_FAILED {
+            // Keep the hold persisted before admission, including on a storage error.
+            return Ok(());
+        }
         if status != StatusCode::ACCEPTED {
             q.last_uncertain = None;
         }
