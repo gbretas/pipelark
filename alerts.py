@@ -98,7 +98,7 @@ def send_sms(config, _subject, body):
 
 def deliver(event):
     state, seconds = event["state"], event["stall_seconds"]
-    if state not in ("failed", "stalled", "unknown"):
+    if state not in ("failed", "stalled", "unknown", "cancelled"):
         raise ValueError
     if type(seconds) is not int or not 1 <= seconds <= 604800:
         raise ValueError

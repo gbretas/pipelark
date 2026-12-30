@@ -95,7 +95,7 @@ fn actions() -> Vec<&'static str> {
         "connections.check requires alias to open one connection for SELECT 1 on the controller",
         "alerts.get shows delivery channels, queue counts and exhausted alerts",
         "alerts.retry requires input {id} from alerts.get queue.exhausted. Retry only after checking provider acceptance. May duplicate a notification. Does not run the pipeline.",
-        "alerts.set requires input {stall_seconds,email?,phone?} for configured channels",
+        "alerts.set requires input {stall_seconds,email?,phone?,notify_cancelled?} for configured channels",
         "ssh.list shows public keys and workers",
         "ssh.generate requires input {name} for a new Ed25519 key",
         "ssh.register requires input {name,key,host,user,port,project,host_key} with verified public host key",

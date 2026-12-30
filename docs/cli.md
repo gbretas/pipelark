@@ -91,7 +91,7 @@ only on the command line. Keep secrets out of parameters and settings.
 | `connections.check` | `{"alias":"warehouse"}` for a [fixed connectivity check](connections.md#check-connectivity-from-studio) |
 | `alerts.get`, `ssh.list` | None |
 | `alerts.retry` | `input` with an exhausted alert `id` from `alerts.get`. Check provider receipts before retrying. |
-| `alerts.set` | `input` with `stall_seconds` and the `email` or `phone` for each configured [alert channel](alerts.md) |
+| `alerts.set` | `input` with `stall_seconds` plus optional `notify_cancelled` and the `email` or `phone` for each configured [alert channel](alerts.md) |
 | `ssh.generate` | `{"input":{"name":"sales-controller"}}` |
 | `ssh.register` | `input` with `name`, `key`, `host`, `user`, numeric `port`, `project` and the [verified host public key](ssh-keys.md#register-a-worker) in `host_key` |
 | `git.sync` | None. Updates the configured checkout. |
