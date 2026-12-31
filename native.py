@@ -3,7 +3,7 @@
 import ast
 import builtins
 from collections import Counter
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from functools import cache, partial
 import inspect
 import json
@@ -104,8 +104,15 @@ def compile_python(path, block, tree):
     return compile(ast.fix_missing_locations(BindMageImports().visit(tree)), str(path), 'exec')
 
 
-def prepare_python(path, block, parents, root):
-    code = compile_python(path, block, parse_python(path))
+def prepare_python(path, block, parents, root, sources=None):
+    if sources is None:
+        tree = parse_python(path)
+    else:
+        from hashlib import sha256
+        source = path.read_bytes()
+        sources[block['uuid']] = sha256(source).hexdigest()
+        tree = ast.parse(source.decode('utf-8'), filename=str(path))
+    code = compile_python(path, block, tree)
     return partial(execute_python, block, path, code, parents, root)
 
 
@@ -211,7 +218,7 @@ def execute_external(root, path, language, tool, inputs, variables):
         raise ValueError(f'{path.name} must write one JSON value to stdout. Log to stderr.') from None
 
 
-def prepare_block(root, block, toolchains, parents, sessions=None):
+def prepare_block(root, block, toolchains, parents, sessions=None, sources=None):
     kind, uuid = block['type'], block['uuid']
     language = block.get('language') or 'python'
     if language not in LANGUAGES:
@@ -225,7 +232,7 @@ def prepare_block(root, block, toolchains, parents, sessions=None):
                             or '/' in uuid or '\\' in uuid))):
         raise ValueError(f'Expected a readable local block file at {folder}/{uuid}.{extension}')
     if language == 'python':
-        return prepare_python(path, block, parents, root)
+        return prepare_python(path, block, parents, root, sources)
     if language == 'sql':
         return prepare_sql(path, block, sessions)
     if language in ('go', 'rust') and language in toolchains:
@@ -334,7 +341,7 @@ def pipeline_setting(name, pipeline, expected):
         raise ValueError(f'Check {name} JSON and duplicate keys') from None
 
 
-def artifact_writer(pipeline, partition, blocks, remaining, *, automatic=False):
+def artifact_writer(pipeline, partition, blocks, remaining, *, automatic=False, checkpoint=False):
     def take_secret(name):
         globals().get('_pipelark_secrets', {}).pop(name, None)
         return os.environ.pop(name, None)
@@ -346,6 +353,8 @@ def artifact_writer(pipeline, partition, blocks, remaining, *, automatic=False):
     r2 = pipeline_setting('PIPELARK_R2_ARTIFACTS', pipeline, dict)
     if s3 is None and r2 is None:
         return None
+    if checkpoint:
+        raise ValueError('Checkpoints cannot be combined with artifact uploads')
     if s3 is not None and r2 is not None:
         raise ValueError('Select only one artifact store per pipeline')
     import re
@@ -572,6 +581,143 @@ def output_cache(release):
                 release(*cache.popitem())
 
 
+def checkpoint_values(value, seen):
+    if type(value) in (str, int, float, bool, type(None)):
+        return
+    if type(value) not in (list, dict) or (type(value) is dict and any(type(k) is not str for k in value)):
+        raise ValueError('Checkpoints require plain JSON values with string keys')
+    if id(value) in seen:
+        raise ValueError('Checkpoints cannot preserve shared or cyclic containers')
+    seen.add(id(value))
+    items = value.values() if type(value) is dict else value
+    for item in items:
+        checkpoint_values(item, seen)
+
+
+@contextmanager
+def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks, sources, variables, cache):
+    import fcntl
+    from hashlib import sha256
+    import re
+    import stat
+    from tempfile import NamedTemporaryFile
+
+    batch = spec.get('batch')
+    resume = spec.get('resume')
+    retry = spec.get('retry_after_review')
+    if (spec.keys() - {'directory', 'batch', 'resume', 'retry_after_review'}
+            or not isinstance(spec.get('directory'), str) or not isinstance(batch, str)
+            or not re.fullmatch(r'[\w-]{1,80}', batch) or not re.fullmatch(r'[\w-]+', pipeline)
+            or ('resume' in spec and (not isinstance(resume, str) or not resume or resume == partition))
+            or ('retry_after_review' in spec and (not resume or not isinstance(retry, str) or not retry))):
+        raise ValueError('Check PIPELARK_CHECKPOINTS directory, batch, resume and retry_after_review')
+    if 'PIPELARK_GIT_BRANCH' in os.environ and not revision:
+        raise ValueError('Git checkpoints require a controller that sends the run revision')
+
+    directory = Path(spec['directory'])
+    if not directory.is_absolute() or directory.is_symlink():
+        raise ValueError('Use an absolute, non-symlink checkpoint directory')
+    directory = directory.resolve(strict=True)
+    if directory.is_relative_to(root) or any((p / '.git').exists() for p in (directory, *directory.parents)):
+        raise ValueError('Keep checkpoints outside the project and Git checkouts')
+
+    def private(info):
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError('Use private checkpoint storage owned by the worker')
+
+    def encode(data):
+        return json.dumps(data, allow_nan=False, separators=(',', ':')).encode()
+
+    def digest(data):
+        return sha256(encode(data)).hexdigest()
+
+    metadata = [root / 'metadata.yaml', root / 'pipelines' / pipeline / 'metadata.yaml']
+    identity = digest([pipeline, batch, os.environ.get('PIPELARK_PROJECT_ID'),
+                       os.environ.get('PIPELARK_ENVIRONMENT'), revision or str(root),
+                       [sha256(path.read_bytes()).hexdigest() for path in metadata],
+                       inputs, [blocks[key] for key, _ in inputs], sources, variables])
+    fixed = {key: value for key, value in variables.items() if key != 'context'}
+    original = digest(fixed)
+    folder = directory / f'{pipeline}.{batch}'
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(directory, flags)
+    try:
+        private(os.fstat(parent))
+        if not resume:
+            try:
+                folder.mkdir(mode=0o700)
+            except FileExistsError:
+                raise ValueError('Checkpoint batch already exists. Review it before resuming') from None
+            os.fsync(parent)
+    finally:
+        os.close(parent)
+
+    path = folder / 'state.json'
+    limit = 64 * 1024 * 1024
+    fd = os.open(folder, flags)
+    try:
+        private(os.fstat(fd))
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        completed, context = 0, variables.get('context', {})
+        if resume:
+            info = path.lstat()
+            private(info)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                raise ValueError('Expected a regular checkpoint file of at most 64 MiB')
+            state = json.loads(path.read_bytes(), parse_float=finite_float, parse_constant=finite_float)
+            if not isinstance(state, dict) or state.get('version') != 1:
+                raise ValueError('Unknown checkpoint format')
+            checksum = state.pop('sha256', None)
+            if checksum != digest(state):
+                raise ValueError('Invalid checkpoint checksum')
+            if state['identity'] != identity or state['partition'] != resume:
+                raise ValueError('Checkpoint revision, inputs or previous partition changed')
+            completed, pending = state['completed'], state['pending']
+            if type(completed) is not int or not 0 <= completed < len(inputs):
+                raise ValueError('Checkpoint is complete or has an invalid position')
+            if pending is not None and pending != inputs[completed][0]:
+                raise ValueError('Invalid pending checkpoint block')
+            if pending is None and retry is not None:
+                raise ValueError('Omit retry_after_review at a clean block boundary')
+            if pending != retry:
+                raise ValueError(f'Reconcile unconfirmed block {pending!r} before setting retry_after_review')
+            needed = {parent for _, parents in inputs[completed:] for parent in parents}
+            live = {key for key, _ in inputs[:completed] if key in needed}
+            if type(state['cache']) is not dict or state['cache'].keys() != live:
+                raise ValueError('Checkpoint does not contain the required upstream outputs')
+            cache.update(state['cache'])
+            context = state['context']
+            print(f'Restored {completed} completed blocks from {resume}', file=sys.stderr)
+
+        def save(position, pending):
+            final = position == len(inputs)
+            state = dict(version=1, identity=identity, partition=partition, completed=position, pending=pending,
+                         cache=cache, context=None if final else context)
+            if not final:
+                checkpoint_values([fixed, cache, context], set())
+                if digest(fixed) != original:
+                    raise ValueError('Checkpointed blocks must keep variables immutable outside context')
+            state['sha256'] = digest(state)
+            data = encode(state)
+            if len(data) > limit:
+                raise ValueError('Checkpoint exceeds 64 MiB')
+            with NamedTemporaryFile(dir=folder, delete=False) as tmp:
+                try:
+                    tmp.write(data)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                    os.replace(tmp.name, path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+            os.fsync(fd)
+
+        if not resume:
+            save(0, None)
+        yield completed, context, save
+    finally:
+        os.close(fd)
+
+
 def usage_reporter(replies, enabled):
     if enabled != '1' or sys.platform not in ('linux', 'darwin'):
         return lambda phase: None
@@ -602,30 +748,50 @@ def main(project, pipeline, partition):
     root = Path(project).resolve()
     overrides, inputs, defaults, blocks, toolchains = json.loads(commands.readline())
     report = usage_reporter(replies, toolchains.pop('__worker_usage', None))
-    # Resolve standard library tools before adding project modules to the import path.
-    if any(b.get('language') not in (None, '', 'python', 'sql') for b in blocks.values()):
-        external_tools()
+    revision = toolchains.pop('__revision', None)
+    spec = pipeline_setting('PIPELARK_CHECKPOINTS', pipeline, dict)
     remaining = Counter(parent for _, parents in inputs for parent in parents)
     memory_bytes = pipeline_setting('PIPELARK_OUTPUT_MEMORY_BYTES', pipeline, int)
     if memory_bytes is not None and not 0 <= memory_bytes <= sys.maxsize:
         raise ValueError('Expected nonnegative byte limits in PIPELARK_OUTPUT_MEMORY_BYTES')
-    archive = artifact_writer(pipeline, partition, blocks, remaining, automatic=memory_bytes is not None)
+    if spec is not None:
+        if 'pipelark_scheduled_minute' in overrides:
+            raise ValueError('Checkpoints require manual runs')
+        if memory_bytes is not None or any((b.get('language') or 'python') != 'python'
+                                           or b.get('pipelark_output') == 'parquet' for b in blocks.values()):
+            raise ValueError('Checkpoints require Python blocks with shared or copy outputs')
+    # Resolve standard library tools before adding project modules to the import path.
+    if any(b.get('language') not in (None, '', 'python', 'sql') for b in blocks.values()):
+        external_tools()
+    archive = artifact_writer(pipeline, partition, blocks, remaining, automatic=memory_bytes is not None,
+                              checkpoint=spec is not None)
     store, read, release = output_handlers(blocks, archive, memory_bytes)
-    os.chdir(root)
-    sys.path[:0] = [str(root), str(root.parent)]
+    if spec is None:
+        os.chdir(root)
+        sys.path[:0] = [str(root), str(root.parent)]
     variables = {**(defaults or {}), **json.loads(os.environ.pop('PIPELARK_VARIABLES', '{}')), **overrides}
     if 'pipelark_scheduled_minute' not in overrides:
         variables.pop('pipelark_scheduled_minute', None)
     if '__pipelark_trigger' in variables:
         raise ValueError('Saved triggers require the Mage runtime')
-    with sql_sessions() as sessions, output_cache(release) as cache:
-        runners = {key: prepare_block(root, blocks[key], toolchains, parents, sessions)
+    with sql_sessions() as sessions, output_cache(release) as cache, ExitStack() as stack:
+        sources = {} if spec is not None else None
+        runners = {key: prepare_block(root, blocks[key], toolchains, parents, sessions, sources)
                    for key, parents in inputs}
-        context = variables.get('context', {})
+        completed, context, save = 0, variables.get('context', {}), None
+        if spec is not None:
+            completed, context, save = stack.enter_context(checkpoint_session(
+                spec, root, pipeline, partition, revision, inputs, blocks, sources, variables, cache))
+            os.chdir(root)
+            sys.path[:0] = [str(root), str(root.parent)]
         print('ready', file=replies, flush=True)
-        for key, parents in inputs:
+        for position, (key, parents) in enumerate(inputs):
             if json.loads(commands.readline()) != key:
                 raise ValueError('Block order changed')
+            if position < completed:
+                remaining.subtract(parents)
+                print('done', file=replies, flush=True)
+                continue
             report('before')
             print(1, file=replies, flush=True)
             kwargs = variables
@@ -634,6 +800,9 @@ def main(project, pipeline, partition):
                               execution_partition=partition, configuration=blocks[key].get('configuration') or {},
                               context=context, retry={'attempts': 1})
             try:
+                if save:
+                    # A lost reply, timeout or failed output save can follow a committed write.
+                    save(position, key)
                 value = runners[key]([read(p, cache[p]) for p in parents], kwargs)
                 for parent in parents:
                     remaining[parent] -= 1
@@ -642,6 +811,8 @@ def main(project, pipeline, partition):
                 if remaining[key]:
                     cache[key] = store(key, value)
                 del value
+                if save:
+                    save(position + 1, None)
             finally:
                 report('after')
             print('done', file=replies, flush=True)

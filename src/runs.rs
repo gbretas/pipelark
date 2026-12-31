@@ -326,7 +326,12 @@ pub fn admit(
                     run.message = format!("Running {id} · {block} · attempt {attempt}");
                 }
                 BlockEvent::Completed => {
-                    run.finish_stage(duration);
+                    if run.stage_start_ms.is_none() {
+                        // Restored blocks complete without a fresh attempt.
+                        run.stage_ms.push(0);
+                    } else {
+                        run.finish_stage(duration);
+                    }
                     run.completed += 1;
                     run.message = format!("Completed {block}");
                 }
