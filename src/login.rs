@@ -1,6 +1,8 @@
-use crate::auth::{allowed, csrf, digest, now, origin, random, session};
+use crate::auth::{
+    Unavailable, allowed, checked_session, csrf, digest, now, origin, random, stored,
+};
 use crate::identity_db::{Transaction, read, write};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use axum::{
     Json, Router,
@@ -12,7 +14,10 @@ use axum::{
 use lettre::{Message, SmtpTransport, Transport, transport::smtp::authentication::Credentials};
 use serde::Deserialize;
 use std::{env, time::Duration};
-use tokio::{sync::Semaphore, task::spawn_blocking};
+use tokio::{
+    sync::{Semaphore, SemaphorePermit},
+    task::spawn_blocking,
+};
 
 const LOGIN: &str = include_str!("login.html");
 const COOKIE: &str = "__Host-pipelark";
@@ -114,7 +119,8 @@ struct Login {
     value: String,
 }
 
-fn authenticate(body: Login) -> Result<String> {
+// None means refused. An error always means the service failed, never the credential.
+fn authenticate(body: Login) -> Result<Option<String>> {
     let email = body.email;
     let eligible = allowed(&email);
     let key = if eligible {
@@ -124,7 +130,9 @@ fn authenticate(body: Login) -> Result<String> {
     };
     // Commit rate limits even if credential verification fails.
     let permitted = write(|tx| Ok(limit(tx, "login", 60, 120)? && limit(tx, &key, 300, 8)?))?;
-    ensure!(permitted, "Too many attempts");
+    if !permitted {
+        return Ok(None);
+    }
     let mut verified = None;
     if body.method == "password" {
         let stored: Option<String> = read(|tx| {
@@ -136,39 +144,36 @@ fn authenticate(body: Login) -> Result<String> {
         })?;
         let Some(hash) = stored else {
             let _ = password_hash(&body.value);
-            return Err(anyhow!("Invalid credentials"));
+            return Ok(None);
         };
-        let phc = PasswordHash::new(&hash).map_err(|_| anyhow!("Invalid credential"))?;
-        ensure!(
+        if !PasswordHash::new(&hash).is_ok_and(|phc| {
             Argon2::default()
                 .verify_password(body.value.as_bytes(), &phc)
-                .is_ok(),
-            "Invalid password"
-        );
+                .is_ok()
+        }) {
+            return Ok(None);
+        }
         verified = Some(hash);
     }
-    ensure!(eligible, "Not permitted");
     write(|tx| {
         tx.lock(&email)?;
-        if let Some(hash) = verified {
-            ensure!(
-                tx.optional(
-                    "SELECT 1 FROM passwords WHERE email=$1 AND hash=$2",
-                    &[&email, &hash],
-                    |_| Ok(())
-                )?
-                .is_some(),
-                "Password changed"
-            );
+        let valid = if let Some(hash) = verified {
+            tx.optional(
+                "SELECT 1 FROM passwords WHERE email=$1 AND hash=$2",
+                &[&email, &hash],
+                |_| Ok(()),
+            )?
+            .is_some()
         } else {
             let hash = digest(&body.value.trim().to_ascii_lowercase());
-            ensure!(
-                tx.execute(
-                    "DELETE FROM login_codes WHERE email=$1 AND hash=$2 AND expires>$3",
-                    &[&email, &hash, &now()]
-                )? == 1,
-                "Invalid code"
-            );
+            tx.execute(
+                "DELETE FROM login_codes WHERE email=$1 AND hash=$2 AND expires>$3",
+                &[&email, &hash, &now()],
+            )? == 1
+        };
+        // Check the allowlist after storage, so an outage looks the same for every address.
+        if !valid || !eligible {
+            return Ok(None);
         }
         let token = random();
         let t = now();
@@ -178,7 +183,7 @@ fn authenticate(body: Login) -> Result<String> {
             &[&digest(&token), &email, &(t + SESSION_SECONDS), &t],
         )?;
         tx.execute("DELETE FROM login_limits WHERE bucket=$1", &[&key])?;
-        Ok(token)
+        Ok(Some(token))
     })
 }
 
@@ -187,12 +192,36 @@ fn cookie(value: &str, ttl: i64) -> Response {
     (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
 }
 
+// Writes without using the address, so the answer cannot reveal who has access.
+fn accepts_codes() -> Result<()> {
+    write(|tx| tx.execute("DELETE FROM login_codes WHERE expires<=$1", &[&now()]))?;
+    Ok(())
+}
+
+async fn work<T: Send + 'static>(
+    permit: SemaphorePermit<'static>,
+    f: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T, Unavailable> {
+    let result = spawn_blocking(move || {
+        let _permit = permit;
+        f()
+    })
+    .await;
+    stored(result.unwrap_or_else(|e| Err(e.into())))
+}
+
 async fn login(h: HeaderMap, Json(mut body): Json<Login>) -> Response {
     if !csrf(&h) {
         return StatusCode::FORBIDDEN.into_response();
     }
     body.email = body.email.trim().to_ascii_lowercase();
     if body.method == "email" {
+        let Ok(permit) = WORK.try_acquire() else {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        };
+        if let Err(e) = work(permit, accepts_codes).await {
+            return e.into_response();
+        }
         if let Ok(permit) = MAIL.try_acquire() {
             spawn_blocking(move || {
                 let _permit = permit;
@@ -206,20 +235,18 @@ async fn login(h: HeaderMap, Json(mut body): Json<Login>) -> Response {
     if !matches!(body.method.as_str(), "code" | "password")
         || body.value.is_empty()
         || body.value.len() > 1024
+        // PostgreSQL rejects NUL in text, which would look like an outage.
+        || body.email.contains('\0')
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let Ok(permit) = WORK.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    match spawn_blocking(move || {
-        let _permit = permit;
-        authenticate(body)
-    })
-    .await
-    {
-        Ok(Ok(token)) => cookie(&token, SESSION_SECONDS),
-        _ => StatusCode::UNAUTHORIZED.into_response(),
+    match work(permit, move || authenticate(body)).await {
+        Ok(Some(token)) => cookie(&token, SESSION_SECONDS),
+        Ok(None) => StatusCode::UNAUTHORIZED.into_response(),
+        Err(e) => e.into_response(),
     }
 }
 
@@ -249,13 +276,13 @@ fn recent(email: &str, hash: &str) -> Result<bool> {
     })
 }
 
-async fn password_page(h: HeaderMap) -> Response {
-    if let (Some(email), Some(hash)) = (session(&h), session_hash(&h))
-        && recent(&email, &hash).unwrap_or(false)
+async fn password_page(h: HeaderMap) -> Result<Response, Unavailable> {
+    if let (Some(email), Some(hash)) = (checked_session(&h)?, session_hash(&h))
+        && stored(recent(&email, &hash))?
     {
-        return Html(LOGIN).into_response();
+        return Ok(Html(LOGIN).into_response());
     }
-    Redirect::to("/auth/login?next=/auth/password").into_response()
+    Ok(Redirect::to("/auth/login?next=/auth/password").into_response())
 }
 
 fn password_hash(password: &str) -> Result<String> {
@@ -272,33 +299,37 @@ struct Password {
     password: String,
 }
 
-async fn change_password(h: HeaderMap, Json(input): Json<Password>) -> StatusCode {
+async fn change_password(
+    h: HeaderMap,
+    Json(input): Json<Password>,
+) -> Result<StatusCode, StatusCode> {
     if !csrf(&h) {
-        return StatusCode::FORBIDDEN;
+        return Err(StatusCode::FORBIDDEN);
     }
-    let (Some(email), Some(hash)) = (session(&h), session_hash(&h)) else {
-        return StatusCode::UNAUTHORIZED;
+    let (Some(email), Some(hash)) = (checked_session(&h)?, session_hash(&h)) else {
+        return Err(StatusCode::UNAUTHORIZED);
     };
     if input.password.chars().count() < 15 || input.password.len() > 1024 {
-        return StatusCode::BAD_REQUEST;
+        return Err(StatusCode::BAD_REQUEST);
     }
     let Ok(permit) = WORK.try_acquire() else {
-        return StatusCode::TOO_MANY_REQUESTS;
+        return Err(StatusCode::TOO_MANY_REQUESTS);
     };
-    let result = spawn_blocking(move || -> Result<()> {
-        let _permit = permit;
-        ensure!(recent(&email, &hash)?, "Sign in again");
+    let changed = work(permit, move || {
+        if !recent(&email, &hash)? {
+            return Ok(false);
+        }
         let phc = password_hash(&input.password)?;
         write(|tx| {
             tx.lock(&email)?;
             let t = now();
-            ensure!(
-                tx.execute(
-                    "DELETE FROM sessions WHERE hash=$1 AND email=$2 AND created>$3 AND expires>$4",
-                    &[&hash, &email, &(t - RECENT), &t],
-                )? == 1,
-                "Sign in again"
-            );
+            if tx.execute(
+                "DELETE FROM sessions WHERE hash=$1 AND email=$2 AND created>$3 AND expires>$4",
+                &[&hash, &email, &(t - RECENT), &t],
+            )? != 1
+            {
+                return Ok(false);
+            }
             tx.execute(
                 "INSERT INTO passwords(email,hash) VALUES ($1,$2)
                  ON CONFLICT(email) DO UPDATE SET hash=excluded.hash",
@@ -306,14 +337,14 @@ async fn change_password(h: HeaderMap, Json(input): Json<Password>) -> StatusCod
             )?;
             tx.execute("DELETE FROM login_codes WHERE email=$1", &[&email])?;
             tx.execute("DELETE FROM sessions WHERE email=$1", &[&email])?;
-            Ok(())
+            Ok(true)
         })
     })
-    .await;
-    if matches!(result, Ok(Ok(()))) {
-        StatusCode::NO_CONTENT
+    .await?;
+    if changed {
+        Ok(StatusCode::NO_CONTENT)
     } else {
-        StatusCode::UNAUTHORIZED
+        Err(StatusCode::UNAUTHORIZED)
     }
 }
 
@@ -322,9 +353,11 @@ async fn logout(h: HeaderMap) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(hash) = session_hash(&h)
-        && write(|tx| tx.execute("DELETE FROM sessions WHERE hash=$1", &[&hash])).is_err()
+        && let Err(e) = stored(write(|tx| {
+            tx.execute("DELETE FROM sessions WHERE hash=$1", &[&hash])
+        }))
     {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        return e.into_response();
     }
     cookie("", 0)
 }

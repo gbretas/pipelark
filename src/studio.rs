@@ -345,6 +345,7 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
             data["mcp_operate"] = json!(operations::operate());
             data["mcp_admin"] = json!(!recovery() && operations::operate() && operations::admin());
             data["mcp_write"] = json!(crate::code_mode::writable());
+            data["preview"] = json!(env::var("PIPELARK_PREVIEW").as_deref() == Ok("1"));
             data["runs_disabled"] = json!(env::var("PIPELARK_DISABLE_RUNS").as_deref() == Ok("1"));
             data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(
@@ -406,13 +407,42 @@ async fn check(access: Option<Extension<Access>>, State((project, _)): State<App
     }
 }
 
-async fn history(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
-    respond(storage::recent(&project.root).await.map(|mut data| {
-        if let Some(Extension(a)) = access {
-            scope(&mut data, &a);
+pub async fn visible_history(
+    project: &Project,
+    access: Option<&Access>,
+) -> Result<serde_json::Value> {
+    match access {
+        Some(a) => storage::recent_for(&project.root, &a.visible_pipelines()).await,
+        None => storage::recent(&project.root).await,
+    }
+}
+
+#[derive(Deserialize)]
+struct HistoryFilter {
+    pipeline: Option<String>,
+}
+async fn history(
+    axum::extract::Query(filter): axum::extract::Query<HistoryFilter>,
+    access: Option<Extension<Access>>,
+    State((project, _)): State<App>,
+) -> Response {
+    respond(
+        match filter.pipeline {
+            Some(id) => {
+                if access.as_ref().is_some_and(|a| !a.0.allows(&id, "view")) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                storage::recent_for(&project.root, &[id]).await
+            }
+            None => visible_history(&project, access.as_ref().map(|a| &a.0)).await,
         }
-        Json(data)
-    }))
+        .map(|mut data| {
+            if let Some(Extension(a)) = access {
+                scope(&mut data, &a);
+            }
+            Json(data)
+        }),
+    )
 }
 
 async fn graph(State((project, _)): State<App>, Path(id): Path<String>) -> Response {
@@ -566,7 +596,12 @@ fn page() -> String {
         .replacen(
             "</script>",
             &format!(
-                "{}\n{}\n{script}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{script}",
+                include_str!("shortcuts.js"),
+                include_str!("palette.js"),
+                include_str!("diagnostics.js"),
+                include_str!("backfill.js"),
+                include_str!("edges.js"),
                 include_str!("lineage.js"),
                 include_str!("costs.js")
             ),
@@ -591,6 +626,7 @@ pub async fn serve(project: Project) -> Result<()> {
         "PIPELARK_MAX_RUNS must be 1 to 64"
     );
     crate::auth::init(&project.root)?;
+    crate::audit::init(&project.root)?;
     ensure!(
         !crate::auth::enabled() || (project.runtime == "native" && bind.ip().is_loopback()),
         "Native authentication requires native runtime behind a local HTTPS proxy"
@@ -619,6 +655,7 @@ pub async fn serve(project: Project) -> Result<()> {
             "Split roles require PIPELARK_EXECUTORS or managed SSH"
         );
     }
+    let drain_limit = runs::drain_limit()?;
     let mut runs = runs::Runs::new(limit);
     runs.schedule =
         crate::schedule::Store::open(&project, if recovery() { "combined" } else { &role })?;
@@ -627,7 +664,13 @@ pub async fn serve(project: Project) -> Result<()> {
         let store = runs.schedule.clone().context("Missing schedule")?;
         crate::outbox::start(&project)?;
         eprintln!("Scheduler ready without HTTP");
-        store.watch(project, runs).await;
+        tokio::select! {
+            _ = store.watch(project, runs.clone()) => {
+                runs.stop_active().await;
+                anyhow::bail!("Scheduler lost leadership. Review unconfirmed runs before retrying")
+            },
+            result = shutdown(&runs, drain_limit) => result?,
+        }
         return Ok(());
     }
     let (user_policy, token_policy) = if crate::auth::enabled() {
@@ -646,12 +689,7 @@ pub async fn serve(project: Project) -> Result<()> {
     } else {
         crate::source::start_watch(&project)?;
         crate::outbox::start(&project)?;
-    }
-    #[cfg(unix)]
-    if role == "combined"
-        && let Some(store) = runs.schedule.clone()
-    {
-        tokio::spawn(store.watch(project.clone(), runs.clone()));
+        crate::backfill::recover(&project).await?;
     }
     let app = Router::new()
         .route(
@@ -665,6 +703,14 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/", get(|| async { Html(page()) }))
         .route("/mcp", post(crate::mcp::http))
         .route("/api/operate", post(operations::http))
+        .route(
+            "/api/edges/{id}",
+            get(crate::edges::read).put(crate::edges::save),
+        )
+        .route(
+            "/api/backfill/{id}",
+            get(crate::backfill::history).post(crate::backfill::request),
+        )
         .route("/api/inspect", get(inspect))
         .route("/api/report/{id}/{report}", get(crate::reports::http))
         .route("/api/check", post(check))
@@ -695,11 +741,16 @@ pub async fn serve(project: Project) -> Result<()> {
     } else {
         app
     };
+    let closing = runs.clone();
     let app = app
-        .with_state((project, runs))
+        .with_state((project.clone(), runs))
         .route_layer(middleware::from_fn_with_state(
-            (token_policy, port),
+            (token_policy.clone(), port),
             protect,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            token_policy,
+            crate::audit::record,
         ));
     let app = if crate::auth::enabled() {
         app.route_layer(middleware::from_fn_with_state(
@@ -712,7 +763,40 @@ pub async fn serve(project: Project) -> Result<()> {
     };
     eprintln!("Pipe Studio ready at http://127.0.0.1:{port}");
     eprintln!("MCP Code Mode at http://127.0.0.1:{port}/mcp");
-    axum::serve(listener, app).await?;
+    // Announce the bound port before recovery notices from the scheduler.
+    #[cfg(unix)]
+    if role == "combined"
+        && let Some(store) = closing.schedule.clone()
+    {
+        tokio::spawn(store.watch(project, closing.clone()));
+    }
+    tokio::select! {
+        result = async { axum::serve(listener, app).await } => result?,
+        result = shutdown(&closing, drain_limit) => result?,
+    }
+    Ok(())
+}
+
+async fn shutdown(runs: &runs::Runs, limit: std::time::Duration) -> Result<()> {
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    #[cfg(not(unix))]
+    let finished = runs.drain(limit).await;
+    #[cfg(unix)]
+    let finished = {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        let mut int = signal(SignalKind::interrupt())?;
+        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+        tokio::select! {
+            done = runs.drain(limit) => done,
+            _ = term.recv() => runs.stop_active().await,
+            _ = int.recv() => runs.stop_active().await,
+        }
+    };
+    if !finished {
+        crate::FORCED_SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
+    }
     Ok(())
 }
 

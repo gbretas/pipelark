@@ -15,7 +15,7 @@ async fn check_base(root: &Path, branch: &str, base: &str) -> Result<()> {
     ensure!(checked == branch, "Expected a literal Git branch name");
     ensure!(
         source::accepted(root, branch).await? == base,
-        "The accepted revision changed. Sync and reload the workspace."
+        "The accepted revision changed, so nothing was published. Keep your draft, sync, then compare it with the latest version."
     );
     let status = output(
         git(root).args([
@@ -27,7 +27,10 @@ async fn check_base(root: &Path, branch: &str, base: &str) -> Result<()> {
         "status",
     )
     .await?;
-    ensure!(status.is_empty(), "Local edits present. Cannot publish.");
+    ensure!(
+        status.is_empty(),
+        "The Git checkout has local edits, so nothing was published. Ask its operator to review git status there."
+    );
     Ok(())
 }
 
@@ -166,6 +169,40 @@ pub async fn create(
     .await
 }
 
+/// A failed push can still have reached origin. Read the branch before reporting a failure.
+async fn confirm_push(root: &Path, target: &str, base: &str, commit: &str) -> Result<()> {
+    let short = &commit[..12];
+    // Stay below the 90 second Studio client limit even after a push timeout.
+    let refs = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        output(git(root).args(["ls-remote", "origin", target]), "push check"),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .with_context(|| {
+        format!(
+            "Git push was not confirmed and origin could not be read. Keep your draft, check Git credentials and network access, then sync and look for commit {short} before publishing again."
+        )
+    })?;
+    let tip = refs
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find_map(|(sha, name)| (name == target).then_some(sha))
+        .context(
+            "The branch is missing on origin. Keep your draft and ask the repository owner to restore it.",
+        )?;
+    ensure!(
+        tip != base,
+        "Origin still has the revision you edited. Keep your draft, check write access, branch protection and Git hooks, then sync and publish again."
+    );
+    ensure!(
+        tip == commit,
+        "Origin has a different commit, so this change was not confirmed. Keep your draft, sync, then compare it with the latest version. Look for commit {short} before publishing again."
+    );
+    Ok(())
+}
+
 async fn publish(
     project: &crate::Project,
     branch: &str,
@@ -250,19 +287,9 @@ async fn publish(
         ]),
         "push",
     )
-    .await
-    .map_err(|err| {
-        if err.is::<tokio::time::error::Elapsed>() {
-            err.context("Git push timed out. Sync to check whether origin accepted the commit.")
-        } else {
-            err.context(
-                "Git push failed. Sync to check for remote changes and verify write access.",
-            )
-        }
-    })?;
-    ensure!(
-        pushed.lines().any(|line| line.starts_with(" \t")),
-        "Git did not report a fast-forward. Sync and reload the workspace."
-    );
+    .await;
+    if !pushed.is_ok_and(|report| report.lines().any(|line| line.starts_with(" \t"))) {
+        confirm_push(root, &target, base, &commit).await?;
+    }
     Ok(commit)
 }

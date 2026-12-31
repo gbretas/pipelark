@@ -55,6 +55,16 @@ Parameters:
     Default: ''
     Description: Split only. Secret name including its six-character suffix. JSON contains private_key and client_public_key.
     AllowedPattern: '(|[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6})'
+  QualitySecretId:
+    Type: String
+    Default: ''
+    Description: Optional secret name including its six-character suffix. The whole secret is the PIPELARK_QUALITY JSON. Redeploy all services after changing it.
+    AllowedPattern: '(|[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6})'
+  DrainSeconds:
+    Type: String
+    Default: '8'
+    Description: Seconds active runs may finish when a task stops. Values above 8 also raise the ECS stop timeout, up to the Fargate maximum of 120.
+    AllowedValues: ['8', '60', '110']
 
 Rules:
   RequireSplitInputs:
@@ -69,16 +79,31 @@ Rules:
           - !Not [!Equals [!Ref ExecutorSecretId, '']]
           - !Not [!Equals [!Ref ControllerSecretId, !Ref ExecutorSecretId]]
         AssertDescription: Supply distinct controller and executor secret IDs.
+      - Assert: !And
+          - !Not [!Equals [!Ref QualitySecretId, !Ref ControllerSecretId]]
+          - !Not [!Equals [!Ref QualitySecretId, !Ref ExecutorSecretId]]
+        AssertDescription: Keep quality rules in a secret separate from the SSH keys.
 
 Conditions:
   GitEnabled: !Not [!Equals [!Ref GitBranch, '']]
   Split: !Equals [!Ref Topology, split]
+  LongDrain: !Not [!Equals [!Ref DrainSeconds, '8']]
+  QualityEnabled: !Not [!Equals [!Ref QualitySecretId, '']]
+  StudioSecrets: !Or [!Condition Split, !Condition QualityEnabled]
   MySQLEnabled: !Not [!Equals [!Ref MySQLSecurityGroupId, '']]
   PostgreSQLEnabled: !Not [!Equals [!Ref PostgreSQLSecurityGroupId, '']]
   DatabaseEnabled: !Or [!Condition MySQLEnabled, !Condition PostgreSQLEnabled]
   CombinedDatabase: !And [!Condition DatabaseEnabled, !Not [!Condition Split]]
 
 Mappings:
+  # Leaves at least 10 seconds to stop workers and save state before SIGKILL.
+  StopTimeout:
+    '8':
+      Seconds: 30
+    '60':
+      Seconds: 75
+    '110':
+      Seconds: 120
   Commands:
     Controller:
       Start: |
@@ -316,6 +341,12 @@ Resources:
               - logs:CreateLogStream
               - logs:PutLogEvents
             Resource: !GetAtt Logs.Arn
+          - !If
+            - QualityEnabled
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${QualitySecretId}'
+            - !Ref AWS::NoValue
 
   ExecutionRole:
     Type: AWS::IAM::Role
@@ -450,6 +481,7 @@ Resources:
       ContainerDefinitions:
         - Name: studio
           Essential: true
+          StopTimeout: !If [LongDrain, !FindInMap [StopTimeout, !Ref DrainSeconds, Seconds], !Ref AWS::NoValue]
           Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/${RepositoryName}@${ImageDigest}'
           User: '1000:1000'
           LinuxParameters:
@@ -460,6 +492,11 @@ Resources:
           Environment:
             - Name: PIPELARK_STATE_DIR
               Value: /workspace/state
+            - !If
+              - LongDrain
+              - Name: PIPELARK_DRAIN_SECONDS
+                Value: !Ref DrainSeconds
+              - !Ref AWS::NoValue
             - !If
               - GitEnabled
               - Name: PIPELARK_GIT_BRANCH
@@ -477,11 +514,22 @@ Resources:
                 Value: !Sub 'executor.${AWS::StackName}.pipelark.internal'
               - !Ref AWS::NoValue
           Secrets: !If
-            - Split
-            - - Name: SSH_CLIENT_KEY
-                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:private_key::'
-              - Name: SSH_HOST_PUBLIC_KEY
-                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:host_public_key::'
+            - StudioSecrets
+            - - !If
+                - Split
+                - Name: SSH_CLIENT_KEY
+                  ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:private_key::'
+                - !Ref AWS::NoValue
+              - !If
+                - Split
+                - Name: SSH_HOST_PUBLIC_KEY
+                  ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:host_public_key::'
+                - !Ref AWS::NoValue
+              - !If
+                - QualityEnabled
+                - Name: PIPELARK_QUALITY
+                  ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${QualitySecretId}'
+                - !Ref AWS::NoValue
             - !Ref AWS::NoValue
           MountPoints:
             - SourceVolume: workspace
@@ -530,6 +578,7 @@ Resources:
       ContainerDefinitions:
         - Name: scheduler
           Essential: true
+          StopTimeout: !If [LongDrain, !FindInMap [StopTimeout, !Ref DrainSeconds, Seconds], !Ref AWS::NoValue]
           Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/${RepositoryName}@${ImageDigest}'
           User: '1000:1000'
           LinuxParameters:
@@ -540,6 +589,11 @@ Resources:
           Environment:
             - Name: PIPELARK_STATE_DIR
               Value: /workspace/state
+            - !If
+              - LongDrain
+              - Name: PIPELARK_DRAIN_SECONDS
+                Value: !Ref DrainSeconds
+              - !Ref AWS::NoValue
             - !If
               - GitEnabled
               - Name: PIPELARK_GIT_BRANCH
@@ -556,6 +610,11 @@ Resources:
               ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:private_key::'
             - Name: SSH_HOST_PUBLIC_KEY
               ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:host_public_key::'
+            - !If
+              - QualityEnabled
+              - Name: PIPELARK_QUALITY
+                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${QualitySecretId}'
+              - !Ref AWS::NoValue
           MountPoints:
             - SourceVolume: workspace
               ContainerPath: /workspace
@@ -590,6 +649,7 @@ Resources:
       ContainerDefinitions:
         - Name: executor
           Essential: true
+          StopTimeout: !If [LongDrain, !FindInMap [StopTimeout, !Ref DrainSeconds, Seconds], !Ref AWS::NoValue]
           Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.${AWS::URLSuffix}/${RepositoryName}@${ExecutorImageDigest}'
           LinuxParameters:
             InitProcessEnabled: true
@@ -599,14 +659,34 @@ Resources:
               ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ExecutorSecretId}:private_key::'
             - Name: SSH_CLIENT_PUBLIC_KEY
               ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ExecutorSecretId}:client_public_key::'
+            - !If
+              - QualityEnabled
+              - Name: PIPELARK_QUALITY
+                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${QualitySecretId}'
+              - !Ref AWS::NoValue
           Command:
-            - |
-              umask 077
-              printf '%s\n' "$SSH_HOST_KEY" > /run/worker/host_key
-              printf 'restrict %s\n' "$SSH_CLIENT_PUBLIC_KEY" > /run/worker/authorized_keys
-              unset SSH_HOST_KEY SSH_CLIENT_PUBLIC_KEY
-              chmod 0644 /run/worker/authorized_keys
-              exec /usr/sbin/sshd -D -e -f /etc/ssh/worker-sshd.conf
+            - !Join
+              - ''
+              - - |
+                    umask 077
+                    printf '%s\n' "$SSH_HOST_KEY" > /run/worker/host_key
+                    printf 'restrict %s\n' "$SSH_CLIENT_PUBLIC_KEY" > /run/worker/authorized_keys
+                    if [ -n "${PIPELARK_QUALITY:-}" ]; then
+                      printf '%s\n' "$PIPELARK_QUALITY" > /run/worker/quality.json
+                      chmod 0644 /run/worker/quality.json
+                    fi
+                    unset SSH_HOST_KEY SSH_CLIENT_PUBLIC_KEY PIPELARK_QUALITY
+                    chmod 0644 /run/worker/authorized_keys
+                - !If
+                  - LongDrain
+                  # Refuse new connections, then keep the container until open SSH sessions end.
+                  - |
+                    /usr/sbin/sshd -D -e -f /etc/ssh/worker-sshd.conf &
+                    server=$!
+                    trap 'kill "$server"; wait "$server" || :; while cat /proc/[0-9]*/comm 2>/dev/null | grep -q "^sshd"; do sleep 1; done; exit 0' TERM
+                    wait "$server"
+                  - |
+                    exec /usr/sbin/sshd -D -e -f /etc/ssh/worker-sshd.conf
           MountPoints:
             - SourceVolume: project
               ContainerPath: /workspace/project

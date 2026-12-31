@@ -2,13 +2,19 @@ use crate::{Project, access::Access, runs};
 use anyhow::{Context, Result, ensure};
 use axum::{
     Extension,
-    body::Bytes,
+    body::{Bytes, to_bytes},
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, env, fs, io, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashSet,
+    env, fs,
+    io::{self, Write},
+    path::PathBuf,
+    sync::Arc,
+};
 
 #[derive(Clone)]
 pub struct Hooks {
@@ -54,10 +60,45 @@ pub fn load(project: &Project, authenticated: bool) -> Result<Option<Hooks>> {
     }))
 }
 
-fn claim(path: &std::path::Path) -> io::Result<()> {
+fn claim(path: &std::path::Path) -> io::Result<fs::File> {
     // Persist before dispatch. A crash here requires review rather than a second start.
-    fs::File::create_new(path)?.sync_all()?;
-    fs::File::open(path.parent().unwrap())?.sync_all()
+    let file = fs::File::create_new(path)?;
+    let synced = file
+        .sync_all()
+        .and_then(|()| fs::File::open(path.parent().unwrap())?.sync_all());
+    if synced.is_err() {
+        // Nothing was dispatched, so the same event can be delivered again.
+        let _ = fs::remove_file(path);
+    }
+    synced.map(|()| file)
+}
+
+fn duplicate(path: &std::path::Path) -> Response {
+    let partition = fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|receipt| receipt["partition"].as_str().map(str::to_owned));
+    let detail = match partition {
+        Some(partition) => {
+            format!("Started partition {partition}. Check its outcome in run history.")
+        }
+        None => "Start not confirmed. Review active runs, run history and the destination.".into(),
+    };
+    (
+        StatusCode::CONFLICT,
+        format!("Event already claimed. {detail}"),
+    )
+        .into_response()
+}
+
+// Retry-After marks the only 503 that a sender can retry without review.
+fn restarting() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "30")],
+        "Studio is restarting. This request started nothing. Retry with the same event ID.",
+    )
+        .into_response()
 }
 
 pub async fn receive(
@@ -98,17 +139,13 @@ pub async fn receive(
         .chain_update(key)
         .finalize();
     let path = hooks.directory.join(format!("{digest:x}.claim"));
-    let duplicate = || {
-        (
-            StatusCode::CONFLICT,
-            "Event already claimed. Review run history.",
-        )
-            .into_response()
-    };
     if path.exists() {
-        return duplicate();
+        return duplicate(&path);
     }
     let Ok(permit) = runs.reserve() else {
+        if runs.is_draining() {
+            return restarting();
+        }
         return (StatusCode::TOO_MANY_REQUESTS, "Run capacity exhausted").into_response();
     };
     let Ok(revision) = project.revision().await else {
@@ -119,27 +156,49 @@ pub async fn receive(
     {
         return StatusCode::PRECONDITION_FAILED.into_response();
     }
-    let marker = path.clone();
-    match tokio::task::spawn_blocking(move || claim(&marker)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) if e.kind() == io::ErrorKind::AlreadyExists => return duplicate(),
-        _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
-    let response = runs::admit(
-        runs,
-        id,
-        revision,
-        permit,
-        Some(Extension(access)),
-        None,
-        None,
-    );
-    if response.status() == StatusCode::ACCEPTED {
-        return response;
-    }
-    // Admission returned before spawning a worker. Only this claim can be released.
-    if fs::remove_file(path).is_err() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    response.status().into_response()
+    // A blocking task outlives a sender disconnect, which would otherwise strand the claim.
+    let start = tokio::task::spawn_blocking(move || {
+        let mut claimed = match claim(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return duplicate(&path),
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        };
+        let response = runs::admit(
+            runs.clone(),
+            id,
+            revision,
+            permit,
+            Some(Extension(access)),
+            None,
+            None,
+        );
+        if response.status() != StatusCode::ACCEPTED {
+            // Admission returned before spawning a worker. Only this claim can be released.
+            if fs::remove_file(path).is_err() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            // Shutdown can begin after the slot was reserved.
+            return match response.status() {
+                StatusCode::CONFLICT if runs.is_draining() => restarting(),
+                // Conflict reasons are fixed text. Other reasons can include project details.
+                StatusCode::CONFLICT => response,
+                status => status.into_response(),
+            };
+        }
+        // The run has started. Failing to save its receipt must not report a failed delivery.
+        let (parts, body) = response.into_parts();
+        let receipt = tokio::runtime::Handle::current()
+            .block_on(to_bytes(body, usize::MAX))
+            .unwrap_or_default();
+        if let Err(e) = claimed
+            .write_all(&receipt)
+            .and_then(|()| claimed.sync_all())
+        {
+            eprintln!("Webhook run started, but its receipt was not saved: {e}");
+        }
+        Response::from_parts(parts, receipt.into())
+    });
+    start
+        .await
+        .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }

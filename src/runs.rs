@@ -8,12 +8,16 @@ use axum::{
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::{fs, io::Write, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf, time::Duration};
 use tempfile::NamedTempFile;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, TryAcquireError, oneshot};
 
 #[path = "claims.rs"]
 mod claims;
+
+/// Extra time for stopped runs to end their workers and record it, while the runtime is alive.
+const STOP_LIMIT: Duration = Duration::from_secs(2);
+const CLOSING: &str = "Controller shutting down. Nothing was started. Try again after it restarts.";
 
 #[derive(Default, Serialize)]
 struct Run {
@@ -31,8 +35,15 @@ struct Run {
     progress_ms: u64,
     state: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_kind: Option<String>,
     #[serde(skip)]
     stop: Option<oneshot::Sender<()>>,
+    // Stopped by the shutdown, not by a person. Its scheduled minute stays held.
+    #[serde(skip)]
+    interrupted: bool,
 }
 
 // The two controllers share one latest snapshot per pipeline. Only the
@@ -83,7 +94,7 @@ impl Live {
     async fn stopped(&self, partition: &str) {
         let path = self.stop_path();
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            tokio::time::sleep(Duration::from_millis(350)).await;
             if let Ok(contents) = tokio::fs::read(&path).await
                 && serde_json::from_slice::<String>(&contents).is_ok_and(|s| s == partition)
             {
@@ -98,6 +109,8 @@ pub struct Runs {
     pub schedule: Option<crate::schedule::Store>,
     latest: Arc<Mutex<HashMap<String, Run>>>,
     permits: Arc<Semaphore>,
+    // Each run task holds a read guard until its final notification.
+    tasks: Arc<RwLock<()>>,
     limit: u32,
 }
 
@@ -107,12 +120,27 @@ impl Default for Runs {
     }
 }
 
+/// Reads the shutdown limit. The default plus `STOP_LIMIT` is Docker's 10 second stop timeout.
+pub fn drain_limit() -> anyhow::Result<Duration> {
+    let seconds = std::env::var("PIPELARK_DRAIN_SECONDS")
+        .unwrap_or_else(|_| "8".into())
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds <= 86_400);
+    anyhow::ensure!(
+        seconds.is_some(),
+        "PIPELARK_DRAIN_SECONDS must be 0 to 86400"
+    );
+    Ok(Duration::from_secs(seconds.unwrap_or_default()))
+}
+
 impl Runs {
     pub fn new(limit: u32) -> Self {
         Self {
             schedule: None,
             latest: Default::default(),
             permits: Arc::new(Semaphore::new(limit as usize)),
+            tasks: Default::default(),
             limit,
         }
     }
@@ -120,7 +148,93 @@ impl Runs {
         self.schedule.as_ref()?.live_path(id).map(Live)
     }
     pub fn can_start(&self, id: &str) -> bool {
-        self.permits.available_permits() > 0 && !self.active(id)
+        !self.is_draining() && self.permits.available_permits() > 0 && !self.active(id)
+    }
+
+    /// True once a shutdown began. No start is accepted until the controller restarts.
+    pub fn is_draining(&self) -> bool {
+        self.permits.is_closed()
+    }
+
+    fn slots_held(&self) -> bool {
+        self.permits.available_permits() < self.limit as usize
+    }
+
+    async fn idle(&self) {
+        // A held slot is a run, a start being checked or a source edit.
+        while self.slots_held() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // Only accepted runs remain. They release the slot before notifying.
+        drop(self.tasks.write().await);
+    }
+
+    /// Refuses new starts and source edits, then waits up to `limit` for accepted work.
+    /// At the limit it calls `stop_active` and returns its result. Keep serving HTTP
+    /// meanwhile, so progress and Stop still work. Then return from main. `process::exit`
+    /// could cut off a refused start before the scheduler puts its minute back in the queue.
+    pub async fn drain(&self, limit: Duration) -> bool {
+        self.permits.close();
+        let deadline = tokio::time::Instant::now() + limit;
+        let waited = self.slots_held() || self.tasks.try_write().is_err();
+        if waited {
+            eprintln!(
+                "Shutting down. Waiting up to {}s for active work. {}",
+                limit.as_secs(),
+                self.running()
+            );
+        }
+        if tokio::time::timeout_at(deadline, self.idle())
+            .await
+            .is_err()
+        {
+            eprintln!("Shutdown limit reached.");
+            return self.stop_active().await;
+        }
+        if waited {
+            // shortcut: a backfill polls once a second to record its finished minute. Track it
+            // here if its history query can take longer than this pause.
+            let settled = tokio::time::Instant::now() + Duration::from_secs(2);
+            tokio::time::sleep_until(settled.min(deadline)).await;
+        }
+        true
+    }
+
+    /// Stops every active run and waits up to `STOP_LIMIT` for it to end. Call while the
+    /// runtime is alive, also when a second signal cuts `drain` short. Returns false when work
+    /// is still active. Its end is then unconfirmed and must not be recorded on exit.
+    pub async fn stop_active(&self) -> bool {
+        // Simultaneous signals can get here before `drain` is polled.
+        self.permits.close();
+        eprintln!(
+            "Stopping active work. {} Check the destination before retrying.",
+            self.running()
+        );
+        for run in self.latest.lock().unwrap().values_mut() {
+            if run.request_stop(self.live(&run.pipeline).as_ref()) {
+                run.interrupted = true;
+            }
+        }
+        let done = tokio::time::timeout(STOP_LIMIT, self.idle()).await.is_ok();
+        if !done {
+            eprintln!("Stop unconfirmed. {}", self.running());
+        }
+        done
+    }
+
+    fn running(&self) -> String {
+        let latest = self.latest.lock().unwrap();
+        let mut ids: Vec<_> = latest
+            .values()
+            .filter(|run| matches!(run.state, "running" | "stopping"))
+            .map(|run| run.pipeline.as_str())
+            .collect();
+        ids.sort_unstable();
+        if ids.is_empty() {
+            "No run in progress.".into()
+        } else {
+            format!("Runs in progress: {}.", ids.join(", "))
+        }
     }
 
     pub fn active(&self, id: &str) -> bool {
@@ -158,7 +272,12 @@ pub async fn start(
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(permit) = runs.reserve() else {
-        return (StatusCode::CONFLICT, "All run slots are busy").into_response();
+        let reason = if runs.is_draining() {
+            CLOSING
+        } else {
+            "All run slots are busy"
+        };
+        return (StatusCode::CONFLICT, reason).into_response();
     };
     let revision = match project.revision().await {
         Ok(r) => r,
@@ -190,6 +309,12 @@ pub fn admit(
     if std::env::var("PIPELARK_DISABLE_RUNS").as_deref() == Ok("1") {
         return (StatusCode::FORBIDDEN, "Runs disabled on this controller").into_response();
     }
+    // The caller may have reserved its slot before the shutdown began. Schedules and
+    // backfills keep the minute on a conflict.
+    let task = match runs.tasks.clone().try_read_owned() {
+        Ok(task) if !runs.is_draining() => task,
+        _ => return (StatusCode::CONFLICT, CLOSING).into_response(),
+    };
     let mut locks = Vec::new();
     if let Some(store) = &runs.schedule {
         let Ok(project) = store.project_lock(true) else {
@@ -242,30 +367,48 @@ pub fn admit(
         Ok(blocks) => blocks,
         Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
     };
+    let partition = revision
+        .session
+        .as_ref()
+        .map_or_else(crate::partition, |s| s.partition.clone());
+    let prepared = match scheduled_minute.filter(|_| runs.schedule.is_some()) {
+        Some(minute) => match claims::prepare(&revision, &id, minute, &partition) {
+            Ok(claim) => claim,
+            Err(error) => {
+                eprintln!(
+                    "Claim storage unavailable. Minute {minute} for {id} not started: {error:#}"
+                );
+                // Nothing was claimed. Unlike a conflict, this needs an operator.
+                return (
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "Claim storage unavailable. Nothing was started.",
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
+    let durable_claim = prepared.is_some();
     let mut latest = runs.latest.lock().unwrap();
+    // The checks above can outlast the drain limit. `stop_active` takes this lock after closing
+    // admission, so a run is either listed for it to stop or refused here, before the claim.
+    if runs.is_draining() {
+        return (StatusCode::CONFLICT, CLOSING).into_response();
+    }
     if latest
         .get(&id)
         .is_some_and(|run| matches!(run.state, "running" | "stopping"))
     {
         return (StatusCode::CONFLICT, "This pipeline is already running").into_response();
     }
-    let partition = crate::partition();
-    let durable_claim = if let (Some(minute), Some(store)) = (scheduled_minute, &runs.schedule) {
-        match store
+    if let (Some(minute), Some(store)) = (scheduled_minute, &runs.schedule)
+        && let Err(error) = store
             .claim_minute(&id, minute)
-            .and_then(|()| claims::reserve(&revision, &id, minute, &partition))
-        {
-            Ok(claimed) => claimed,
-            Err(error) => {
-                eprintln!(
-                    "Cannot claim {id} at minute {minute}: {error:#}. Review the destination."
-                );
-                return StatusCode::PRECONDITION_FAILED.into_response();
-            }
-        }
-    } else {
-        false
-    };
+            .and_then(|()| prepared.map_or(Ok(()), claims::Claim::commit))
+    {
+        eprintln!("Cannot claim {id} at minute {minute}: {error:#}. Review the destination.");
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
     let (stop, cancel) = oneshot::channel();
     let started_ms = now();
     let started = std::time::Instant::now();
@@ -286,7 +429,10 @@ pub fn admit(
             progress_ms: started_ms,
             state: "running",
             message: format!("Starting {id}"),
+            error_line: None,
+            error_kind: None,
             stop: Some(stop),
+            interrupted: false,
         },
     );
     let live = runs.live(&id);
@@ -311,8 +457,10 @@ pub fn admit(
         serde_json::json!({"pipeline":id,"partition":partition,"revision":revision.sha,"status":202}),
     );
     tokio::spawn(async move {
+        let _task = task;
         let _permit = permit;
-        let snapshot = revision;
+        let mut snapshot = revision;
+        let session = snapshot.session.take();
         let project = &snapshot.project;
         let progress = |block: &str, event, duration: Option<u64>| {
             let mut latest = runs.latest.lock().unwrap();
@@ -320,12 +468,20 @@ pub fn admit(
             let index = run.completed;
             run.progress_ms = now();
             match event {
+                BlockEvent::FailureLine(line, kind) => {
+                    run.error_line = Some(line);
+                    run.error_kind = Some(kind);
+                }
                 BlockEvent::Attempt(attempt) => {
+                    run.error_line = None;
+                    run.error_kind = None;
                     run.stage_start_ms.get_or_insert(run.progress_ms);
                     run.attempts[index] = attempt;
                     run.message = format!("Running {id} · {block} · attempt {attempt}");
                 }
                 BlockEvent::Completed => {
+                    run.error_line = None;
+                    run.error_kind = None;
                     if run.stage_start_ms.is_none() {
                         // Restored blocks complete without a fresh attempt.
                         run.stage_ms.push(0);
@@ -345,6 +501,7 @@ pub fn admit(
                 &id,
                 blocks,
                 crate::RunInput {
+                    session,
                     locks: &locks,
                     started_ms,
                     started,
@@ -370,7 +527,7 @@ pub fn admit(
             loop {
                 tokio::select! {
                     result=&mut execution=>break result,
-                    _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{
+                    _=tokio::time::sleep(Duration::from_secs(1))=>{
                         let seconds=crate::alerts::threshold(&project.workspace);
                         let block={
                             let latest=runs.latest.lock().unwrap();
@@ -381,7 +538,7 @@ pub fn admit(
                             alerted=Some(r.completed);
                             r.blocks.get(r.completed).cloned()
                         };
-                        crate::alerts::send(project,&id,&partition,"stalled",block.as_deref());
+                        crate::alerts::send(project,&id,&partition,"stalled",block.as_deref(),false);
                     }
                 }
             }
@@ -391,10 +548,18 @@ pub fn admit(
             Ok(crate::Outcome::Cancelled) => ("cancelled", format!("Stopped {id}")),
             Err(e) => ("failed", format!("{id} · {e:#}")),
         };
+        let interrupted = runs.latest.lock().unwrap()[&id].interrupted
+            && !matches!(result, Ok(crate::Outcome::Completed));
+        if interrupted {
+            outcome.1.push_str(
+                " · Interrupted by a controller shutdown. Check the destination before retrying.",
+            );
+        }
         if scheduled_minute.is_some() && !recorded {
             outcome.1.push_str(" · History unconfirmed. Review the scheduled minute and destination before resuming.");
         }
         if recorded
+            && !interrupted
             && (!hold_on_failure || matches!(result, Ok(crate::Outcome::Completed)))
             && let (Some(store), Some(minute)) = (&runs.schedule, scheduled_minute)
         {
@@ -415,7 +580,16 @@ pub fn admit(
         drop(locks);
         drop(_permit);
         if matches!(state, "failed" | "cancelled") {
-            crate::alerts::send(project, &id, &partition, state, last_block.as_deref());
+            crate::alerts::send(
+                project,
+                &id,
+                &partition,
+                state,
+                last_block.as_deref(),
+                result
+                    .as_ref()
+                    .is_err_and(|e| e.to_string().ends_with(". QUALITY_FAILED")),
+            );
         }
         if let Some(axum::Extension(access)) = access {
             notify(&id, &partition, state, access.recipients(&id)).await;
@@ -435,14 +609,8 @@ pub async fn cancel(
     let mut latest = runs.latest.lock().unwrap();
     if let Some(run) = latest.get_mut(&id)
         && run.partition == partition
-        && let Some(stop) = run.stop.take()
+        && run.request_stop(runs.live(&id).as_ref())
     {
-        run.state = "stopping";
-        run.message = format!("Stopping {}", run.pipeline);
-        if let Some(shared) = runs.live(&id) {
-            shared.publish(run);
-        }
-        let _ = stop.send(());
         return StatusCode::ACCEPTED;
     }
     drop(latest);
@@ -485,9 +653,12 @@ pub async fn status(
     if crate::studio::recovery() {
         data["role"] = serde_json::json!("recovery");
     }
-    data["editing_locked"] =
-        serde_json::json!(crate::studio::recovery() || active || available < runs.limit as usize);
-    data["busy"] = serde_json::json!(available == 0 && !active);
+    let draining = runs.is_draining();
+    data["draining"] = serde_json::json!(draining);
+    data["editing_locked"] = serde_json::json!(
+        crate::studio::recovery() || active || draining || available < runs.limit as usize
+    );
+    data["busy"] = serde_json::json!((draining || available == 0) && !active);
     data["sync"] = serde_json::json!(&*project.sync.lock().unwrap());
     data["git_branch"] = serde_json::json!(std::env::var("PIPELARK_GIT_BRANCH").ok());
 
@@ -517,7 +688,7 @@ async fn notify(id: &str, partition: &str, state: &str, recipients: Vec<String>)
         }
         child.wait().await
     };
-    if !matches!(tokio::time::timeout(std::time::Duration::from_secs(10),send).await,Ok(Ok(status)) if status.success())
+    if !matches!(tokio::time::timeout(Duration::from_secs(10),send).await,Ok(Ok(status)) if status.success())
     {
         eprintln!("Notification delivery failed for {id}");
     }
@@ -530,6 +701,19 @@ pub(crate) fn now() -> u64 {
         .as_millis() as u64
 }
 impl Run {
+    /// Returns false when the run already ended or was asked to stop.
+    fn request_stop(&mut self, shared: Option<&Live>) -> bool {
+        let Some(stop) = self.stop.take() else {
+            return false;
+        };
+        self.state = "stopping";
+        self.message = format!("Stopping {}", self.pipeline);
+        if let Some(shared) = shared {
+            shared.publish(self);
+        }
+        let _ = stop.send(());
+        true
+    }
     fn finish_stage(&mut self, duration: Option<u64>) {
         if let Some(start) = self.stage_start_ms.take() {
             self.stage_ms
@@ -591,5 +775,11 @@ pub async fn active(
         data["can_stop"] = json!(data["state"] == "running" && allowed("run"));
         rows.push(data);
     }
-    Json(json!({"runs":rows,"now_ms":time,"stall_seconds":seconds})).into_response()
+    Json(json!({
+        "runs": rows,
+        "now_ms": time,
+        "stall_seconds": seconds,
+        "draining": runs.is_draining(),
+    }))
+    .into_response()
 }

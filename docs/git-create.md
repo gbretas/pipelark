@@ -76,9 +76,26 @@ and the desired text into `edit.code`. Omit `at` when saving.
 
 ## Resolve a conflicting edit
 
-1. Keep your draft and its original revision outside the checkout. If a push
-   timed out or returned `published` with `synced: false`, first check whether
-   the remote already contains your change.
+When Git does not confirm a push, Pipelark reads the branch on `origin` for
+up to 10 seconds. If the tip is the new commit, the edit succeeds and you do
+not need to repeat it. Otherwise the error tells you what to do next. It never
+includes the remote URL or Git output.
+
+| Error starts with | Meaning | Next step |
+|---|---|---|
+| Revision changed, or The accepted revision changed | The checkout moved before the push. Nothing was published. | Follow the steps below. |
+| Origin has a different commit | Someone else pushed, or a newer commit followed yours. | Look for the commit ID in the error, then follow the steps below. |
+| Origin still has the revision you edited | The push was rejected or has not arrived. | Check write access, branch protection and Git hooks. Sync, then publish again. |
+| Git push was not confirmed | `origin` could not be read either. | Restore credentials or network access, sync and look for the commit ID. |
+| The branch is missing on origin | The branch was deleted or renamed. | Ask the repository owner to restore it. |
+| The Git checkout has local edits | Nothing was published. | Ask the operator to review `git status` in the checkout. |
+
+Studio keeps your draft in the open editor after these errors. Copy it before
+you reload the block or the page.
+
+1. Keep your draft and its original revision outside the checkout. If the
+   error names a commit or the result has `published` with `synced: false`,
+   first check whether the remote already contains your change.
 2. Sync the checkout. Run `pipelark studio git.sync` as an operator or
    wait for the next successful poll. In a standalone checkout, run
    `pipelark sync "$PIPELARK_GIT_BRANCH"`.
@@ -103,3 +120,18 @@ and the desired text into `edit.code`. Omit `at` when saving.
 If the branch moves again, repeat the comparison. The publisher requires
 the remote tip to match the parent of the new commit. Never force-push to
 resolve a conflict.
+
+## Recover a paused sync
+
+Active runs keep the snapshot they started with while the branch moves.
+Closing Studio during a sync does not interrupt the checkout update.
+
+If a rejected commit is removed from `origin`, the next sync accepts a
+replacement that descends from the local commit. If `origin` no longer
+contains the local commit, sync pauses, reports its short ID and leaves the
+checkout unchanged. Restore that commit on `origin` and add a revert when you
+need to undo it. Otherwise, ask the operator to realign the checkout.
+
+Stopping the controller or host can still interrupt Git. If later updates
+fail, ask the operator to check for a running Git process, a stale
+`.git/index.lock` and partial changes in `git status` before repairing it.

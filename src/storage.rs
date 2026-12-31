@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{env, path::Path, process::Stdio, time::Duration};
 
@@ -45,7 +45,7 @@ pub async fn verify_restore(root: &Path) -> Result<()> {
         AND event->>'state' IN ('completed','failed','cancelled')
     ));";
     ensure!(
-        query(root, sql, None, None).await? == true,
+        query(root, sql, None, &[]).await? == true,
         "Required terminal event missing from PostgreSQL history. Check the restored project in recovery mode."
     );
     Ok(())
@@ -54,30 +54,42 @@ pub async fn verify_restore(root: &Path) -> Result<()> {
 pub fn record(root: &Path, event: Value) -> Result<()> {
     if env::var_os("PIPELARK_PG_SERVICE").is_none() {
         let max_events = event_limit("PIPELARK_HISTORY_MAX_EVENTS")?.unwrap_or(1000);
-        return crate::history::record(root, event, max_events);
+        return tokio::task::block_in_place(|| crate::history::record(root, event, max_events));
     }
-    let mut sql = String::from(
-        "INSERT INTO public.pipelark_events(project,event) VALUES (:'project',:'event'::jsonb);",
-    );
-    if let Some(max_events) = event_limit("PIPELARK_PG_HISTORY_MAX_EVENTS")? {
-        // Commit the event first. Serialize cleanup per project so concurrent writers see it.
-        sql.push_str(&format!(
-            "
-            BEGIN;
-            SELECT pg_advisory_xact_lock(hashtextextended(:'project', 0));
-            DELETE FROM public.pipelark_events
-            WHERE project=:'project' AND id <= (
-                SELECT id FROM public.pipelark_events
-                WHERE project=:'project' ORDER BY id DESC LIMIT 1 OFFSET {max_events}
-            );
-            COMMIT;"
-        ));
-    }
+    // The terminal event prunes, so cleanup never delays a run's start.
+    let max_events =
+        event_limit("PIPELARK_PG_HISTORY_MAX_EVENTS")?.filter(|_| event["state"] != "running");
     // Trace also records the terminal event synchronously from Drop.
     tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(query(root, &sql, Some(&event), None))
+        tokio::runtime::Handle::current().block_on(async {
+            let insert = "INSERT INTO public.pipelark_events(project,event) VALUES (:'project',:'event'::jsonb);";
+            query(root, insert, Some(&event), &[]).await?;
+            // The event is committed. A cleanup failure must not report it as unconfirmed.
+            if let Some(max_events) = max_events
+                && let Err(error) = prune(root, max_events).await
+            {
+                eprintln!("Run event recorded. Older PostgreSQL history was not pruned: {error}");
+            }
+            Ok(())
+        })
     })
-    .map(|_| ())
+}
+
+async fn prune(root: &Path, max_events: usize) -> Result<()> {
+    // Serialize cleanup per project so concurrent writers see each other's events.
+    let sql = format!(
+        "BEGIN;
+        SELECT pg_advisory_xact_lock(hashtextextended(:'project', 0));
+        DELETE FROM public.pipelark_events
+        WHERE project=:'project' AND id <= (
+            SELECT id FROM public.pipelark_events
+            WHERE project=:'project' ORDER BY id DESC LIMIT 1 OFFSET {max_events}
+        );
+        COMMIT;
+        SELECT 'null'::jsonb;"
+    );
+    query(root, &sql, None, &[]).await?;
+    Ok(())
 }
 
 pub type LatestMinutes = std::collections::HashMap<String, i64>;
@@ -94,13 +106,38 @@ pub async fn latest_minutes_since(root: &Path, first: i64) -> Result<LatestMinut
             GROUP BY event->>'pipeline'
          ) AS scheduled;"
     );
-    Ok(serde_json::from_value(
-        query(root, &sql, None, None).await?,
-    )?)
+    Ok(serde_json::from_value(query(root, &sql, None, &[]).await?)?)
 }
 
 pub async fn recent(root: &Path) -> Result<Value> {
     read(root, DEFAULT_LIMIT, None).await
+}
+
+/// Newest events of the given pipelines only. An empty list returns no events.
+pub async fn recent_for(root: &Path, pipelines: &[String]) -> Result<Value> {
+    if pipelines.is_empty() {
+        return Ok(serde_json::json!({"events":[]}));
+    }
+    if env::var_os("PIPELARK_PG_SERVICE").is_none() {
+        return crate::history::recent_for(root, DEFAULT_LIMIT, pipelines);
+    }
+    // Literal values let the planner use pipeline statistics, unlike an array built at run time.
+    let names: Vec<_> = (0..pipelines.len())
+        .map(|i| format!("pipeline_{i}"))
+        .collect();
+    let list: Vec<_> = names.iter().map(|name| format!(":'{name}'")).collect();
+    let vars: Vec<_> = names
+        .iter()
+        .map(String::as_str)
+        .zip(pipelines.iter().map(String::as_str))
+        .collect();
+    read_postgres(
+        root,
+        DEFAULT_LIMIT,
+        &format!("AND event->>'pipeline' IN ({})", list.join(",")),
+        &vars,
+    )
+    .await
 }
 
 pub async fn cli_history(root: &Path) -> Result<Value> {
@@ -116,11 +153,24 @@ async fn read(root: &Path, limit: usize, slot: Option<(&str, i64)>) -> Result<Va
     if env::var_os("PIPELARK_PG_SERVICE").is_none() {
         return crate::history::recent(root, limit, slot);
     }
-    let predicate = if slot.is_some() {
-        "AND event->>'pipeline' = :'pipeline' AND (event->>'scheduled_minute')::bigint = :'minute'::bigint"
-    } else {
-        ""
+    let Some((pipeline, minute)) = slot else {
+        return read_postgres(root, limit, "", &[]).await;
     };
+    read_postgres(
+        root,
+        limit,
+        "AND event->>'pipeline' = :'pipeline' AND (event->>'scheduled_minute')::bigint = :'minute'::bigint",
+        &[("pipeline", pipeline), ("minute", &minute.to_string())],
+    )
+    .await
+}
+
+async fn read_postgres(
+    root: &Path,
+    limit: usize,
+    predicate: &str,
+    vars: &[(&str, &str)],
+) -> Result<Value> {
     let sql = format!(
         "SELECT coalesce(jsonb_agg(event ORDER BY id DESC),'[]'::jsonb) FROM (
             SELECT event,id FROM public.pipelark_events
@@ -128,7 +178,7 @@ async fn read(root: &Path, limit: usize, slot: Option<(&str, i64)>) -> Result<Va
         ) AS recent;"
     );
     let mut result = serde_json::json!({});
-    result["events"] = query(root, &sql, None, slot).await?;
+    result["events"] = query(root, &sql, None, vars).await?;
     Ok(result)
 }
 
@@ -136,11 +186,11 @@ async fn query(
     root: &Path,
     sql: &str,
     event: Option<&Value>,
-    slot: Option<(&str, i64)>,
+    vars: &[(&str, &str)],
 ) -> Result<Value> {
     tokio::time::timeout(
         Duration::from_secs(7),
-        query_postgres(root, sql, event, slot),
+        query_postgres(root, sql, event, vars),
     )
     .await
     .context("PostgreSQL history operation timed out after 7s")?
@@ -150,7 +200,7 @@ async fn query_postgres(
     root: &Path,
     sql: &str,
     event: Option<&Value>,
-    slot: Option<(&str, i64)>,
+    vars: &[(&str, &str)],
 ) -> Result<Value> {
     let service = env::var("PIPELARK_PG_SERVICE")?;
     ensure!(!service.is_empty(), "Missing PostgreSQL service name");
@@ -177,13 +227,8 @@ async fn query_postgres(
     if let Ok(partition) = env::var("PIPELARK_PG_REQUIRED_PARTITION") {
         cmd.args(["-v", &format!("required_partition={partition}")]);
     }
-    if let Some((pipeline, minute)) = slot {
-        cmd.args([
-            "-v",
-            &format!("pipeline={pipeline}"),
-            "-v",
-            &format!("minute={minute}"),
-        ]);
+    for (name, value) in vars {
+        cmd.args(["-v", &format!("{name}={value}")]);
     }
     if let Some(value) = event {
         cmd.args(["-v", &format!("event={value}")]);
@@ -196,10 +241,17 @@ async fn query_postgres(
         .write_all(sql.as_bytes())
         .await?;
     let output = child.wait_with_output().await?;
-    ensure!(
-        output.status.success(),
-        "Check PostgreSQL service, schema and permissions"
-    );
+    // psql stderr can name private hosts, so report only its documented exit codes.
+    match output.status.code() {
+        Some(0) => {}
+        Some(2) => bail!(
+            "PostgreSQL connection failed or was lost. Check the libpq service, password file and network"
+        ),
+        Some(3) => bail!(
+            "PostgreSQL rejected the history operation. Check events.sql, grants, locks and whether the server is read-only"
+        ),
+        _ => bail!("psql stopped unexpectedly. Check the PostgreSQL client and service"),
+    }
     if event.is_some() {
         Ok(Value::Null)
     } else {

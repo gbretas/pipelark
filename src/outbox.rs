@@ -109,6 +109,27 @@ pub fn enqueue(p: &Project, event: Value, target: String, channels: u8) -> Resul
     })
 }
 
+/// Sends the given channels and saves their result without touching the others.
+async fn send(p: &Project, path: &Path, item: &Alert, channels: u8) -> Result<()> {
+    let mut part = item.clone();
+    part.channels = channels;
+    let remaining = crate::alerts::deliver(p, &part).await;
+    update(path, |items| {
+        if let Some(a) = items.iter_mut().find(|a| a.id == item.id) {
+            a.channels &= !channels | remaining;
+            if remaining != 0 {
+                let name = ["email", "SMS", "email and SMS"][usize::from(remaining.min(3)) - 1];
+                eprintln!(
+                    "Alert delivery failed, attempt {} of {MAX_ATTEMPTS}: {name}",
+                    a.attempts
+                );
+            }
+        }
+        items.retain(|a| a.id != item.id || a.channels != 0);
+        Ok(())
+    })
+}
+
 async fn drain(p: &Project, path: &Path) -> Result<()> {
     if !path.try_exists()? {
         return Ok(());
@@ -134,19 +155,13 @@ async fn drain(p: &Project, path: &Path) -> Result<()> {
             a.attempts += 1;
             Ok(())
         })?;
-        let remaining = crate::alerts::deliver(p, &item).await;
-        update(path, |items| {
-            if remaining == 0 {
-                items.retain(|a| a.id != item.id);
-            } else if let Some(a) = items.iter_mut().find(|a| a.id == item.id) {
-                a.channels = remaining;
-                eprintln!(
-                    "Alert delivery failed, attempt {} of {MAX_ATTEMPTS}",
-                    a.attempts
-                );
-            }
-            Ok(())
-        })?;
+        // One slow channel hides the other's success at the shared deadline. Retry them apart.
+        if item.attempts > 0 && item.channels == 3 {
+            let (smtp, sms) = tokio::join!(send(p, path, &item, 1), send(p, path, &item, 2));
+            smtp.and(sms)?;
+        } else {
+            send(p, path, &item, item.channels).await?;
+        }
     }
     Ok(())
 }

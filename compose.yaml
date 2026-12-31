@@ -4,17 +4,27 @@ services:
     build: .
     pull_policy: never
     init: true
+    # Keep at least 10s above PIPELARK_DRAIN_SECONDS (default 8).
+    stop_grace_period: "${PIPELARK_STOP_GRACE_PERIOD:-20s}"
     command: ["serve", "/workspace/${PIPELARK_PROJECT_NAME:-project}"]
     environment:
       - PIPELARK_GIT_BRANCH
       - PIPELARK_GIT_REQUIRED_PIPELINES
       - PIPELARK_GIT_WRITE
+      - PIPELARK_AUDIT_FILE
+      - PIPELARK_QUALITY
+      - PIPELARK_BLOCK_CACHE
+      - PIPELARK_SQL_POOL_SIZE
+      - PIPELARK_OUTPUT_MEMORY_BYTES
+      - PIPELARK_SQL_PROXIES
+      - PIPELARK_MCP_APPROVAL
       - PIPELARK_MCP_WRITE
       - PIPELARK_MCP_OPERATE
       - PIPELARK_MCP_ADMIN
       - PIPELARK_GIT_FETCH_TIMEOUT_SECONDS
       - PIPELARK_SCHEDULE_FILE
       - PIPELARK_ROLE
+      - PIPELARK_DRAIN_SECONDS
       - PIPELARK_REVIEW_THROUGH_MINUTE
       - PIPELARK_SYNC_SECONDS
       - PIPELARK_MAX_RUNS

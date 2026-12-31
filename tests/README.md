@@ -188,3 +188,26 @@ revert and rejection of a missing commit. All remotes are local.
 docker run --rm --network none -i --entrypoint python pipelark:executor -B - "$(cat deploy/ecs/studio.yaml)" --git < tests/stress_roles.py
 python3 -I -B -S tests/stress_alerts.py
 ```
+
+## Scheduler outage
+
+Run `cargo build --locked` then `python3 -B -S tests/stress_schedule_outage.py`.
+A local relay stalls one executor while a healthy pipeline shares the only slot.
+Both the combined and split controllers must keep the healthy pipeline moving,
+respect retry delays and recover the blocked minute without duplicate effects.
+The relay does not use real SSH credentials or contact external hosts.
+
+Run `python3 -B -S tests/stress_schedule_priority.py` to check a scheduled
+retry competing with a backfill on the same pipeline. A recovered worker
+must serve the scheduled minute first. A failed check must leave that minute
+queued without blocking the rest of the batch.
+
+Run `python3 -B -S tests/stress_shutdown.py` to send SIGTERM during a
+synthetic scheduled run. It checks a 30-second drain budget, admission
+during shutdown, queued work after restart and idle exit.
+
+The shutdown scenarios also cover SIGINT at the deadline and a second
+signal using a simulated local psql command. Run
+`python3 -B -S tests/stress_claim_outage.py` as a non-root user for the
+missing and read-only claim directory scenarios. They use temporary files
+and check retry intervals, alert count and single delivery after recovery.

@@ -97,6 +97,22 @@ response. The server resolves the selected secret reference on each check.
 Keep driver packages in the configured Python environment. The check
 runs Python in isolated mode and ignores `PYTHONPATH`.
 
+A failed check names the step that stopped it, using fixed text.
+
+| The check says | Where to look |
+| --- | --- |
+| Could not read the secret | The file path and permissions seen by the controller, or the vault or AWS reference. A private subnet needs a route to AWS Secrets Manager. |
+| Settings are missing or invalid | The variable named by `env`, its format and `PIPELARK_SQL_PROXIES`. |
+| The hostname did not resolve | The name, the private zone association and any [forwarding rule](networking.md). |
+| No answer in time or no route | Routes in both directions, security groups, network ACLs and firewalls that drop packets. An unreachable DNS resolver or proxy upstream can also stall here. |
+| The address refused the connection | The port and the server's listen address. The host answered, so DNS and routing work. |
+| TLS failed | The CA file, the certificate's hostname and the server's TLS support. |
+| The server refused the session | The user, password, database, `pg_hba.conf` or MySQL host rules, and the connection limit. |
+| The test query failed | The server or the proxy's link to its upstream. |
+
+A step still waiting after 12 seconds is reported before the overall deadline.
+Failures the check cannot classify keep the general message.
+
 **Scope matters.** This checks the Studio controller. An executor on
 another host can have different [DNS and routing](networking.md), secrets
 and dependencies. Verify remote access separately before scheduling work.
@@ -316,6 +332,34 @@ The three optional timeouts apply to socket operations. Use positive numbers
 in seconds up to 31,536,000. A read timeout can leave a query running on the
 server. For either driver, leave room in `PIPELARK_BLOCK_LIMIT` for DNS,
 connection setup, results and cleanup.
+
+## Diagnose a failed block
+
+SQLite, PostgreSQL and MySQL failures name the driver's error type and how
+far the block got. PostgreSQL and MySQL add the error code when the driver
+supplies one. Driver messages, SQL, values and hostnames stay out of the output.
+
+```text
+postgresql block failed (QueryCanceled). SQLSTATE 57014. Failed before the worker requested a commit. Check SQL, parameters and time limits.
+```
+
+| Output | What it means for a retry |
+| --- | --- |
+| `this block sent no SQL` | The session never opened. This block changed nothing. Earlier blocks may have committed. |
+| `Failed before the worker requested a commit` | A transactional write should roll back. DDL, nontransactional MySQL tables and SQL that commits by itself can still leave changes. |
+| `The commit outcome is unknown` | The write may have committed. Check the database first. |
+
+Common codes in long jobs:
+
+| PostgreSQL | MySQL | Next step |
+| --- | --- | --- |
+| `57014` | `3024` | The statement was canceled or hit a server time limit. Reduce the work per block or raise that limit. |
+| `55P03` | `1205` | A lock wait expired. Find the blocking transaction. |
+| `40P01` | `1213` | The database chose this transaction as a deadlock victim. |
+| `57P01`, `57P05` | `2006`, `2013`, `4031` | The session ended. With `reuse`, a long gap between blocks can exceed the server's idle timeout, so turn `reuse` off for that alias. `2013` can also mean that `read_timeout` expired while the statement keeps running on the server. |
+
+The worker never retries SQL, whatever the code. A PostgreSQL connection
+dropped by the network can have no SQLSTATE.
 
 ## Bind values
 

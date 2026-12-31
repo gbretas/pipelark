@@ -620,6 +620,7 @@ dialog.revision-review { width:min(1000px,94vw); max-height:90dvh; overflow:auto
       <svg><use href="#panel"/></svg><svg class="mark"><use href="#bird"/></svg>
     </button>
     <svg aria-hidden="true"><use href="#flow"/></svg><h1 id="title" class="clip">Workspace</h1>
+    <strong id="previewWarning" style="color:var(--amber)" hidden>Preview · Edits expire on exit</strong>
     <button id="source" class="ghost" title="Pipeline source" aria-label="Pipeline source" disabled>
       <svg><use id="sourceIcon" href="#folder"/></svg><span id="sourceLabel" class="clip">Local files</span><svg><use href="#down"/></svg>
     </button>
@@ -734,7 +735,7 @@ pipelark dev --cwd sales-demo</textarea>
     <section id="monitor" aria-label="Run monitor">
       <div class="row pane-head">
         <button id="runTab" class="tab" aria-controls="execution" aria-pressed="true"><svg><use href="#activity"/></svg>Run</button>
-        <button id="logsTab" class="tab" aria-controls="logs" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 6 6-6 6m8 0h8"/></svg>Logs</button>
+        <button id="logsTab" class="tab" aria-controls="logs" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 6 6-6 6m8 0h8"/></svg>Events</button>
         <button id="historyTab" class="tab" aria-controls="history" aria-pressed="false"><svg><use href="#historyIcon"/></svg>History</button>
         <button id="update" class="icon" aria-label="Refresh status" title="Refresh status"><svg><use href="#refreshIcon"/></svg></button>
       </div>
@@ -756,7 +757,7 @@ pipelark dev --cwd sales-demo</textarea>
           <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
           <small id="scheduleSummary"></small>
           <details id="forecast" class="calendar" hidden><summary></summary><div></div></details>
-          <small id="queueSummary" hidden></small>
+          <div id="queueSummary" hidden></div>
           <details id="queueTimes" hidden>
             <summary>Pending starts <span class="mono">UTC</span></summary>
             <ol id="pendingTimes" aria-label="Pending starts in UTC" tabindex="0"></ol>
@@ -1289,13 +1290,14 @@ function controls() {
   $('save').hidden = gitMode() && !canPublish();
   $('save').firstChild.textContent = gitMode() ? 'Commit & push ' : 'Save ';
   $('save').title = gitMode() ? 'Publish this block to origin/' + gitBranch() : 'Save changes';
-  code.readOnly = !!file?.pendingRevision || current?.edit === false || !file?.loaded || !canEdit() || !!locked;
-  $('save').disabled = code.readOnly || !dirty();
+  const draftOnly = !recovering() && canPublish() && online && plan?.revision && (changed() || busy() || run?.editing_locked);
+  code.readOnly = !!file?.pendingRevision || current?.edit === false || !file?.loaded || (!draftOnly && !canEdit()) || !!locked;
+  $('save').disabled = code.readOnly || !canEdit() || !dirty();
   $('dirty').hidden = !dirty();
-  $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
+  $('fileState').textContent = file?.saving ? 'Saving…' : draftOnly && !code.readOnly && dirty() ? (changed() ? 'Local draft · compare before switching commits' : 'Local draft · publish after the run') : dirty() ? 'Unsaved changes'
     : file?.pendingRevision ? 'Published · review revision'
     : !file?.loaded ? '' : recovering() ? 'Read-only · recovery' : current?.edit === false ? 'Read-only · team policy'
-    : !online ? 'Read-only · offline' : busy() || run?.editing_locked ? 'Read-only during run'
+    : !online ? 'Read-only · offline' : draftOnly && !code.readOnly ? 'Editing locally' : busy() || run?.editing_locked ? 'Read-only during run'
     : changed() ? 'Read-only · review commit' : canPublish() ? 'Git · ' + gitBranch()
     : gitMode() ? 'Read-only · Git' : file.saved ? 'Saved' : 'Saved on disk';
   if ($('settingsDialog').open) renderSettings();
@@ -1435,6 +1437,7 @@ async function inspect(preferred, check = false) {
     }
     if (!preferred && !canLeave()) return;
     inventory = result;
+    $('previewWarning').hidden = !result.preview;
     if (result.mcp_resource) {
       $('agentUrl').value = result.mcp_resource;
       $('agentConfig').value = JSON.stringify({mcpServers:{pipelark:{url:result.mcp_resource}}}, null, 2);
@@ -1776,7 +1779,7 @@ function resetPlan() {
   clearEditor();
   showProgress();
 }
-async function loadPlan(expected, selected) {
+async function loadPlan(expected, selected, carry) {
   resetPlan();
   const request = planRequest;
   $('planMessage').hidden = false;
@@ -1786,12 +1789,13 @@ async function loadPlan(expected, selected) {
   $('useRevision').hidden = true;
   controls();
   try {
-    const result = await api('/api/plan/' + segment(current.uuid));
+    const result = carry?.plan ?? await api('/api/plan/' + segment(current.uuid));
     if (request !== planRequest) return;
     if (expected && result.revision !== expected) throw Error('Another revision is available. Review the latest commit before running.');
     if (!result.blocks.length) throw Error('This pipeline has no executable blocks.');
     plan = result;
     setupReports();
+    setupEdges();
     $('planMessage').hidden = true;
     $('blocksLabel').textContent = countLabel(plan.blocks.length);
     $('showOrder').disabled = $('showGraph').disabled = false;
@@ -1813,7 +1817,7 @@ async function loadPlan(expected, selected) {
       }
     }
     if (findings.length) showFinding();
-    openBlock(cards.has(selected) ? selected : findings[0]?.block ?? plan.blocks[0].uuid);
+    openBlock(cards.has(selected) ? selected : findings[0]?.block ?? plan.blocks[0].uuid, carry);
   } catch (error) {
     if (request !== planRequest) return;
     plan = null;
@@ -2114,7 +2118,7 @@ function clearEditor() {
   $('languageLabel').textContent = '';
   $('outputAdvice').hidden = true;
 }
-async function openBlock(uuid) {
+async function openBlock(uuid, carry) {
   clearEditor();
   const block = plan.blocks.find(b=>b.uuid===uuid);
   const output = block.output;
@@ -2149,18 +2153,20 @@ async function openBlock(uuid) {
     button.setAttribute('aria-current', uuid === button.textContent);
   }
   revealSelection();
+  setupDiagnostics();
   for (const link of links) link.path.classList.toggle('linked', link.from === uuid || link.to === uuid);
   $('filename').textContent = $('filename').title = uuid + '.' + block.extension;
   $('editorMessage').textContent = 'Loading block…';
   controls();
   try {
     if (uuid === '.' || uuid === '..') throw Error('Invalid block name.');
-    const data = await api(target.path);
+    const data = carry?.source ?? await api(target.path);
     if (file !== target) return;
     if ('revision' in data && data.revision !== plan.revision) throw Error('The source revision changed. Reload the plan to review it.');
     file.original = data.code;
     code.value = data.code;
     file.value = code.value;
+    if (carry) code.value = carry.draft;
     file.loaded = true;
     setupGitReview(target);
     $('editorMessage').hidden = true;
@@ -2296,7 +2302,7 @@ function showSource() {
   $('revisionBar').hidden = !warning;
   $('revisionNote').textContent = warning;
   $('useRevision').hidden = !newer;
-  $('useRevision').textContent = 'Use ' + short(available);
+  $('useRevision').textContent = (dirty() ? 'Compare with ' : 'Use ') + short(available);
   $('useRevision').title = available || '';
   $('useRevision').disabled = !!busy() || submitting;
   $('sourceText').textContent = git
@@ -2556,8 +2562,68 @@ $('settingsReview').onclick = () => {
   $('pipelines').querySelector('button')?.focus();
 };
 $('checkSource').onclick = () => status();
-$('useRevision').onclick = () => {
-  if (!canLeave() || busy() || !changed()) return;
+$('useRevision').onclick = async () => {
+  if (busy() || !changed()) return;
+  if (dirty()) {
+    const target = file, revision = run.sync.revision;
+    const dialog = element('dialog', 'revision-review');
+    const close = element('button', 'ghost', 'Keep editing');
+    const body = element('div', 'revision-columns');
+    const note = element('p', '', 'Loading the new revision…');
+    const draft = element('textarea');
+    draft.readOnly = true;
+    draft.rows = 16;
+    draft.value = code.value;
+    draft.setAttribute('aria-label', 'Local draft');
+    const local = element('div');
+    local.append(element('strong', '', 'Local draft'), draft);
+    body.append(local);
+    close.onclick = () => dialog.close();
+    dialog.append(element('h2', '', 'Review ' + short(revision)), note, body, close);
+    dialog.setAttribute('aria-label', 'Review incoming changes');
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+    try {
+      const incoming = await api(target.path);
+      if (incoming.revision !== revision || target !== file) throw Error();
+      const remote = element('div');
+      remote.append(element('strong', '', short(revision)), element('pre', '', incoming.code));
+      body.append(remote);
+      note.textContent = (incoming.code === target.original ? 'This block is unchanged. ' : 'This block changed. ') +
+        'Copy your draft before switching. Nothing has been published.';
+      const use = element('button', 'danger', 'Discard draft and switch');
+      use.onclick = () => {
+        if (file !== target || run.sync.revision !== revision || busy() || !canLeave()) return;
+        dialog.close();
+        loadPlan(revision, target.uuid);
+      };
+      if (incoming.code === target.original) {
+        note.textContent = 'This block is unchanged. Keep your draft and review the updated plan before publishing.';
+        const keep = element('button', '', 'Keep draft on ' + short(revision));
+        keep.onclick = async () => {
+          keep.disabled = true;
+          try {
+            const next = await api('/api/plan/' + segment(current.uuid));
+            if (!dialog.open || target !== file || run?.sync?.revision !== revision ||
+                busy() || next.revision !== revision ||
+                !next.blocks.some(b => b.uuid === target.uuid && b.language === target.language)) throw Error();
+            const carry = {plan:next, source:incoming, draft:code.value};
+            dialog.close();
+            await loadPlan(revision, target.uuid, carry);
+            code.focus();
+          } catch {
+            note.textContent = 'Cannot switch safely. Your draft is still in the editor.';
+            keep.disabled = false;
+          }
+        };
+        dialog.append(keep);
+      }
+      dialog.append(use);
+    } catch { note.textContent = 'Cannot compare this revision. Your draft is still in the editor.'; }
+    return;
+  }
+  if (!canLeave()) return;
   $('actionError').textContent = '';
   loadPlan(run.sync.revision, file?.uuid);
 };
@@ -2567,11 +2633,23 @@ function blockState(index) {
   if (run.attempts[index]) return run.state;
   return active(run) || run.state === 'unknown' ? 'waiting' : 'skipped';
 }
-function inspectBlock(name) {
+async function inspectBlock(name, line) {
+  const source = plan;
   if (file?.uuid !== name && !canLeave()) return;
-  if (file?.uuid !== name) openBlock(name);
+  if (file?.uuid !== name) await openBlock(name);
   else revealSelection();
   $('editor').scrollIntoView({block:'nearest'});
+  if (source !== plan || file?.uuid !== name) return;
+  if (line && file.loaded && !dirty()) {
+    const lines = code.value.split('\n');
+    if (line <= lines.length) {
+      const start = lines.slice(0, line - 1).reduce((n, row) => n + row.length + 1, 0);
+      code.focus({preventScroll:true});
+      code.setSelectionRange(start, start + lines[line - 1].length);
+      code.scrollTop = Math.max(0, (line - 1) * parseFloat(getComputedStyle(code).lineHeight) - code.clientHeight / 2);
+      return;
+    }
+  }
   $('filename').focus({preventScroll:true});
 }
 function showProgress() {
@@ -2585,15 +2663,16 @@ function showProgress() {
   badge($('jumpRun'), state);
   const progress = !recovering() && names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
   if ($('progress').textContent !== progress) $('progress').textContent = progress;
-  const message = recovering() ? 'Compare queued starts with committed deliveries before pausing. Pause cancels all queued starts.' : run?.busy ? 'All execution slots are busy.' : own ? run.message
+  const message = recovering() ? 'Compare queued starts with committed deliveries before pausing. Pause cancels all queued starts.' : run?.draining ? 'Shutting down. New starts are on hold until restart.' : run?.busy ? 'All execution slots are busy.' : own ? run.message
     : plan ? 'Runs saved blocks. Exporters can write to external systems.' : '';
   if ($('message').textContent !== message) $('message').textContent = message;
   $('message').dataset.state = state;
   const failed = match && state === 'failed' && names.find((name, i) => blockState(i) === 'failed');
   $('inspectBlock').hidden = !failed;
   if (failed) {
-    $('inspectBlock').lastElementChild.textContent = 'Inspect ' + failed;
-    $('inspectBlock').onclick = () => inspectBlock(failed);
+    const line = run.error_line;
+    $('inspectBlock').lastElementChild.textContent = 'Inspect ' + failed + (line ? ' · line ' + line : '');
+    $('inspectBlock').onclick = () => inspectBlock(failed, line);
   }
   $('pinned').hidden = !own || !run.revision;
   $('pinned').textContent = run?.revision ? (running() ? 'Running ' : 'Last run ') + short(run.revision) : '';
@@ -2638,6 +2717,7 @@ function showProgress() {
     badge(card.step.lastChild, state, attempts, elapsed);
   }
   for (const link of links) link.path.classList.toggle('flowing', !!match && blockState(cards.get(link.to).index) === 'running');
+  setupDiagnostics();
 }
 async function status() {
   if (!current || submitting) return;
@@ -2781,14 +2861,41 @@ async function loadSchedule(p, refresh = false) {
     $('pendingTimes').replaceChildren(...pendingStarts.map(minute =>
       element('li', '', new Date(minute * 60000).toISOString().slice(0,16).replace('T',' '))));
     if (queue) {
+      const queueAction = (title, action) => {
+        if (recovering() || !schedule.enabled) return;
+        const button = element('button', 'ghost', title);
+        button.type = 'button';
+        button.onclick = async () => {
+          if (p !== current || request !== scheduleRequest || $('scheduleToggle').disabled) return;
+          if (action.check_now && !confirm('Check the worker now? The queued run can start immediately.')) return;
+          button.disabled = true;
+          try { await saveSchedule({...schedule, ...action}); }
+          finally { button.disabled = false; }
+        };
+        line.append(button);
+      };
       line.replaceChildren(element(count ? 'b' : 'span', '', count + ' queued'));
+      if (queue.coverage_gap) {
+        const dates = queue.coverage_gap.map(m => new Date(m * 60000).toISOString().slice(0,16).replace('T',' '));
+        line.append(element('span', 'warning', 'Not scanned: ' + dates.join(' – ') + ' UTC. Check deliveries before backfilling.'));
+      }
+      if (queue.coverage_gap) queueAction('Mark as reviewed', {review_gap:queue.coverage_gap});
+      if (schedule.enabled && review == null && !recovering() && queue.checked_through != null && result.server_minute - queue.checked_through >= 3) {
+        $('scheduleState').textContent = 'Scheduler check overdue';
+        $('scheduleState').dataset.state = 'waiting';
+        line.append(element('span','warning','Last scan: ' + new Date(queue.checked_through * 60000).toISOString()));
+      }
       if (queue.unsaved) line.append(element('span', 'warning', 'Queue changes not persisted'));
       const parts = [];
       if (queue.dropped) parts.push(queue.dropped + ' dropped');
       if (queue.cancelled) parts.push(queue.cancelled + ' cancelled');
       if (parts.length) line.append(element('span', '', parts.join(' · ')));
       if (queue.last_uncertain != null && review == null) line.append(element('span', '', 'Scheduled run in progress'));
-      if (queue.last_rejected != null) line.append(element('span', 'warning', 'Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString()));
+      const issue = preflightDiagnostic(queue);
+      if (issue) line.append(issue);
+      if (queue.retry_at != null && count && queue.last_uncertain == null) queueAction('Check now', {check_now:true});
+      const rejected = rejectionDiagnostic(queue);
+      if (rejected) line.append(rejected);
     }
     $('scheduleEdit').hidden = $('ackSchedule').hidden = recovering();
     if (recovering() && schedule.enabled && review == null) {
@@ -2796,10 +2903,11 @@ async function loadSchedule(p, refresh = false) {
       $('scheduleState').dataset.state = 'waiting';
     }
     $('scheduleToggle').hidden = !schedule.times.length || (recovering() && !schedule.enabled);
-    $('scheduleToggle').textContent = schedule.enabled ? 'Pause' : 'Resume';
+    $('scheduleToggle').textContent = schedule.enabled ? (pendingStarts.length ? 'Pause and cancel queued starts' : 'Pause') : 'Resume';
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
     $('forecast').hidden = !schedule.times.length;
     if (schedule.times.length) renderCalendar($('forecast'), schedule);
+    setupBackfill();
     controls();
     if (settings.open) renderSettings();
   } catch (e) { if (current === p) $('actionError').textContent = e.message; }
@@ -3064,7 +3172,7 @@ async function saveSchedule(next) {
   try {
     ++scheduleRequest;
     const {enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure} = next;
-    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure, expected_pending:clearsQueue || acknowledge_minute != null ? pendingStarts : []}));
+    await api(settingsPath(p),'PUT',JSON.stringify({check_now:next.check_now, review_gap:next.review_gap, enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure, expected_pending:clearsQueue || acknowledge_minute != null ? pendingStarts : []}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);
@@ -3234,7 +3342,7 @@ async function loadHistory() {
   const panel = $('history');
   panel.replaceChildren(element('p', 'center', 'Loading history…'));
   try {
-    const { events } = minute == null ? await api('/api/history')
+    const { events } = minute == null ? await api('/api/history?pipeline=' + encodeURIComponent(current.uuid))
       : await api('/api/operate', 'POST', JSON.stringify({
           action:'runs.history', pipeline:current.uuid, input:{scheduled_minute:minute}
         }));
@@ -3271,6 +3379,7 @@ async function loadHistory() {
       summary.title = date.toLocaleString('en');
       const info = element('dl');
       details(info, { Completed:event.completed, Attempts:event.attempts, 'Last block':event.block,
+        ...(event.error_line && event.error_kind ? {'Python error':event.error_kind + ' · line ' + event.error_line} : {}),
         ...(event.started_ms != null ? {Started:new Date(event.started_ms).toISOString()} : {}),
         ...(event.schedule_delay_ms != null ? {'Start delay':duration(event.schedule_delay_ms)} : {}),
         ...(event.schedule_elapsed_ms != null && event.state !== 'running' ?
@@ -3287,6 +3396,8 @@ async function loadHistory() {
       for (const [i,ms] of (event.stage_ms || []).entries()) {
         info.append(element('dt','',event.blocks[i]),element('dd','mono',duration(ms)));
       }
+      const quality = historyQualityFailure(event);
+      if (quality) entry.append(quality);
       entry.prepend(summary, info);
       panel.append(entry);
       if (['completed','failed','cancelled'].includes(event.state) && Number.isFinite(event.duration_ms)) {
@@ -3300,6 +3411,8 @@ async function loadHistory() {
     if (request === historyRequest) panel.replaceChildren(element('p', 'notice', error.message));
   }
 }
+setupShortcuts();
+setupPalette();
 inspect();
 </script>
 </body>

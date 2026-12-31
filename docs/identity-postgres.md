@@ -48,6 +48,10 @@ failed database connection at startup also stops Studio. If PostgreSQL
 becomes unavailable later, authentication fails closed. Studio never
 switches to a local identity database automatically.
 
+The connection timeout covers TCP setup. If a proxy accepts a connection
+and then stops responding during negotiation, sign-in can stall. Monitor
+connection latency and configure timeouts on the proxy.
+
 ## Switch storage or restore a backup
 
 With only `PIPELARK_AUTH_DIR` set, Studio continues to use the existing

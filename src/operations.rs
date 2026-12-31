@@ -19,6 +19,11 @@ struct BlockWrite {
     block: String,
     edit: Edit,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchStop {
+    batch: String,
+}
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Starter {
@@ -46,6 +51,15 @@ enum Action {
     },
     #[serde(rename = "runs.stop")]
     Stop { pipeline: String, partition: String },
+    #[serde(rename = "backfills.get")]
+    Backfills { pipeline: String },
+    #[serde(rename = "backfills.run")]
+    Backfill {
+        pipeline: String,
+        input: Box<crate::backfill::Request>,
+    },
+    #[serde(rename = "backfills.stop")]
+    StopBackfill { pipeline: String, input: BatchStop },
     #[serde(rename = "schedules.get")]
     Schedule { pipeline: String },
     #[serde(rename = "schedules.set")]
@@ -64,6 +78,13 @@ enum Action {
         pipeline: String,
         #[serde(default)]
         input: Starter,
+    },
+    #[serde(rename = "edges.get")]
+    Edges { pipeline: String },
+    #[serde(rename = "edges.set")]
+    SetEdges {
+        pipeline: String,
+        input: Box<crate::edges::Edit>,
     },
     #[serde(rename = "blocks.show")]
     Show { pipeline: String, input: BlockRead },
@@ -139,13 +160,20 @@ pub async fn call(
     let scope = match &action {
         Status { pipeline }
         | Plan { pipeline }
+        | Edges { pipeline }
         | History {
             pipeline: Some(pipeline),
             ..
         } => Some((pipeline, "view")),
         Start { pipeline, .. } | Stop { pipeline, .. } => Some((pipeline, "run")),
-        Schedule { pipeline } | SetSchedule { pipeline, .. } => Some((pipeline, "schedule")),
-        Show { pipeline, .. } | Save { pipeline, .. } => Some((pipeline, "edit")),
+        Backfills { pipeline }
+        | Backfill { pipeline, .. }
+        | StopBackfill { pipeline, .. }
+        | Schedule { pipeline }
+        | SetSchedule { pipeline, .. } => Some((pipeline, "schedule")),
+        Show { pipeline, .. } | Save { pipeline, .. } | SetEdges { pipeline, .. } => {
+            Some((pipeline, "edit"))
+        }
         Create { pipeline, .. } => Some((pipeline, "create")),
         _ => None,
     };
@@ -176,7 +204,7 @@ pub async fn call(
                 "Operator access required"
             )
         }
-        Show { .. } | Save { .. } | Create { .. } if mcp => {
+        Show { .. } | Save { .. } | SetEdges { .. } | Create { .. } if mcp => {
             ensure!(crate::code_mode::writable(), "MCP editing disabled")
         }
         _ => (),
@@ -185,16 +213,23 @@ pub async fn call(
     let response = match action {
         Active {} => runs::active(state, access).await,
         History {
-            pipeline: None,
+            pipeline,
             input: None,
-        } => history(access, state).await,
+        } => {
+            history(
+                axum::extract::Query(super::HistoryFilter { pipeline }),
+                access,
+                state,
+            )
+            .await
+        }
         History {
             pipeline: Some(id),
             input: Some(filter),
         } => {
             return storage::scheduled_history(&state.0.0.root, &id, filter.scheduled_minute).await;
         }
-        History { .. } => anyhow::bail!("Supply both pipeline and input.scheduled_minute"),
+        History { .. } => anyhow::bail!("Supply pipeline when using input.scheduled_minute"),
         Status { pipeline } => runs::status(state, Path(pipeline)).await,
         Start {
             pipeline,
@@ -222,11 +257,22 @@ pub async fn call(
                 .await
                 .into_response()
         }
+        Backfills { pipeline } => crate::backfill::history(state, Path(pipeline), access).await,
+        Backfill { pipeline, input } => {
+            crate::backfill::request(state, Path(pipeline), access, Json(*input)).await
+        }
+        StopBackfill { pipeline, input } => {
+            crate::backfill::stop(state, Path(pipeline), access, input.batch).await
+        }
         Schedule { pipeline } => {
             crate::schedule::settings(state, Path(pipeline), access, None).await
         }
         SetSchedule { pipeline, input } => {
             crate::schedule::settings(state, Path(pipeline), access, Some(Json(*input))).await
+        }
+        Edges { pipeline } => crate::edges::read(state, Path(pipeline), access).await,
+        SetEdges { pipeline, input } => {
+            crate::edges::save(state, Path(pipeline), access, Json(*input)).await
         }
         List {} => inspect(access, state).await,
         Check {} => check(access, state).await,

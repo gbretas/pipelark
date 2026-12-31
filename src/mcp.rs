@@ -16,6 +16,48 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+fn reject(status: StatusCode, message: &str) -> Response {
+    (status, Json(error(&Value::Null, -32600, message))).into_response()
+}
+
+// Tell the client whether Studio may have acted, so it does not repeat a write blindly.
+fn bridge_error(e: &anyhow::Error, call: bool) -> String {
+    if e.downcast_ref::<hyper_util::client::legacy::Error>()
+        .is_some_and(|e| e.is_connect())
+    {
+        return "Cannot connect to Pipe Studio. Nothing was sent. Start it with pipelark local or pipelark serve PROJECT, or set PIPELARK_STUDIO_PORT to its port.".into();
+    }
+    // Another service may own the port. Keep the status and drop its response body.
+    let message = e.to_string();
+    let message = message.split(": ").next().unwrap_or_default();
+    let hint = match message.strip_prefix("Pipe Studio returned ") {
+        Some(s) if s.starts_with("401") => {
+            "Nothing ran. Point PIPELARK_TOKEN_FILE at a file with a current access token."
+        }
+        Some(s) if s.starts_with("403") => {
+            "Nothing ran. Ask the operator to check this token's access."
+        }
+        Some(s) if s.starts_with("413") => "Nothing ran. Send a smaller request.",
+        Some(s) if s.starts_with('4') => {
+            "Nothing ran. Check that PIPELARK_STUDIO_PORT points to Pipe Studio and that both use the same version."
+        }
+        // Studio answers 503 only when it refuses to act without an audit record.
+        Some(s) if s.starts_with("503") => {
+            "The action was not started. Ask the operator to check the audit log storage."
+        }
+        None if message.contains("PIPELARK_TOKEN_FILE")
+            || message.starts_with("PIPELARK_STUDIO_PORT") =>
+        {
+            "Nothing was sent. Fix the client environment and reconnect."
+        }
+        _ if call => {
+            "The operation may have run. Check runs.active and runs.history before retrying."
+        }
+        _ => "Check the Studio server, then reconnect.",
+    };
+    format!("{}. {hint}", message.trim_end_matches('.'))
+}
+
 enum Transport {
     Stdio { initialized: bool },
     Code(Option<Access>, crate::runs::Runs),
@@ -49,18 +91,26 @@ async fn respond(
     if matches!(transport, Transport::Stdio { initialized: false })
         && !matches!(request["method"].as_str(), Some("initialize" | "ping"))
     {
-        return Some(error(id, -32002, "Server not initialized"));
+        return Some(error(
+            id,
+            -32002,
+            "Server not initialized. Send initialize first.",
+        ));
     }
     let Some(project) = project else {
-        let Ok(reply) = crate::studio_client::mcp(&request).await else {
-            return Some(error(
-                id,
-                -32000,
-                "Check Studio, port and token. Verify the operation before retrying.",
-            ));
+        let reply = match crate::studio_client::mcp(&request).await {
+            Ok(reply) => reply,
+            Err(e) => {
+                let message = bridge_error(&e, request["method"] == "tools/call");
+                return Some(error(id, -32000, &message));
+            }
         };
         if reply["jsonrpc"] != "2.0" || reply["id"] != *id {
-            return Some(error(id, -32603, "Unexpected Studio response"));
+            return Some(error(
+                id,
+                -32603,
+                "Unexpected Studio response. Check that PIPELARK_STUDIO_PORT points to Pipe Studio.",
+            ));
         }
         if request["method"] == "initialize" && reply.get("result").is_some() {
             *transport = Transport::Stdio { initialized: true };
@@ -92,6 +142,10 @@ async fn respond(
             })
         }
         "tools/list" => crate::code_mode::tools(studio),
+        // Agents often call an action such as runs.start as if it were a tool.
+        "tools/call" if params["name"] != "search" && params["name"] != "execute" => tool_error(
+            "Unknown tool. Only search and execute exist. Pass an action such as runs.active to execute as {\"action\":\"runs.active\"}. Call search to list what this server allows.",
+        ),
         "tools/call" => match crate::code_mode::call(project, access, runs, params).await {
             Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}]}),
             Err(e) => tool_error(&e.to_string()),
@@ -132,13 +186,19 @@ pub async fn http(
                 .eq_ignore_ascii_case("application/json")
         })
     {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
+        return reject(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Set Content-Type to application/json",
+        );
     }
     if headers
         .get("mcp-protocol-version")
         .is_some_and(|v| !matches!(v.to_str(), Ok("2025-03-26" | "2025-06-18" | "2025-11-25")))
     {
-        return StatusCode::BAD_REQUEST.into_response();
+        return reject(
+            StatusCode::BAD_REQUEST,
+            "Unsupported MCP-Protocol-Version. Use 2025-11-25, 2025-06-18 or 2025-03-26, or reconnect to negotiate.",
+        );
     }
     let access = access.map(|a| a.0);
     let mut transport = Transport::Code(access, runs);

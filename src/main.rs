@@ -1,6 +1,9 @@
 mod access;
 mod alerts;
+mod approval;
+mod audit;
 mod auth;
+mod backfill;
 mod calendar;
 mod cli;
 mod code_mode;
@@ -8,6 +11,7 @@ mod connections;
 mod control;
 mod costs;
 mod dry_run;
+mod edges;
 mod executor;
 mod gateway;
 mod history;
@@ -21,6 +25,7 @@ mod mcp;
 mod oauth;
 mod outbox;
 mod plan;
+mod preview;
 mod publish;
 mod reports;
 mod runs;
@@ -68,6 +73,7 @@ enum Outcome {
 }
 
 enum BlockEvent {
+    FailureLine(u32, String),
     Attempt(u64),
     Completed,
 }
@@ -86,6 +92,8 @@ struct Trace<'a> {
     block: Option<String>,
     blocks: Vec<String>,
     worker_usage: Option<history::WorkerUsage>,
+    quality_failed: bool,
+    failure: Option<(u32, String)>,
     stage_ms: Vec<u64>,
     stage_start: Option<std::time::Instant>,
 }
@@ -102,10 +110,12 @@ impl Trace<'_> {
             .and_then(|m| u64::try_from(m).ok())
             .and_then(|m| m.checked_mul(60_000))
             .and_then(|due| self.started_ms.checked_sub(due));
+        let failure = self.failure.as_ref().filter(|_| state == "failed");
         let event = serde_json::json!({
+            "error_line":failure.map(|f| f.0), "error_kind":failure.map(|f| &f.1),
             "started_ms": self.started_ms, "schedule_delay_ms": schedule_delay_ms,
             "schedule_elapsed_ms": schedule_delay_ms.and_then(|delay| delay.checked_add(duration_ms)),
-            "worker_usage": self.worker_usage,
+            "worker_usage": self.worker_usage, "quality_failed": self.quality_failed,
             "blocks": self.blocks, "stage_ms":durations,
             "pipeline": self.pipeline, "partition": self.partition, "state":state,
             "schedule_name":self.schedule_name, "scheduled_minute":self.scheduled_minute, "revision":self.project.revision, "completed": self.completed,
@@ -121,9 +131,11 @@ impl Trace<'_> {
     }
 }
 
+static FORCED_SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Drop for Trace<'_> {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.finished && !FORCED_SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
             self.emit("cancelled");
         }
     }
@@ -142,7 +154,93 @@ impl Drop for WorkerGroup {
     }
 }
 
+struct RemoteSession {
+    child: tokio::process::Child,
+    partition: String,
+    alias: String,
+    expected: String,
+}
+
+fn spawn_worker(mut command: Command) -> Result<tokio::process::Child> {
+    #[cfg(unix)]
+    command.process_group(0);
+    command
+        .kill_on_drop(true)
+        .env_remove("PIPELARK_ACCESS_FILE")
+        .env_remove("PIPELARK_SMTP_FILE")
+        .env_remove("PIPELARK_AUTH_DIR")
+        .env_remove("PIPELARK_AUTH_POSTGRES_FILE")
+        .env_remove("PIPELARK_AUTH_USERS")
+        .env_remove("PIPELARK_SCHEDULE_CLAIM_DIR")
+        .env_remove("PIPELARK_NOTIFY")
+        .env_remove("PIPELARK_TOKEN_FILE")
+        .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
+        .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
+        .env_remove("PIPELARK_SMTP_CA_FILE")
+        .env_remove("PIPELARK_ALERTS_FILE")
+        .env_remove("PIPELARK_SSH_HOME")
+        .env_remove("PIPELARK_INTERNAL_TOKEN")
+        .env_remove("DEFAULT_OWNER_PASSWORD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Could not start the selected worker")
+}
+
+async fn check_worker(child: &mut tokio::process::Child, expected: &str) -> Result<()> {
+    let stdout = child.stdout.as_mut().context("Missing worker stdout")?;
+    let digest = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        BufReader::new(stdout).lines().next_line().await
+    })
+    .await
+    .context("Remote worker unavailable")?
+    .context("Remote worker unavailable")?
+    .context("Remote worker unavailable")?;
+    ensure!(
+        digest.split(':').next() == expected.split(':').next(),
+        "Remote project differs"
+    );
+    ensure!(digest == expected, "Remote quality settings differ");
+    Ok(())
+}
+
+impl Project {
+    fn remote_command(&self, alias: &str, id: &str, partition: &str) -> Result<Command> {
+        let pinned = matches!(
+            env::var("PIPELARK_ROLE").as_deref(),
+            Ok("web" | "scheduler")
+        );
+        executor::command(
+            alias,
+            id,
+            partition,
+            self.revision.as_deref().filter(|_| pinned),
+            &self.workspace,
+        )
+    }
+    async fn prepare_remote(&self, id: &str) -> Result<Option<RemoteSession>> {
+        if self.runtime != "native" {
+            return Ok(None);
+        }
+        let blocks = plan::load(&self.root, id)?;
+        let Some(alias) = plan::native_parameters(&self.root, id, &blocks)?.executor else {
+            return Ok(None);
+        };
+        let partition = partition();
+        let expected = worker_fingerprint(plan::fingerprint(&self.root, id, &blocks)?)?;
+        let mut child = spawn_worker(self.remote_command(&alias, id, &partition)?)?;
+        check_worker(&mut child, &expected).await?;
+        Ok(Some(RemoteSession {
+            child,
+            partition,
+            alias,
+            expected,
+        }))
+    }
+}
+
 struct RunInput<'a> {
+    session: Option<RemoteSession>,
     locks: &'a [std::fs::File],
     started_ms: u64,
     started: std::time::Instant,
@@ -214,6 +312,8 @@ impl Project {
             block: None,
             blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
             worker_usage: None,
+            quality_failed: false,
+            failure: None,
             stage_ms: Vec::new(),
             stage_start: None,
         };
@@ -236,13 +336,18 @@ impl Project {
                 |block, event| {
                     trace.block = Some(block.to_owned());
                     match event {
+                        BlockEvent::FailureLine(line, ref kind) => {
+                            trace.failure = Some((line, kind.clone()))
+                        }
                         BlockEvent::Attempt(_) => {
+                            trace.failure = None;
                             trace.attempts += 1;
                             trace
                                 .stage_start
                                 .get_or_insert_with(std::time::Instant::now);
                         }
                         BlockEvent::Completed => {
+                            trace.failure = None;
                             trace.completed += 1;
                             trace.stage_ms.push(
                                 trace
@@ -261,6 +366,9 @@ impl Project {
             Ok(Outcome::Cancelled) => "cancelled",
             Err(_) => "failed",
         };
+        trace.quality_failed = result
+            .as_ref()
+            .is_err_and(|e| e.to_string().ends_with(". QUALITY_FAILED"));
         trace.finished = true;
         (result, trace.emit(state))
     }
@@ -293,6 +401,9 @@ impl Project {
         let mut remote = None;
         let payload = if native {
             let mut settings = plan::native_parameters(&self.root, id, &blocks)?;
+            settings
+                .toolchains
+                .insert("__block_failure".into(), "1".into());
             // Older workers ignore unknown keys here. Project toolchains only allow Go and Rust.
             settings
                 .toolchains
@@ -315,73 +426,49 @@ impl Project {
             );
             serde_json::to_string(&(overrides, inputs))?
         };
-        let mut command = if let Some(alias) = &remote {
-            let pinned = matches!(
-                env::var("PIPELARK_ROLE").as_deref(),
-                Ok("web" | "scheduler")
+        let mut worker = if let Some(session) = input.session {
+            ensure!(
+                remote.as_ref() == Some(&session.alias)
+                    && session.expected
+                        == worker_fingerprint(plan::fingerprint(&self.root, id, &blocks)?)?,
+                "Remote configuration changed after validation"
             );
-            executor::command(
-                alias,
-                id,
-                partition,
-                self.revision.as_deref().filter(|_| pinned),
-                &self.workspace,
-            )?
+            session.child
         } else {
-            let mut cmd = self.local_worker(locks)?;
-            cmd.arg("-c")
-                .arg(if native {
-                    NATIVE
-                } else {
-                    concat!(
-                        include_str!("../secret_files.py"),
-                        "\n",
-                        include_str!("../worker.py")
-                    )
-                })
-                .arg(&self.root)
-                .args([id, partition]);
-            cmd
+            let command = if let Some(alias) = &remote {
+                self.remote_command(alias, id, partition)?
+            } else {
+                let mut cmd = self.local_worker(locks)?;
+                cmd.arg("-c")
+                    .arg(if native {
+                        NATIVE
+                    } else {
+                        concat!(
+                            include_str!("../secret_files.py"),
+                            "\n",
+                            include_str!("../worker.py")
+                        )
+                    })
+                    .arg(&self.root)
+                    .args([id, partition]);
+                cmd
+            };
+            let mut child = spawn_worker(command)?;
+            if remote.is_some() {
+                check_worker(
+                    &mut child,
+                    &worker_fingerprint(plan::fingerprint(&self.root, id, &blocks)?)?,
+                )
+                .await?;
+            }
+            child
         };
-        #[cfg(unix)]
-        command.process_group(0);
-        let mut worker = command
-            .kill_on_drop(true)
-            .env_remove("PIPELARK_ACCESS_FILE")
-            .env_remove("PIPELARK_SMTP_FILE")
-            .env_remove("PIPELARK_AUTH_DIR")
-            .env_remove("PIPELARK_AUTH_POSTGRES_FILE")
-            .env_remove("PIPELARK_AUTH_USERS")
-            .env_remove("PIPELARK_SCHEDULE_CLAIM_DIR")
-            .env_remove("PIPELARK_NOTIFY")
-            .env_remove("PIPELARK_TOKEN_FILE")
-            .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
-            .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
-            .env_remove("PIPELARK_SMTP_CA_FILE")
-            .env_remove("PIPELARK_ALERTS_FILE")
-            .env_remove("PIPELARK_SSH_HOME")
-            .env_remove("PIPELARK_INTERNAL_TOKEN")
-            .env_remove("DEFAULT_OWNER_PASSWORD")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .context("Could not start the selected worker")?;
         #[cfg(unix)]
         let _group = worker.id().map(|pid| WorkerGroup(pid as i32));
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
         let mut replies =
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();
         let protocol = async {
-            if remote.is_some() {
-                let expected = plan::fingerprint(&self.root, id, &blocks)?;
-                let digest =
-                    tokio::time::timeout(std::time::Duration::from_secs(30), replies.next_line())
-                        .await??;
-                ensure!(
-                    digest.as_deref() == Some(&expected),
-                    "Remote project differs or worker unavailable"
-                );
-            }
             tokio::time::timeout(std::time::Duration::from_secs(60), async {
                 input.write_all(payload.as_bytes()).await?;
                 input.write_all(b"\n").await?;
@@ -405,6 +492,7 @@ impl Project {
             for block in blocks {
                 let command = format!("{}\n", serde_json::to_string(&block.uuid)?);
                 let wait_for_block = async {
+                    let mut failure = String::new();
                     input.write_all(command.as_bytes()).await?;
                     loop {
                         let event = tokio::select! {
@@ -415,15 +503,54 @@ impl Project {
                             }
                         }.with_context(|| {
                             if remote.is_some() {
-                                format!("Remote block {} ended without confirmation. Check the executor and destination before retrying.", block.uuid)
+                                format!("Remote block {} ended without confirmation.{failure} Check the executor and destination before retrying.", block.uuid)
                             } else {
-                                format!("Block {} failed. See terminal for details.", block.uuid)
+                                format!("Block {} failed.{failure} See terminal for details.", block.uuid)
                             }
                         })?;
+                        if native && let Some(raw) = event.strip_prefix("failure ") {
+                            if let Ok(info) = serde_json::from_str::<serde_json::Value>(raw)
+                                && let Some(line @ 1..=4294967295) = info["line"].as_u64()
+                                && let Some(kind) = info["kind"].as_str()
+                                && matches!(
+                                    kind,
+                                    "exit"
+                                        | "import"
+                                        | "syntax"
+                                        | "name"
+                                        | "attribute"
+                                        | "key"
+                                        | "index"
+                                        | "type"
+                                        | "encoding"
+                                        | "value"
+                                        | "arithmetic"
+                                        | "assertion"
+                                        | "memory"
+                                        | "file_not_found"
+                                        | "permission"
+                                        | "timeout"
+                                        | "connection"
+                                        | "io"
+                                        | "runtime"
+                                        | "other"
+                                )
+                            {
+                                progress(
+                                    &block.uuid,
+                                    BlockEvent::FailureLine(line as u32, kind.to_owned()),
+                                );
+                                failure = format!(" Python error ({kind}) at line {line}.");
+                            }
+                            continue;
+                        }
                         if native && let Some(sample) = event.strip_prefix("usage ") {
                             *usage =
                                 Some(serde_json::from_str(sample).context("Invalid worker usage")?);
                             continue;
+                        }
+                        if native && event == "QUALITY_FAILED" {
+                            bail!("Block {} failed. QUALITY_FAILED", block.uuid);
                         }
                         if event == "done" {
                             progress(&block.uuid, BlockEvent::Completed);
@@ -478,7 +605,12 @@ impl Project {
                 }
                 return Ok(Outcome::Cancelled);
             }
-            result = protocol => result?,
+            result = protocol => {
+                if result.as_ref().is_err_and(|e| e.to_string().ends_with(". QUALITY_FAILED")) {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), worker.wait()).await;
+                }
+                result?;
+            },
         }
         if remote.is_some() {
             // Older workers may already have closed stdin after the final result.
@@ -503,8 +635,24 @@ const NATIVE: &str = concat!(
     "\n",
     include_str!("../sql_blocks.py"),
     "\n",
+    include_str!("../quality.py"),
+    "\n",
+    include_str!("../block_cache.py"),
+    "\n",
     include_str!("../native.py")
 );
+
+fn worker_fingerprint(project: String) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let Some(raw) = env::var_os("PIPELARK_QUALITY") else {
+        return Ok(project);
+    };
+    let rules = raw.to_str().context("Invalid PIPELARK_QUALITY encoding")?;
+    Ok(format!(
+        "{project}:{:x}",
+        Sha256::digest(rules.trim().as_bytes())
+    ))
+}
 
 async fn remote_worker(
     root: &str,
@@ -520,7 +668,10 @@ async fn remote_worker(
     };
     let path = snapshot.as_ref().map_or(&path, |(_, root)| root);
     let blocks = plan::load(path, id)?;
-    println!("{}", plan::fingerprint(path, id, &blocks)?);
+    println!(
+        "{}",
+        worker_fingerprint(plan::fingerprint(path, id, &blocks)?)?
+    );
     let python = env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into());
     #[cfg(unix)]
     let mut cmd = supervised_worker(&python, &[])?;
@@ -638,10 +789,14 @@ fn main() -> Result<()> {
     if args.as_slice() == ["__expression"] {
         return code_mode::evaluate();
     }
-    run_cli(args)
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run_cli(args));
+    // Remaining tasks cannot rely on async history I/O once teardown starts.
+    FORCED_SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
+    runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+    result
 }
 
-#[tokio::main]
 async fn run_cli(args: Vec<String>) -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if let [cmd, root, id, partition, revision @ ..] = args.as_slice()
@@ -649,6 +804,43 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         && revision.len() <= 1
     {
         return remote_worker(root, id, partition, revision.first().map(String::as_str)).await;
+    }
+    if let [cmd, rest @ ..] = args.as_slice() {
+        match cmd.as_str() {
+            "preview" => return preview::run(rest).await,
+            "audit" => {
+                ensure!(rest.len() <= 1, "Usage: pipelark audit [limit]");
+                let limit = rest
+                    .first()
+                    .map(|n| n.parse::<u32>())
+                    .transpose()?
+                    .unwrap_or(50);
+                ensure!((1..=1000).contains(&limit), "Audit limit must be 1 to 1000");
+                println!("{:#}", audit::recent(limit)?);
+                return Ok(());
+            }
+            "migration-gate" | "autoscale" => {
+                let mut child = Command::new(
+                    env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()),
+                );
+                child.args(["-I", "-B", "-c"]);
+                if cmd == "migration-gate" {
+                    child
+                        .arg(include_str!("../scripts/migration_gate.py"))
+                        .arg("--pipelark")
+                        .arg(env::current_exe()?);
+                } else {
+                    child.arg(include_str!("../scripts/autoscale.py"));
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::CommandExt;
+                        return Err(child.args(rest).as_std_mut().exec().into());
+                    }
+                }
+                std::process::exit(child.args(rest).status().await?.code().unwrap_or(2));
+            }
+            _ => (),
+        }
     }
     if args.as_slice() == ["mcp", "--studio"] {
         return mcp::serve(None).await;
@@ -721,6 +913,10 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             "PIPELARK_MAX_RUNS",
             "PIPELARK_HISTORY_MAX_EVENTS",
             "PIPELARK_MCP_OPERATE",
+            "PIPELARK_MCP_APPROVAL",
+            "PIPELARK_QUALITY",
+            "PIPELARK_BLOCK_CACHE",
+            "PIPELARK_AUDIT_FILE",
             "PIPELARK_MCP_WRITE",
             "PIPELARK_MCP_ADMIN",
             "PIPELARK_TWILIO_TOKEN_FILE",
@@ -747,11 +943,6 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     if matches!(args.as_slice(),[cmd] if cmd=="--help" || cmd=="-h") {
         println!("{usage}");
         return Ok(());
-    }
-    if let [cmd, root, options @ ..] = args.as_slice()
-        && cmd == "init"
-    {
-        return studio::init(std::path::Path::new(root), options == ["--empty"]);
     }
     if let [cmd, root] = args.as_slice()
         && cmd == "inspect"
@@ -783,6 +974,13 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         python: env::var("PIPELARK_PYTHON").unwrap_or_else(|_| "python3".into()),
     };
     match args.as_slice() {
+        [cmd, _] if cmd == "approvals" => approval::list(&project),
+        [cmd, _, id] if cmd == "approve" => {
+            audit::decision("proposals.approve", id, || approval::approve(&project, id))
+        }
+        [cmd, _, id] if cmd == "reject" => {
+            audit::decision("proposals.reject", id, || approval::reject(&project, id))
+        }
         [cmd, _] if cmd == "agent-config" => {
             let config = serde_json::json!({"mcpServers":{"pipelark":{
                 "command":env::current_exe()?, "args":["mcp",project.root],
@@ -917,6 +1115,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     id,
                     blocks,
                     RunInput {
+                        session: None,
                         locks: &locks,
                         started_ms: runs::now(),
                         started: std::time::Instant::now(),
@@ -930,6 +1129,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                         BlockEvent::Attempt(attempt) => {
                             eprintln!("Running {b} · attempt {attempt}")
                         }
+                        BlockEvent::FailureLine(..) => {}
                         BlockEvent::Completed => eprintln!("Completed {b}"),
                     },
                 )

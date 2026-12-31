@@ -1,10 +1,11 @@
-// Runs inside the Studio module, which provides element() and svgNS.
+// Runs inside the Studio module and uses its element, svgNS, kinds, cards, file, canLeave and openBlock.
 function renderLineage(container, result) {
   const entries = [
     ...result.blocks.map(row => ({type:'Block', name:row.uuid, node:'b:' + row.uuid, row})),
     ...result.tables.map(row => ({type:'Table', name:row.name, node:'t:' + row.name, row})),
     ...result.columns.map(row => ({type:'Column', name:row.table + '.' + row.name, node:'t:' + row.table, row}))
   ];
+  const positions = new Map(entries.map((entry, index) => [entry.type + ' ' + entry.name, index]));
   const levels = new Map(result.blocks.map(row => [row.uuid, row.level]));
   const nodes = new Map(), edges = [], filled = [];
   const width = 156, height = 46, columnGap = 44, rowPitch = 72;
@@ -50,7 +51,7 @@ function renderLineage(container, result) {
       height:height + 'px', padding:'2px 8px', textAlign:'left', fontWeight:'400',
       borderStyle:entry.type === 'Table' ? 'dashed' : 'solid'
     });
-    button.onclick = () => { picker.value = index; show(); };
+    button.onclick = () => visit(index);
     canvas.append(button);
     nodes.set(entry.node, {button, status, type:entry.type, x, y});
   }
@@ -86,18 +87,77 @@ function renderLineage(container, result) {
     for (const use of block.writes) connect('b:' + block.uuid, 't:' + use.table);
   }
 
-  const facts = element('div');
+  const back = element('button', 'ghost');
+  const open = element('button', '', 'Open in editor');
+  const controls = element('div', 'row');
+  controls.style.flexWrap = 'wrap';
+  controls.setAttribute('aria-live', 'off');
+  controls.append(picker, back, open);
+  const headline = element('h3');
+  headline.tabIndex = -1;
+  const gaps = element('p', 'notice warn');
+  const filter = element('input');
+  filter.type = 'search';
+  filter.placeholder = 'Filter items to review';
+  filter.setAttribute('aria-label', filter.placeholder);
+  const review = element('div'), facts = element('div');
+  review.setAttribute('aria-live', 'off');
+  facts.setAttribute('aria-live', 'off');
+  Object.assign(review.style, {maxHeight:'44dvh', overflow:'auto', margin:'12px 0'});
+
+  const trail = [];
+  let current = 0;
+  function visit(index) {
+    if (index === current) return;
+    trail.push(current);
+    show(index);
+  }
+  back.onclick = () => { show(trail.pop()); headline.focus(); };
+  open.onclick = () => {
+    if (!canLeave()) return;
+    container.closest('dialog').close();
+    openBlock(entries[current].name);
+  };
+  picker.onchange = () => { trail.length = 0; show(Number(picker.value)); };
+  filter.oninput = () => {
+    const query = filter.value.trim().toLowerCase();
+    for (const item of review.querySelectorAll('li')) item.hidden = !item.textContent.toLowerCase().includes(query);
+  };
+
+  const count = (list, noun) => list.length + ' ' + noun + (list.length === 1 ? '' : 's');
+  const brief = list => list.length > 4 ? list.slice(0, 3).join(', ') + ' and ' + (list.length - 3) + ' more' : list.join(', ');
+  const uses = list => list.map(use => use.table + (use.columns ? ' (' + use.columns.join(', ') + ')' : ' (all columns)'));
   function line(name, values, empty = 'None declared') {
     const text = element('p');
     text.append(element('strong', '', name + ' · '), values.length ? values.join(', ') : empty);
     facts.append(text);
   }
-  const uses = list => list.map(use => use.table + (use.columns ? ' (' + use.columns.join(', ') + ')' : ' (all columns)'));
-  function show() {
-    const {type, name, node:selected, row} = entries[picker.value];
-    const affected = new Set([
-      ...row.impact.blocks.map(id => 'b:' + id), ...row.impact.tables.map(id => 't:' + id)
-    ]);
+  function list(type, names, reason) {
+    if (!names.length) return;
+    const items = element('ul');
+    Object.assign(items.style, {listStyle:'none', margin:'8px 0 16px', padding:'0'});
+    for (const name of names) {
+      const item = element('li'), button = element('button', 'ghost', name);
+      item.style.padding = '4px 0';
+      Object.assign(button.style, {padding:'0 8px', whiteSpace:'normal', textAlign:'left', color:'var(--teal)'});
+      button.title = 'Trace ' + name;
+      button.onclick = () => { visit(positions.get(type + ' ' + name)); headline.focus(); };
+      item.append(button, element('small', '', reason(name)));
+      items.append(item);
+    }
+    review.append(element('strong', '', type + 's to review · ' + names.length), items);
+  }
+
+  function show(index) {
+    current = index;
+    picker.value = index;
+    const {type, name, node:selected, row} = entries[index];
+    const {blocks, tables, columns = []} = row.impact;
+    const affected = new Set([...blocks.map(id => 'b:' + id), ...tables.map(id => 't:' + id)]);
+    // A changed column only reaches the blocks that use it, not every reader of its table.
+    const carries = (from, to) => affected.has(from) ||
+      (from === selected && (type !== 'Column' || row.readers.includes(to.slice(2))));
+
     for (const [key, node] of nodes) {
       const chosen = key === selected, hit = affected.has(key);
       node.button.setAttribute('aria-pressed', String(chosen));
@@ -105,24 +165,61 @@ function renderLineage(container, result) {
       node.status.textContent = node.type + (chosen ? ' · Selected' : hit ? ' · Affected' : '');
     }
     for (const {from, to, path} of edges) {
-      const hit = (from === selected || affected.has(from)) && affected.has(to);
-      path.style.stroke = hit ? 'var(--amber)' : 'var(--line)';
+      path.style.stroke = affected.has(to) && carries(from, to) ? 'var(--amber)' : 'var(--line)';
     }
-    facts.replaceChildren(element('strong', '', type + ' ' + name));
+    const {x, y} = nodes.get(selected);
+    if (x < scroller.scrollLeft || x + width > scroller.scrollLeft + scroller.clientWidth) {
+      scroller.scrollLeft = x - (scroller.clientWidth - width) / 2;
+    }
+    if (y < scroller.scrollTop || y + height > scroller.scrollTop + scroller.clientHeight) {
+      scroller.scrollTop = y - (scroller.clientHeight - height) / 2;
+    }
+
+    back.hidden = !trail.length;
+    if (trail.length) back.textContent = 'Back to ' + entries[trail.at(-1)].name;
+    open.hidden = type !== 'Block' || !cards.has(name) || file?.uuid === name;
+    const found = [
+      blocks.length && count(blocks, 'block'), tables.length && count(tables, 'table'),
+      columns.length && count(columns, 'derived column')
+    ].filter(Boolean);
+    headline.textContent = type + ' ' + name + ' · ' + (found.length
+      ? found.join(', ') + ' to review before you publish'
+      : 'No impact found in this pipeline. This does not prove the change is safe.');
+
+    const onPath = result.undeclared_blocks.filter(id => 'b:' + id === selected || affected.has('b:' + id));
+    const others = result.undeclared_blocks.length - onPath.length;
+    gaps.textContent = [
+      onPath.length && 'Impact is incomplete. Tables are unknown for ' + brief(onPath) + '.',
+      others && others + (others === 1 ? ' other block has' : ' other blocks have') +
+        ' no declared lineage and could use the same tables.'
+    ].filter(Boolean).join(' ');
+
+    review.replaceChildren();
+    list('Block', blocks, id => {
+      const block = entries[positions.get('Block ' + id)].row;
+      const parents = block.upstream.filter(parent => carries('b:' + parent, 'b:' + id));
+      const reads = block.reads.filter(use => carries('t:' + use.table, 'b:' + id));
+      const reasons = [parents.length && 'After ' + brief(parents), reads.length && 'Reads ' + brief(uses(reads))].filter(Boolean);
+      return [kinds.get(block.kind) ?? 'Custom', ...(reasons.length ? reasons : ['Derives columns from an affected table'])].join(' · ');
+    });
+    list('Table', tables, id => 'Written by ' +
+      brief(entries[positions.get('Table ' + id)].row.writers.filter(writer => carries('b:' + writer, 't:' + id))));
+    list('Column', columns, id => 'Derived from ' + brief(entries[positions.get('Column ' + id)].row.sources));
+    review.scrollTop = 0;
+    review.hidden = !found.length;
+    filter.value = '';
+    filter.hidden = blocks.length + tables.length + columns.length <= 8;
+
+    facts.replaceChildren();
     if (type === 'Block') {
       line('Reads', uses(row.reads));
       line('Writes', uses(row.writes));
     } else {
       line('Written by', row.writers);
-      line('Read by', row.readers);
       if (type === 'Column') line('Derived from', row.sources);
       else line('Columns', result.columns.filter(column => column.table === name).map(column => column.name));
     }
-    line('Blocks to review', row.impact.blocks, 'None found');
-    line('Tables to review', row.impact.tables, 'None found');
-    if (type === 'Column') line('Derived columns', row.impact.columns, 'None declared');
   }
-  picker.onchange = show;
 
   const notes = element('div');
   if (result.undeclared_blocks.length) {
@@ -132,6 +229,7 @@ function renderLineage(container, result) {
     notes.append(element('p', '', 'No block declares reading or writing ' + result.unresolved_sources.join(', ') + '. Check these source names.'));
   }
   for (const text of result.limitations) notes.append(element('p', 'muted', text));
-  container.replaceChildren(picker, scroller, facts, notes);
-  show();
+  container.replaceChildren(controls, headline, gaps, filter, review, scroller, facts, notes);
+  // Start from the block being edited, since that is the change about to be published.
+  show(positions.get('Block ' + file?.uuid) ?? 0);
 }

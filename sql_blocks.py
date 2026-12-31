@@ -231,11 +231,45 @@ def sql_sessions():
                 _sql_close(connection)
 
 
+_SQL_STAGES = {
+    'connect': 'Could not open a session, so this block sent no SQL. Check the address, credentials and TLS.',
+    'execute': 'Failed before the worker requested a commit. Check SQL, parameters and time limits.',
+    'commit': 'The commit outcome is unknown. Check the database before retrying.',
+}
+
+
+def _sql_stage(error, stage):
+    # Keep the driver's exception and note how far the block got.
+    with suppress(Exception):
+        error.pipelark_sql_stage = stage
+
+
+def _sql_failure(driver, error):
+    # Codes are safe to print. Driver messages can contain SQL, values or hosts.
+    code = ''
+    if driver == 'postgresql':
+        state = getattr(error, 'sqlstate', None)
+        if isinstance(state, str) and len(state) == 5 and state.isascii() and state.isalnum():
+            code = f' SQLSTATE {state}.'
+    elif driver == 'mysql' and type(error).__module__.startswith('pymysql'):
+        number = error.args[0] if error.args else None
+        if type(number) is int and number > 0:
+            code = f' MySQL error {number}.'
+    advice = _SQL_STAGES.get(getattr(error, 'pipelark_sql_stage', None),
+                             'Check connection, SQL and parameters.')
+    return f'{driver} block failed ({type(error).__name__}).{code} {advice}'
+
+
 def _sql_execute(connect, statement, params, *, sessions=None, alias=None):
     reuse = sessions is not None and alias is not None
     connection = sessions.pop(alias, None) if reuse else None
     if connection is None:
-        connection = connect()
+        try:
+            connection = connect()
+        except Exception as error:
+            _sql_stage(error, 'connect')
+            raise
+    stage = 'execute'
     try:
         with _sql_closing(connection.cursor()) as cursor:
             cursor.execute(statement, params)
@@ -243,8 +277,10 @@ def _sql_execute(connect, statement, params, *, sessions=None, alias=None):
                 result = {'rowcount': cursor.rowcount}
             else:
                 result = _sql_rows([col[0] for col in cursor.description], cursor)
+        stage = 'commit'
         connection.commit()
-    except BaseException:
+    except BaseException as error:
+        _sql_stage(error, stage)
         with suppress(Exception):
             connection.rollback()
         _sql_close(connection)
@@ -436,8 +472,6 @@ def prepare_sql(path, block, sessions=None):
         except Exception as error:
             if require_existing and getattr(error, 'sqlite_errorname', '') == 'SQLITE_CANTOPEN':
                 raise RuntimeError('SQLite requires an existing file. Check the mount and file permissions.') from None
-            raise RuntimeError(
-                f'{driver} block failed ({type(error).__name__}). Check connection, SQL and parameters.'
-            ) from None
+            raise RuntimeError(_sql_failure(driver, error)) from None
 
     return execute_sql

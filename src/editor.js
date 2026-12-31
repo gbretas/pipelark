@@ -15,6 +15,7 @@
       #toggle::before { content:'▶'; color:#79e8be; margin-right:9px }
       section { padding:16px; width:min(310px,75vw); margin-bottom:8px; overflow-wrap:anywhere }
       section { max-height:calc(100vh - 145px); overflow:auto }
+      section:focus { outline:none }
       details { margin-bottom:12px }
       summary { cursor:pointer }
       textarea { box-sizing:border-box; width:100%; min-height:72px; resize:vertical; margin:8px 0 2px;
@@ -31,12 +32,14 @@
       #pinned { color:#9cd9ff; font:12px/1.5 ui-monospace,monospace }
       #checked { display:block; color:#b1bbca; margin-top:3px }
       #warning { color:#ffce84; margin-top:5px }
+      #unavailable { color:#ffce84 }
       #warning:empty { display:none }
       output { display:block; margin:12px 0 }
       progress { width:100%; accent-color:#79e8be }
       ol { margin:8px 0; padding:0; max-height:180px; overflow:auto }
       li { display:flex; justify-content:space-between; gap:10px; padding:5px 0; border-top:1px solid #303643 }
-      li span { font:12px/1.5 ui-monospace,monospace }
+      li button { padding:0; border:0; background:none; box-shadow:none; text-align:left; font:12px/1.5 ui-monospace,monospace }
+      li button:hover { background:none; text-decoration:underline }
       li small { flex:none; color:#b1bbca; text-align:right; font-variant-numeric:tabular-nums }
       #events { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.5 ui-monospace,monospace; color:#c4cbda }
       li[data-state="Done"] small { color:#79e8be }
@@ -46,8 +49,8 @@
       #stop { color:#ffb6ae; width:100% }
       #close { box-shadow:none; border:0; padding:2px 6px; font-size:16px }
     </style>
-    <section hidden id="details" aria-label="Pipelark local run">
-      <header><strong></strong><button id="close" aria-label="Collapse">×</button></header>
+    <section hidden id="details" tabindex="-1" aria-label="Pipelark local run">
+      <header><strong></strong><button id="close" aria-label="Collapse" title="Collapse (Esc)">×</button></header>
       <div id="source" hidden>
         <button id="refresh" title="Reload the latest sync status">Refresh</button>
         <div id="branch"></div><small id="checked"></small>
@@ -66,6 +69,7 @@
       <details id="steps" hidden>
         <summary></summary>
         <ol aria-label="Block status and elapsed time" tabindex="0"></ol>
+        <div id="unavailable" role="status"></div>
         <div id="events" role="log" aria-label="Recent run events"></div>
       </details>
       <button id="start">Run saved pipeline</button>
@@ -76,6 +80,26 @@
   const toggle = el('#toggle'), details = el('#details'), start = el('#start'), stop = el('#stop');
   const output = el('output'), progress = el('progress');
   const steps = el('#steps');
+
+  // Goes to a block without editing or saving. Returns why its code cannot be shown, or ''.
+  function revealBlock(block) {
+    const header = Array.from(document.querySelectorAll('.code-block-header-sticky')).find(node =>
+      Array.from(node.querySelectorAll('*')).some(child => !child.childElementCount && child.textContent === block));
+    if (!header) return block + ' is not shown in the editor. Unhide it, or check whether it was renamed or removed.';
+    // Mage blurs the editor of a block that is not selected.
+    header.click();
+    // The first editor beside the header holds the block. A later one holds its callback.
+    const node = header.parentElement.querySelector('.monaco-editor');
+    if (node) window.monaco?.editor.getEditors().find(item => item.getDomNode() === node)?.focus();
+    // The header is sticky, so scroll to the top of its container instead.
+    const mark = document.createElement('div');
+    mark.style.cssText = 'position:absolute;height:1px;top:0';
+    header.parentElement.append(mark);
+    mark.scrollIntoView({ block:'center' });
+    mark.remove();
+    return node ? '' : block + ' has no open code. Expand the block to see it.';
+  }
+
   function showSteps(run, active) {
     steps.hidden = !run.blocks.length;
     if (steps.hidden) return;
@@ -83,10 +107,14 @@
       steps.dataset.partition = run.partition;
       steps.open = true;
       el('#events').replaceChildren();
+      el('#unavailable').textContent = '';
       el('ol').replaceChildren(...run.blocks.map(name => {
         const row = document.createElement('li');
-        const label = document.createElement('span');
+        const label = document.createElement('button');
         label.textContent = name;
+        label.title = 'Go to block';
+        // Status polling rewrites the main output, so this notice has its own element.
+        label.onclick = () => { el('#unavailable').textContent = revealBlock(name); };
         row.append(label, document.createElement('small'));
         return row;
       }));
@@ -110,29 +138,36 @@
   }
   const variables = el('textarea');
   const pipeline = () => location.pathname.match(/^\/pipelines\/([^/]+)\/edit\/?$/)?.[1];
+  const drafts = new Map();
   let current, timer, partition, revision, sequence = 0;
 
   function expand(open) {
     details.hidden = !open;
     toggle.setAttribute('aria-expanded', String(open));
-    if (open) follow();
+    if (open) {
+      start.disabled = stop.disabled = true;
+      follow();
+    }
   }
 
   function sync() {
     const id = pipeline();
     panel.hidden = !id;
     if (id !== current) {
+      if (current) drafts.set(current, variables.value);
       current = id;
       revision = undefined;
-      variables.value = '';
-      el('#options').open = false;
+      variables.value = drafts.get(id) || '';
+      el('#options').open = !!variables.value;
+      stop.hidden = true;
+      start.hidden = false;
       el('#source').hidden = true;
       ++sequence;
       clearTimeout(timer);
       expand(false);
       toggle.textContent = 'Run with Pipelark';
       el('strong').textContent = id ? decodeURIComponent(id) : '';
-      output.textContent = '';
+      output.textContent = el('#unavailable').textContent = '';
       progress.hidden = steps.hidden = true;
     }
   }
@@ -151,11 +186,12 @@
   async function follow(action, path) {
     const request = ++sequence;
     clearTimeout(timer);
-    el('#refresh').disabled = start.disabled = stop.disabled = true;
     try {
       let notice = '';
       if (action) {
-        variables.disabled = true;
+        // Disabling the focused button would send later keys to Mage's shortcuts.
+        if (shadow.activeElement) details.focus();
+        variables.disabled = el('#refresh').disabled = start.disabled = stop.disabled = true;
         const headers = { ...authHeaders(), 'X-Pipelark': action };
         if (action === 'run' && revision) headers['X-Pipelark-Revision'] = revision;
         const body = action === 'run' ? variables.value.trim() || '{}' : undefined;
@@ -242,6 +278,15 @@
     if (shown) revision = shown;
     follow();
   };
+  // Mage listens on window and cannot see that the target is a text field: typing "dd" deletes a block.
+  shadow.addEventListener('keydown', event => {
+    const shared = (event.metaKey || event.ctrlKey) && /^(meta|control|[sr.])$/i.test(event.key);
+    if (!shared) event.stopPropagation();
+    if (event.key === 'Escape' && !event.isComposing && !details.hidden) {
+      expand(false);
+      toggle.focus();
+    }
+  });
   toggle.onclick = () => expand(details.hidden);
   el('#close').onclick = () => { expand(false); toggle.focus(); };
   start.onclick = () => {

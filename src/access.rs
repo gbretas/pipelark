@@ -195,6 +195,11 @@ impl Policy {
     }
 
     pub fn authorize(&self, headers: &HeaderMap) -> Option<Access> {
+        self.0.get(&self.digest(headers)?).cloned()
+    }
+
+    /// Digest of the presented token, only when the policy lists it.
+    pub fn digest(&self, headers: &HeaderMap) -> Option<String> {
         let mut token = None;
         for value in headers.get_all(header::AUTHORIZATION) {
             let (scheme, value) = value.to_str().ok()?.split_once(' ')?;
@@ -228,11 +233,19 @@ impl Policy {
             return None;
         }
         let digest = format!("{:x}", Sha256::digest(token.as_bytes()));
-        self.0.get(&digest).cloned()
+        self.0.contains_key(&digest).then_some(digest)
     }
 }
 
 impl Access {
+    pub fn visible_pipelines(&self) -> Vec<String> {
+        self.pipelines
+            .keys()
+            .filter(|id| self.allows(id, "view"))
+            .cloned()
+            .collect()
+    }
+
     pub fn can_create(&self) -> bool {
         !self.read_only
             && self

@@ -46,6 +46,27 @@ blocks contribute no samples. [Worker checkpoints](agents.md#observe-runs)
 include startup and earlier blocks but exclude subprocesses and the
 controller. They cannot assign CPU or memory to individual blocks.
 
+## Recurring failures
+
+`failure_patterns` groups failed runs by block and Python error category,
+most frequent first. A cause seen in two or more runs also appears in
+`suggestions` with a first check. At most three are suggested.
+
+| Field | Meaning |
+| --- | --- |
+| `block`, `error_kind` | Block that raised the error and its fixed category, such as `key` or `connection`. |
+| `runs` | Failed runs in the visible window with this block and category. |
+| `lines` | Distinct lines in the block file, newest first. An edit can move the same error to another line. |
+| `latest_partition`, `latest_revision`, `latest_timestamp_ms` | Newest matching failure. Open `latest_revision` before reading `lines[0]`, since the current file can differ. |
+| `completed_since` | Completed runs recorded after the newest matching failure. Zero means no later success is visible. A later success does not prove the cause is fixed. |
+
+Two errors with the same block and category can have different causes.
+Compare their lines and revisions. `failures_without_cause` counts failed
+runs without a valid category, line and block. These include older events,
+quality checks, block time limits and lost workers. Unknown categories are counted
+there and never returned. Exception messages, class names and paths are
+not part of the report.
+
 ## Estimate cost
 
 Supply a finite, nonnegative `hourly_rate` per hour of run time in your

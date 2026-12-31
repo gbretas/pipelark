@@ -27,6 +27,8 @@ enum Phase {
 
 #[derive(Deserialize, Serialize)]
 struct Event {
+    #[serde(default)]
+    quality_failed: bool,
     worker_usage: Option<WorkerUsage>,
     pipeline: String,
     partition: String,
@@ -34,6 +36,8 @@ struct Event {
     revision: Option<String>,
     completed: u64,
     block: Option<String>,
+    error_line: Option<u32>,
+    error_kind: Option<String>,
     attempts: u64,
     timestamp_ms: u64,
     started_ms: Option<u64>,
@@ -162,6 +166,13 @@ pub fn recent(root: &Path, limit: usize, slot: Option<(&str, i64)>) -> Result<Va
     if let Some((pipeline, minute)) = slot {
         events.retain(|e| e.pipeline == pipeline && e.scheduled_minute == Some(minute));
     }
+    events.truncate(limit);
+    Ok(json!({"events":events}))
+}
+
+pub fn recent_for(root: &Path, limit: usize, pipelines: &[String]) -> Result<Value> {
+    let mut events = read(&history_path(root)?)?;
+    events.retain(|e| pipelines.contains(&e.pipeline));
     events.truncate(limit);
     Ok(json!({"events":events}))
 }

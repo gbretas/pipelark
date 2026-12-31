@@ -221,6 +221,7 @@ without running blocks.
   Only `combined` or `scheduler` runs the dispatch loop. Keep each service at
   one task. Do not add standalone controllers or autoscaling.
 - Drain active runs before updating the same stack with a new image digest.
+  [`DrainSeconds`](#let-active-runs-finish) covers short runs only.
   The [deployment limits](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html)
   allow zero healthy tasks and cap running or pending tasks at one per service.
   Expect downtime. This single-subnet service has no cross-zone failover.
@@ -233,6 +234,36 @@ without running blocks.
   backups before either operation. A new stack creates fresh storage.
   Retained storage and backups continue to incur charges. Stack deletion
   removes the log group, whose normal retention is 14 days.
+
+## Let active runs finish
+
+ECS sends `SIGTERM` when it replaces or stops a task, then `SIGKILL` at the
+stop timeout. `DrainSeconds` sets how long active runs may
+[finish first](deployment.md#stop-without-interrupting-a-run). The template
+picks a stop timeout that leaves at least 10 seconds to stop workers and save state.
+
+| `DrainSeconds` | ECS stop timeout | Use it when |
+| --- | --- | --- |
+| `8` (default) | 30s, the Fargate default | You drain by hand before every update |
+| `60` | 75s | Runs normally finish within a minute |
+| `110` | 120s, the [Fargate maximum](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-taskdefinition-containerdefinition.html) | Runs normally finish within 110 seconds |
+
+Add `DrainSeconds=110` to `--parameter-overrides` in
+[Review and deploy](#review-and-deploy). Changing the value replaces every
+task. The tasks being replaced still use their **old** limit, so drain by hand
+for that update. Idle controllers and executors still stop at once.
+
+In split mode CloudFormation updates web, then the executor, then the
+scheduler. Above `8`, a stopping executor refuses new SSH connections and stays
+up until its open sessions end or the stop timeout passes. A scheduled minute
+that cannot connect [stays pending](executors.md#preflight-check). A manual
+start in that window is recorded as failed.
+
+Runs longer than the limit are still interrupted, and Fargate allows no more
+than 120 seconds. For those, pause schedules and wait for `runs.active` to list
+no runs before updating. After an interruption,
+[check the destination](reconciliation.md#before-replaying-a-write) before
+releasing the hold.
 
 ## Change topology
 
@@ -256,3 +287,111 @@ Redeploy with the desired topology. Check the service counts, history and
 last committed writes before resuming schedules. If a switch fails and
 split remains active, restore the scheduler to one task only after confirming
 the combined controller has stopped.
+
+### Worker quality rules
+
+Set the optional `QualitySecretId` to a secret containing the entire
+[quality map](quality.md). Leave the parameter empty to run without these
+checks. In split mode, a run stops before sending inputs if the controller
+and executor have different maps.
+
+#### Rotate the rules
+
+ECS reads the secret only when a task starts. Changing its value does not
+update running tasks, and redeploying the stack with the same parameters does
+not replace them. If one task restarts alone, split mode has two different maps.
+Stop every service before changing the secret. Expect downtime.
+
+In split mode, what happens to a scheduled minute depends on when the
+problem occurs:
+
+- **Before the minute is reserved.** The controller connects to the executor
+  and compares the maps first. If they differ or the executor is unreachable,
+  no inputs are sent and the minute is not used up. A scheduled minute stays
+  pending for up to 24 hours, then leaves the queue. Different maps stop a
+  backfill batch, with its remaining minutes still open. A manual start has no
+  scheduled minute, but its refusal appears as a failed run.
+- **After the minute is reserved.** If the executor stops or the connection
+  drops, the minute stays recorded, even if no block ran. Blocks may already
+  have written data. The scheduler does not retry that minute and
+  [backfill](backfill.md#how-duplicates-are-prevented) never repeats it.
+  [Check the destination](reconciliation.md#before-replaying-a-write) first.
+
+The first check does not protect active runs or replace draining. Follow every
+step below.
+
+1. Stop the [autoscaler](autoscale.md) if you use it. Record each schedule's
+   settings and pending minutes, then pause it. Pausing cancels its pending
+   starts and prevents the remaining starts of a
+   [backfill batch](backfill.md#follow-or-stop-a-batch).
+2. Stop manual, webhook and agent starts at their source. A pause does not
+   block them. Wait until `pipelark studio runs.active` lists no runs and no
+   backfill batch is `running`. Stopping a task interrupts work that outlasts
+   [`DrainSeconds`](#let-active-runs-finish).
+3. Stop the services. Use `STACK`, `CLUSTER` and `SERVICE` from
+   [Open Pipe Studio](#open-pipe-studio).
+
+   ```sh
+   output() {
+     aws cloudformation describe-stacks --stack-name "$STACK" \
+       --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text
+   }
+   scale() {
+     aws ecs update-service --cluster "$CLUSTER" --service "$1" --desired-count "$2" \
+       --query service.desiredCount --output text &&
+       aws ecs wait services-stable --cluster "$CLUSTER" --services "$1"
+   }
+   SCHEDULER=$(output SchedulerServiceName)   # split only
+   EXECUTOR=$(output ExecutorServiceName)     # split only
+   scale "$SCHEDULER" 0                       # split only
+   scale "$SERVICE" 0
+   scale "$EXECUTOR" 0                        # split only
+   ```
+
+4. Note the current version ID for rollback, then store the new map from a
+   private file. These commands do not print the rules.
+
+   ```sh
+   QUALITY=pilot/quality
+   python3 -m json.tool quality.json > /dev/null &&
+     aws secretsmanager list-secret-version-ids --secret-id "$QUALITY" \
+       --query 'Versions[].[VersionId,VersionStages]' --output json
+   aws secretsmanager put-secret-value --secret-id "$QUALITY" \
+     --secret-string file://quality.json --query VersionId --output text
+   ```
+
+5. Start the services in this order. Continue only after each one is stable.
+
+   ```sh
+   scale "$SERVICE" 1
+   scale "$EXECUTOR" 1    # split only
+   scale "$SCHEDULER" 1   # split only
+   ```
+
+6. Reopen the tunnel with the new task IP. Run a pipeline that is safe to
+   repeat. In split mode this checks web and the executor, not the scheduler.
+7. Resume one schedule and check its first run in History before resuming the
+   others. Schedules restart from the next minute. Use
+   [backfill](backfill.md) to preview the minutes missed during the pause.
+
+Adding, replacing or clearing `QualitySecretId` changes the task definitions.
+CloudFormation then updates web, the executor and the scheduler one after
+another. Complete steps 1 and 2 before executing that change set, and steps 6
+and 7 after the stack finishes.
+
+#### Roll back the rules
+
+Pause, drain and stop the services again with steps 1 to 3. Restore the
+previous version using the IDs from step 4, then continue from step 5.
+
+```sh
+aws secretsmanager update-secret-version-stage --secret-id "$QUALITY" \
+  --version-stage AWSCURRENT --move-to-version-id "$PREVIOUS_VERSION" \
+  --remove-from-version-id "$NEW_VERSION"
+```
+
+A CloudFormation or ECS deployment rollback does not restore the secret value.
+If you changed `QualitySecretId`, redeploy its previous value instead. Neither
+rollback undoes writes or reopens recorded minutes. Reconcile runs that failed
+during the rotation [at the destination](reconciliation.md#before-replaying-a-write)
+before resuming.

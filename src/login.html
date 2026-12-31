@@ -21,9 +21,11 @@ button{cursor:pointer;background:#63e8c5;border:1px solid transparent;color:#062
 button:not(:disabled):hover{filter:brightness(1.12)}
 button:disabled{opacity:.65;cursor:wait}
 :focus-visible{outline:2px solid #63e8c5;outline-offset:3px}
-#switch{color:#b9f6e4;background:none;border-color:#41535e;margin-top:12px;font-weight:500}
+#switch,#resend{color:#b9f6e4;background:none;border-color:#41535e;margin-top:12px;font-weight:500}
 #status{margin:14px 0 0;font-size:14px;color:#ffbdab}
-[hidden],#status:empty{display:none}
+#status:empty{margin:0}
+input:read-only{color:#b4c5cf;border-style:dashed}
+[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -35,29 +37,32 @@ button:disabled{opacity:.65;cursor:wait}
 <p id="hint">Use your work email and password. For first access or a forgotten password, choose an email code.</p>
 <form method="post">
 <div id="account"><label for="email">Email</label>
-<input id="email" type="email" autocomplete="username" required autofocus maxlength="320"></div>
+<input id="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus maxlength="320"></div>
 <label for="credential">Password</label>
-<input type="password" id="credential" autocomplete="current-password" required>
+<input type="password" id="credential" autocomplete="current-password" autocapitalize="none" spellcheck="false" required>
 <div id="repeat" hidden><label for="confirm">Confirm password</label>
 <input id="confirm" type="password" autocomplete="new-password"></div>
 <div id="status" role="alert"></div>
 <button id="submit">Sign in</button>
+<button type="button" id="resend" hidden>Email a new code</button>
 <button type="button" id="switch">Email me a sign-in code</button>
 </form>
 </main>
 <script>
 const $=id=>document.getElementById(id);
-const form=document.querySelector('form'), email=$('email'), field=$('credential'), other=$('switch');
+const form=document.querySelector('form'), email=$('email'), field=$('credential'), other=$('switch'), resend=$('resend');
 const setting=location.pathname==='/auth/password';
-const next=new URLSearchParams(location.search).get('next')||'/';
+const query=new URLSearchParams(location.search), next=query.get('next')||'/';
 const destination=next.startsWith('/oauth/authorize?')||next==='/auth/password'?next:'/';
+const reason=next.startsWith('/oauth/authorize?')?'Sign in to continue connecting Claude. You can review its access before approving. ':
+  next==='/auth/password'?'Sign in again to set your password. ':query.has('saved')?'Password saved. Sign in with your new password. ':'';
 let mode='password',busy=false;
 function show(method){
+  const resent=mode==='code'&&method==='code';
   mode=method;
   const code=mode==='code';
   $('account').hidden=setting;
-  email.disabled=setting;
-  email.readOnly=code;
+  email.readOnly=code||setting;
   field.value='';
   field.type=code?'text':'password';
   field.autocomplete=setting?'new-password':code?'one-time-code':'current-password';
@@ -65,37 +70,52 @@ function show(method){
   $('repeat').hidden=!setting;
   $('confirm').required=setting;
   document.querySelector('label[for=credential]').textContent=setting?'New password':code?'Sign-in code':'Password';
-  document.querySelector('h1').textContent=setting?'Set your password':code?'Check your email':'Sign in';
-  $('hint').textContent=setting?'Use 15 or more characters. Saving signs you out of all browser sessions.':code?'If your email has access, a sign-in code will arrive shortly. It expires in 10 minutes.':'Use your work email and password. For first access or a forgotten password, choose an email code.';
+  const title=document.querySelector('h1').textContent=setting?'Set your password':code?'Check your email':'Sign in';
+  document.title=title+' · Pipe Studio';
+  $('hint').textContent=setting?'Use 15 or more characters. Saving signs you out of all browser sessions.':code?(resent?'If your email has access, check for a newer code. You can request one per minute. Use the code from the latest email.':'If your email has access, a 16-character code will arrive shortly. It expires in 10 minutes. Check spam if you do not see it.')+(destination==='/'?' To set a password after signing in, open Settings → API keys & MCP.':''):reason+'Use your work email and password. For first access or a forgotten password, choose an email code.';
   $('submit').textContent=setting?'Save password':code?'Verify code':'Sign in';
   other.hidden=setting;
+  resend.hidden=!code;
   other.textContent=code?'Back to sign in':'Email me a sign-in code';
   $('status').textContent='';
-  (setting||code?field:email).focus();
+  const target=setting||code?field:email;
+  target.setAttribute('aria-describedby','hint');
+  target.focus();
 }
 async function send(method){
   if(busy)return;
   busy=true;
+  let retry=method==='email'&&mode!=='code'?email:field;
   $('status').textContent='';
-  $('submit').disabled=other.disabled=true;
+  $('submit').disabled=other.disabled=resend.disabled=true;
   try{
-    if(setting && field.value!==$('confirm').value){$('status').textContent='Passwords do not match.';return}
+    if(setting && field.value!==$('confirm').value){$('status').textContent='Passwords do not match.';retry=$('confirm');return}
     const payload=setting?{password:field.value}:{method,email:email.value.trim(),value:method==='email'?'':field.value};
     const response=await fetch(setting?'/auth/password':'/auth/login',{method:'POST',redirect:'error',
       headers:{'Content-Type':'application/json','X-Pipelark':'login'},body:JSON.stringify(payload)});
     if(setting && response.status===401){location.replace('/auth/login?next=/auth/password');return}
     if(!response.ok){
-      $('status').textContent=response.status===429?'Too many attempts. Try again in five minutes.':setting?'Unable to save. Check the password and sign in again.':'Could not sign in. Check your details or try again in five minutes.';
+      $('status').textContent=response.status===429||response.status>=500?'Pipe Studio is busy or unavailable. Wait a moment and try again.':
+        response.status===403?'Sign-in is blocked at this address. Open the Pipe Studio link from your administrator.':
+        setting?'Could not save. Use a password with 15 or more characters.':
+        mode==='code'?'That code did not work. Use the latest email or request a new code. After several attempts, wait five minutes.':
+        'Could not sign in. Check your email and password, or request an email code. After several attempts, wait five minutes.';
       return;
     }
-    if(method==='email'){show('code');return}
-    location.replace(setting?'/auth/login':destination);
+    if(method==='email'){show('code');retry=null;return}
+    retry=null;
+    location.replace(setting?'/auth/login?saved':destination);
   }catch{$('status').textContent='Connection interrupted. Please try again.'}
-  finally{busy=false;$('submit').disabled=other.disabled=false}
+  finally{busy=false;$('submit').disabled=other.disabled=resend.disabled=false;retry?.focus()}
 }
 form.onsubmit=event=>{event.preventDefault();send(mode)};
 other.onclick=()=>{if(mode==='code')show('password');else if(email.reportValidity())send('email')};
+resend.onclick=()=>send('email');
 show('password');
+// Password managers need the account name to update the right entry.
+if(setting)fetch('/auth/keys',{cache:'no-store',redirect:'error'}).then(r=>r.ok?r.json():null).then(account=>{
+  if(account){email.value=account.email;$('account').hidden=false}
+}).catch(()=>{});
 </script>
 </body>
 </html>

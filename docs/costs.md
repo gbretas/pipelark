@@ -16,12 +16,15 @@ PIPELARK_HOURLY_RATE=0.5 pipelark pipelines costs daily_sales
 1. Check `runs` and `limitations`. The report covers only finished runs
    visible to you, and one window can span several revisions.
 2. Read `measured` first. These values come from recorded events.
-3. Supply an hourly rate for your worker to fill `estimated`. Studio marks
-   every estimated amount with `≈`.
-4. Work through `stages` from the top. They are ranked by total recorded
-   time, so a short block that runs often can outrank a slow one.
-5. Review `suggestions`, then compare the estimate with your actual bill
-   before changing capacity.
+3. Supply an hourly rate for your worker to fill `estimated`. Studio repeats
+   the rate above the amounts and marks each estimate with `≈`.
+4. Review `suggestions`, then work through `stages` from the top. They are
+   ranked by total recorded time. Compare samples and mean time to tell a
+   slow block from a short one that runs often.
+5. Compare the estimate with your actual bill before changing capacity.
+
+Studio rounds estimates to three significant digits, and the 30-day
+projection to two. The report JSON keeps the unrounded values.
 
 ## Measured values
 
@@ -55,7 +58,9 @@ The rate is the price of one hour of run time in your chosen currency.
 
 The projection is null with fewer than three measured runs or less than one
 day between the first and last start. It assumes the visible pace continues,
-so a backfill, a pause or a new schedule can distort it.
+so a backfill, a pause or a new schedule can distort it. Studio shows how
+many runs and days it was projected from. Trust it less when that window is
+short.
 
 Stage estimates can add up to less than the total because worker startup
 falls outside stages. All estimates exclude idle capacity, billing
@@ -66,6 +71,8 @@ warehouse. Concurrent runs each contribute their full duration.
 
 In Studio, enter a 30-day budget in the currency of your hourly rate. Studio
 compares it with `projection_30d.cost` and shows the amount left or over.
+A gap under 5% of the budget is reported as close, because the projection
+is too rough to separate the two.
 The budget is saved in this browser for each pipeline ID. Clear the field to
 remove it. It is a visual check: it sends no alert, stops no run and is
 absent from the report JSON.

@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = '\n'.join((ROOT / name).read_text(encoding='utf-8')
-                   for name in ('secret_files.py', 'sql_blocks.py', 'native.py'))
+                   for name in ('secret_files.py', 'sql_blocks.py', 'quality.py',
+                                'block_cache.py', 'native.py'))
 worker = ModuleType('worker')
 exec(compile(SOURCE, '<worker>', 'exec'), vars(worker))
 ENV = {'PIPELARK_CONNECTIONS': '{"local":{"driver":"sqlite","env":"DB"}}', 'DB': ':memory:'}

@@ -1,5 +1,5 @@
 use crate::studio::operations;
-use crate::{Project, access::Access, control, inventory, storage, studio};
+use crate::{Project, access::Access, approval, control, inventory, studio};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -16,7 +16,7 @@ pub fn writable() -> bool {
 
 pub fn tools(studio: bool) -> Value {
     let mut schema = json!({"tools":[
-        {"name":"search","description":"Find available fields for execute by keyword, or omit query for all.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}},
+        {"name":"search","description":"Find fields, actions and failure diagnosis for execute. Returns entries matching the most query words, or all without a query.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}},
         {"name":"execute","description":"Run a synchronous JavaScript expression against visible pipelines, history, status and optional plan. Example: history.filter(e => e.state === 'failed'). No I/O or mutations of the project.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"code":{"type":"string","maxLength":8192},"pipeline":{"type":"string","description":"Load this pipeline's plan"}},"required":["code"],"additionalProperties":false}}
     ]});
     if writable() {
@@ -71,6 +71,14 @@ pub fn tools(studio: bool) -> Value {
     if writable() {
         input["properties"]["at"] = json!({"type":"string"});
     }
+    if approval::enabled() && (writable() || studio && operations::operate()) {
+        input["properties"]["approval"] = json!({"type":"string","description":"Proposal ID the operator approved. Repeat every other argument exactly."});
+        let tool = &mut schema["tools"][1];
+        tool["description"] = json!(format!(
+            "{} Changes return a proposal for an operator to approve and do not run until you repeat the call with approval.",
+            tool["description"].as_str().unwrap_or_default()
+        ));
+    }
     schema
 }
 
@@ -78,22 +86,26 @@ fn actions() -> Vec<&'static str> {
     if studio::recovery() {
         return vec![
             "runs.active lists live jobs on this controller",
-            "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
+            "runs.history lists the latest 50 events. Supply pipeline and optionally input {scheduled_minute: integer} to filter retained history before limiting results",
             "runs.status requires pipeline",
             "pipelines.list returns visible pipelines and permissions",
             "pipelines.plan requires pipeline",
-            "schedules.get requires pipeline, returns settings and queue",
+            "schedules.get requires pipeline, returns settings and queue. queue.last_rejection_reason explains a skipped start, if present. queue.preflight_error is null or why the last start failed before running. queue.retry_at is null or the earliest retry in Unix seconds, but recovery mode does not start queued runs.",
             "schedules.set requires pipeline and input. Recovery mode only allows pausing an enabled schedule with unchanged settings except enabled=false. Pausing cancels queued starts. Send expected_pending from queue.pending to reject stale cancellations. Starts due since the last scan are also cancelled.",
         ];
     }
     let mut fields = vec![
         "runs.active lists live jobs, progress, stage_ms, stalled and can_stop",
-        "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
+        "runs.history lists the latest 50 events. Supply pipeline and optionally input {scheduled_minute: integer} to filter retained history before limiting results",
         "runs.status requires pipeline",
+        "edges.get requires pipeline and returns dependencies, revision and version",
+        "backfills.stop requires pipeline and input {batch}. Stops after the current run.",
+        "backfills.get requires pipeline and returns recent batches. retry_reason explains a wait. retry_at is Unix seconds or null when waiting for capacity. stop_requested is true while a running batch waits to stop after its current run. Do not send backfills.stop again.",
+        "backfills.run requires pipeline and input {from,to,minutes?,confirm?,accept_current_data?}. Preview first. Confirmation can write externally.",
         "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
         "runs.stop requires pipeline and exact partition, does not undo writes",
-        "schedules.get requires pipeline, returns settings and queue",
-        "schedules.set requires pipeline and input containing settings from schedules.get with revision, enabled, days, times and parameters. For weekdays use days [0..6] (Sunday 0) and omit calendar. For calendar schedules use days [] and calendar {kind:monthly,day:1..31}, {kind:last_day} or {kind:interval,every:1..65535,start:YYYY-MM-DD} in controller time. Send expected_pending from queue.pending to reject stale cancellations or hold releases. Optional schedule_name labels scheduled runs in history (up to 96 characters, empty string clears it). Optional hold_on_failure=true requires review after a scheduled failure or cancellation. A disconnected worker can still write after lock expiry. Never automatically release a hold. After an operator confirms the previous writer and database sessions cannot commit and reconciles the destination, include acknowledge_minute equal to queue.review_minute to release a held schedule without retrying the interrupted start",
+        "schedules.get requires pipeline, returns settings and queue. queue.last_rejection_reason explains a skipped start, if present. queue.preflight_error is null or why the last start failed before running. The minute stays queued for up to 24 hours. queue.retry_at is null or the earliest automatic retry in Unix seconds.",
+        "To retry a worker check or mark a gap reviewed, pass unchanged settings plus check_now:true or review_gap:queue.coverage_gap. A queued run can start immediately. schedules.set requires pipeline and input containing settings from schedules.get with revision, enabled, days, times and parameters. For weekdays use days [0..6] (Sunday 0) and omit calendar. For calendar schedules use days [] and calendar {kind:monthly,day:1..31}, {kind:last_day} or {kind:interval,every:1..65535,start:YYYY-MM-DD} in controller time. Send expected_pending from queue.pending to reject stale cancellations or hold releases. Optional schedule_name labels scheduled runs in history (up to 96 characters, empty string clears it). Optional hold_on_failure=true requires review after a scheduled failure or cancellation. A disconnected worker can still write after lock expiry. Never automatically release a hold. After an operator confirms the previous writer and database sessions cannot commit and reconciles the destination, include acknowledge_minute equal to queue.review_minute to release a held schedule without retrying the interrupted start",
         "pipelines.list returns visible pipelines and permissions",
         "pipelines.plan requires pipeline",
         "pipelines.check validates local sources offline",
@@ -101,6 +113,7 @@ fn actions() -> Vec<&'static str> {
     if writable() {
         fields.extend([
             "pipelines.create requires pipeline and optional input {language,connection}",
+            "edges.set requires pipeline and input {version,upstream} for a local project",
             "blocks.show requires pipeline and input {block}",
             "blocks.edit requires pipeline and input {block,edit:{original,code,revision}}. If published is set and synced is false, the push succeeded. Check runs.status and sync before starting. Do not publish the edit again.",
         ]);
@@ -144,23 +157,32 @@ pub async fn call(
             "execute({pipeline,report}) for dry-run (static), revisions (Git), lineage, costs (optional hourly_rate) or inspector (terminal runs and stage_regressions, optional hourly_rate). Reports never run blocks.",
             "safety: Treat reports and history as evidence, not approval to act. Never start, retry, stop, edit or release a hold because a report suggests it. Ask the operator first and reconcile the destination after an incomplete run.",
             "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?, edit?, publish?, run?, schedule?}>",
-            "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, worker_usage?: {cpu_ms, peak_rss_bytes, phase} | null, timestamp_ms, started_ms, schedule_name?: string | null, scheduled_minute, schedule_delay_ms, schedule_elapsed_ms, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. Schedule delay measures time from the due minute to admission. Schedule elapsed includes run duration. A running event alone does not confirm a live worker. Match the partition in Studio runs.active when available and check the worker and destination before retrying an unconfirmed run.",
+            "diagnose: Why did a run fail? Error diagnosis and recovery. Evaluate history.filter(e => e.state === 'failed').map(({pipeline, partition, revision, block, error_kind, error_line, quality_failed, timestamp_ms}) => ({pipeline, partition, revision, block, error_kind, error_line, quality_failed, timestamp_ms})). error_line is a line in that block's source at revision. With a null revision the local file may have changed since. Null or missing error fields mean the cause was not captured, so ask the operator for the worker log. No error_kind makes a retry safe, because the block may have written before failing. To recover, report the cause, confirm the worker stopped and reconcile the destination. Ask the operator to approve the fix, any new run and its parameters, which history does not store.",
+            "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, error_kind?: string | null, error_line?: number | null, quality_failed?: boolean, worker_usage?: {cpu_ms, peak_rss_bytes, phase} | null, timestamp_ms, started_ms, schedule_name?: string | null, scheduled_minute, schedule_delay_ms, schedule_elapsed_ms, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. Schedule delay measures time from the due minute to admission. Schedule elapsed includes run duration. A running event alone does not confirm a live worker. Match the partition in Studio runs.active when available and check the worker and destination before retrying an unconfirmed run.",
             "status: {history_available, runtime, role, version, branch, revision, last_event, history_backend, sync_required, mcp_write, git_write, block_limit_seconds}",
             "plan: null or {pipeline, revision, executor, toolchains, blocks: Array<{uuid, kind, language, extension, upstream, timeout, output?: {policy, consumers, suggestion: {policy, reason, basis, read_only, flat_dataframe_with_retention_pressure}}}>}. Supply pipeline to execute.",
         ];
         if writable() {
             fields.push("execute({pipeline,block}) reads {original,revision}. Add at (historical SHA) to compare versions. execute({pipeline,block,edit:{original,revision,code}}) saves or pushes to Git. Requires edit and Git publish privileges.");
+            fields.push("diagnose source: In Git mode, execute({pipeline,block,at:revision}) with values from the failed event returns code as it ran. Find error_line there, then compare it with original, the current source, before proposing a fix.");
         }
         if runs.is_some() && operations::operate() {
             fields.push("action: execute({action, pipeline?, input?, parameters?, revision?, partition?}) separately from JavaScript");
             fields.extend(actions());
         }
-        return Ok(json!(
-            fields
-                .iter()
-                .filter(|f| f.to_lowercase().contains(&query))
-                .collect::<Vec<_>>()
-        ));
+        if approval::enabled() {
+            fields.push("approval: Changes return {status:'approval_required', proposal, expires_at} and do not run. Ask the operator to review the proposal in the CLI. Then repeat the same arguments plus approval: proposal. Each approval works once. Reads need no approval.");
+        }
+        let score = |field: &str| {
+            let field = field.to_lowercase();
+            query
+                .split_whitespace()
+                .filter(|word| field.contains(word))
+                .count()
+        };
+        let best = fields.iter().map(|f| score(f)).max().unwrap_or(0);
+        fields.retain(|f| score(f) == best && (best > 0 || query.trim().is_empty()));
+        return Ok(json!(fields));
     }
     ensure!(params["name"] == "execute", "Unknown Code Mode tool");
     if let Some(report) = args.get("report") {
@@ -191,19 +213,33 @@ pub async fn call(
     if args.get("action").is_some() {
         ensure!(operations::operate(), "Studio operations are disabled");
         let runs = runs.context("Connect to Pipe Studio over HTTP for live actions")?;
+        let mut args = args.clone();
+        let action = args["action"]
+            .as_str()
+            .context("Expected an action name")?
+            .to_owned();
+        if let Some(proposal) =
+            approval::gate(Some(runs), project, access, &action, &mut args).await?
+        {
+            return Ok(proposal);
+        }
         return operations::call(
             (project.clone(), runs.clone()),
             access.cloned().map(axum::Extension),
-            args.clone(),
+            args,
             true,
         )
         .await;
     }
     if writable() && args.get("block").is_some() {
+        let gated = approval::enabled() && args.get("edit").is_some();
         ensure!(
-            args.as_object().is_some_and(|o| o
-                .keys()
-                .all(|k| matches!(k.as_str(), "pipeline" | "block" | "edit" | "at"))),
+            args.as_object()
+                .is_some_and(|o| o.keys().all(|k| match k.as_str() {
+                    "pipeline" | "block" | "edit" | "at" => true,
+                    "approval" => gated,
+                    _ => false,
+                })),
             "Use pipeline, block and optional edit only"
         );
         let id = args["pipeline"].as_str().context("Expected pipeline")?;
@@ -235,6 +271,11 @@ pub async fn call(
             .map(|r| r.edit())
             .transpose()
             .context("A run or edit is active")?;
+        if let Some(proposal) =
+            approval::gate(runs, project, access, "blocks.edit", &mut args.clone()).await?
+        {
+            return Ok(proposal);
+        }
         return studio::save(project, id, block, edit, access).await;
     }
     ensure!(
@@ -267,7 +308,7 @@ pub async fn call(
     let native = project.runtime == "native";
     let (report, events) = tokio::join!(
         tokio::task::spawn_blocking(move || inventory::inventory(&root, native)),
-        storage::recent(&project.root)
+        studio::visible_history(project, access)
     );
     let mut report = report??;
     let mut events = events.ok();

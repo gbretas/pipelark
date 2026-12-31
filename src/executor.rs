@@ -39,8 +39,9 @@ pub fn has_pool(alias: &str) -> Result<bool> {
     Ok(pools()?.contains_key(alias))
 }
 
-fn pick<'a>(alias: &str, pool: &'a [Target]) -> Result<&'a Target> {
-    static NEXT: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+fn pick<'a>(alias: &str, id: &str, pool: &'a [Target]) -> Result<&'a Target> {
+    // Rotate per pipeline. Other starts must not steer a retry back to the same dead worker.
+    static NEXT: Mutex<BTreeMap<(String, String), usize>> = Mutex::new(BTreeMap::new());
 
     ensure!(!pool.is_empty(), "Empty executor pool");
     for target in pool {
@@ -57,7 +58,10 @@ fn pick<'a>(alias: &str, pool: &'a [Target]) -> Result<&'a Target> {
     let mut next = NEXT
         .lock()
         .map_err(|_| anyhow!("Executor pool lock poisoned"))?;
-    let index = next.entry(alias.to_owned()).or_default();
+    let start = next.keys().filter(|(pool, _)| pool == alias).count();
+    let index = next
+        .entry((alias.to_owned(), id.to_owned()))
+        .or_insert(start);
     let target = &pool[*index % pool.len()];
     *index = (*index + 1) % pool.len();
     Ok(target)
@@ -83,6 +87,8 @@ pub fn command(
         "-S",
         "none",
         "-oBatchMode=yes",
+        "-oConnectTimeout=10",
+        "-oConnectionAttempts=1",
         "-oServerAliveInterval=3",
         "-oServerAliveCountMax=3",
         "-oPreferredAuthentications=publickey",
@@ -95,7 +101,7 @@ pub fn command(
     ]);
     let pools = pools()?;
     let project = if let Some(pool) = pools.get(alias) {
-        let target = pick(alias, pool)?;
+        let target = pick(alias, id, pool)?;
         ssh.args(["--", &target.host]);
         target.project.clone()
     } else {

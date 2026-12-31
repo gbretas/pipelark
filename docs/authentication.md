@@ -39,6 +39,27 @@ set a password of at least 15 characters, issue personal read-only keys (up to 9
 or revoke a key or OAuth grant. Changing a password ends browser sessions. Revoke agent
 access separately. Remove departed users from the allowlist and restart the service.
 
+## When the sign-in service is unavailable
+
+If Studio cannot read or write its identity database, it denies access and
+answers HTTP 503 with `Retry-After: 5`. It does not report an expired session
+or a wrong password. This applies to Studio requests, `/mcp`, sign-in, email
+code requests, password changes and personal keys. The answer is the same for
+every address, so it does not show who has access.
+
+- Keep the Studio tab open. Existing sessions, keys and unsaved text are not
+  discarded. Try again once the service is back. Do not replace keys.
+- The Studio log has one line when identity storage becomes unavailable and one
+  when it recovers. Neither includes an address or database error. Check the
+  database, or free space and permissions in `PIPELARK_AUTH_DIR`.
+- HTTP 401 still means that the credential, session or key was refused, or that
+  there were too many attempts. HTTP 429 at sign-in means Studio is busy.
+- A failed email delivery is only logged, because reporting it would reveal
+  that the address has access. If no code arrives, check the SMTP settings.
+
+If the connection fails while saving, a password change, sign-in or new key
+[may still have been saved](identity-postgres.md#configure-studio).
+
 ## Restrict access by email
 
 Set `PIPELARK_ACCESS_FILE=/etc/pipelark/users.yaml` and

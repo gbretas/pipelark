@@ -43,7 +43,7 @@ pub async fn read(
             crate::lineage::analyze(&revision.project, id)
         }
         "inspector" | "costs" => {
-            let mut history = crate::storage::recent(&project.root).await?;
+            let mut history = crate::storage::recent_for(&project.root, &[id.to_owned()]).await?;
             if let Some(a) = access {
                 crate::studio::scope(&mut history, a);
             }

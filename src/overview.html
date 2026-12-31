@@ -49,6 +49,16 @@
 #overviewDialog .block-time { display:grid; grid-template-columns:minmax(0,1fr) 26% 80px minmax(90px,auto); gap:12px; align-items:center }
 #overviewDialog .block-time > :nth-child(3) { text-align:right }
 #overviewDialog .block-time .status { justify-self:end }
+#overviewAttention { margin-bottom:18px }
+#overviewAttention ul { margin:0; padding:0; list-style:none; border:1px solid color-mix(in srgb,var(--red) 40%,var(--edge)); border-radius:7px; background:var(--surface) }
+#overviewAttention li { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:10px 14px }
+#overviewAttention li + li { border-top:1px solid var(--edge) }
+#overviewAttention li > div:first-child { display:grid; gap:3px; flex:1 1 280px; min-width:0; overflow-wrap:anywhere }
+#overviewAttention li strong { font:600 13px var(--mono) }
+#overviewAttention li span { color:var(--red); font-size:12px }
+#overviewAttention li:is([data-state=started],[data-state=plan]) span { color:var(--amber) }
+#overviewAttention button { min-height:30px; padding:0 10px; font-size:12px }
+#attentionMore { margin-top:8px }
 #overviewStats {
   display:grid; grid-template-columns:repeat(5,1fr); gap:3px; padding:3px;
   background:var(--bg); border:1px solid var(--edge); border-radius:7px;
@@ -104,7 +114,8 @@
 #overviewEmpty svg { width:24px; height:24px; margin-bottom:4px }
 #overviewMessage { display:grid; gap:4px }
 #overviewMessage strong { color:var(--ink); font-size:14px; font-weight:600 }
-#overviewClear { margin-top:4px }
+#overviewClear, #overviewNext { margin-top:4px }
+#overviewNext svg { width:17px; height:17px; margin:0 }
 #compareRuns { margin-left:auto }
 #compareDialog { width:min(780px,96vw); max-width:96vw; font-variant-numeric:tabular-nums }
 #compareChoices, #rowCounts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:16px 0 }
@@ -150,6 +161,8 @@
   #overviewDialog .block-time { grid-template-columns:minmax(0,1fr) auto auto; gap:4px 8px }
   #overviewDialog .block-time .overview-track { grid-column:1/-1; grid-row:2 }
   #overviewDialog .block-time .status { font-size:11px }
+  #overviewAttention li { padding:10px }
+  #overviewAttention button { min-height:36px }
   #overviewStats { grid-template-columns:.65fr 1fr 1fr }
   #overviewStats button { min-height:38px }
   #overviewStats button:first-child { grid-row:span 2; flex-direction:column; justify-content:center; gap:0 }
@@ -200,9 +213,18 @@
       <h3 id="overviewActive">Live monitor</h3>
       <small id="overviewLiveStatus" role="status"></small>
     </div>
+    <div id="overviewDraining" class="notice warn" role="status"></div>
     <div id="overviewLiveError" class="notice" role="alert"></div>
     <div id="overviewStopError" class="notice" role="alert"></div>
     <section id="overviewLive" aria-labelledby="overviewActive"></section>
+    <section id="overviewAttention" aria-labelledby="attentionTitle" hidden>
+      <div class="row spread overview-heading">
+        <h3 id="attentionTitle">Needs attention</h3>
+        <small>Failures, missing results and plan issues · Check destinations before running again</small>
+      </div>
+      <ul id="attentionList"></ul>
+      <button id="attentionMore" type="button" aria-controls="attentionList" hidden></button>
+    </section>
     <div class="row spread overview-heading">
       <h3>Recent history</h3>
       <button id="compareRuns" type="button" aria-haspopup="dialog" hidden>Compare runs</button>
@@ -232,6 +254,7 @@
       <svg aria-hidden="true"><use href="#historyIcon"/></svg>
       <span id="overviewMessage" role="status"></span>
       <button type="button" id="overviewClear" hidden>Clear filters</button>
+      <button type="button" id="overviewNext" class="primary" hidden></button>
     </div>
   </div>
 </dialog>
@@ -381,13 +404,17 @@ function compareRuns(groups, selected = current?.uuid) {
   const message = $('overviewMessage'), metrics = $('overviewSummary');
   const scope = $('overviewScope'), liveStatus = $('overviewLiveStatus');
   const live = $('overviewLive'), entries = new Map(), expanded = new Set(), stopping = new Set();
+  // Runs that left the live list. Their result can be missing until the next history load.
+  const leaving = new Set();
   const key = r => JSON.stringify([r.pipeline, r.partition]);
   const p95 = times => times[Math.ceil(times.length * .95) - 1];
-  let runs = [], filter = '', request = 0, historyRequest = 0, nextPoll, nextHistory;
+  const stamp = ms => new Date(ms).toLocaleString('en', {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
+  const next = $('overviewNext'), attention = $('attentionList'), more = $('attentionMore');
+  let runs = [], loaded = false, allFailing = false, draining = false, filter = '', request = 0, historyRequest = 0, liveAt = 0, nextPoll, nextHistory;
   document.querySelector('#sidebar > .search').before(opener);
   opener.hidden = false;
 
-  function pipelineLink(button, id, target, monitor = false) {
+  function pipelineLink(button, id, target, after) {
     const pipeline = () => inventory?.pipelines.find(p => p.uuid === id);
     button.disabled = !pipeline();
     button.title = button.disabled ? id + ' is unavailable in this workspace' : 'Open pipeline ' + id;
@@ -398,11 +425,123 @@ function compareRuns(groups, selected = current?.uuid) {
       dialog.close();
       navigation(false);
       if (p !== current) selectPipeline(p, target);
-      else {
-        if (switchBlock) openBlock(target);
-        if (monitor) switchTab(false);
-      }
+      else if (switchBlock) openBlock(target);
+      after?.();
     };
+  }
+
+  function showMonitor(tab) {
+    navigation(false);
+    $('jumpRun').click();
+    $(tab).click();
+    $(tab).focus({preventScroll:true});
+  }
+
+  // A start without a result, confirmed absent from a later live snapshot.
+  const unresolved = e => e.state === 'started' && e.timestamp_ms < liveAt && !entries.has(key(e)) && !leaving.has(key(e));
+
+  // Saved metadata or source findings already in the inventory. No extra requests.
+  function planIssue(p) {
+    if (p.verdict !== 'plannable') return {text:'Plan issue at last reload · ' + (p.reason || 'Review the plan.')};
+    const finding = p.findings?.[0];
+    return finding && {text:'Source issue at last check · ' + finding.block + ' · ' + finding.reason, block:finding.block};
+  }
+
+  // Uncertain runs first. A later run on another partition does not settle an earlier start.
+  // Skips failures of pipelines that are running again, and pipelines missing from the workspace.
+  function incidents() {
+    const groups = new Map(), retrying = new Set([...entries.keys()].map(id => JSON.parse(id)[0]));
+    for (const event of runs) {
+      const id = event.pipeline;
+      if (event.state === 'started' ? !unresolved(event) : retrying.has(id)) continue;
+      if (!groups.has(id)) {
+        const pipeline = inventory?.pipelines.find(p => p.uuid === id);
+        groups.set(id, {id, pipeline, latest:event, settled:[], open:[], issue:pipeline && planIssue(pipeline)});
+      }
+      groups.get(id)[event.state === 'started' ? 'open' : 'settled'].push(event);
+    }
+    const rank = r => r.latest.state === 'started' ? 0 : r.latest.state === 'failed' ? 1 : r.open.length ? 2 : 3;
+    return [...groups.values()].filter(r => r.pipeline && (rank(r) < 3 || r.issue)).sort((a, b) => rank(a) - rank(b));
+  }
+
+  function showStarts(id) {
+    filter = 'started';
+    search.value = id;
+    render();
+    $('overviewStats').scrollIntoView({block:'start'});
+    search.focus({preventScroll:true});
+  }
+
+  function attentionRow({id, latest, settled, open, issue}) {
+    const failed = latest.state === 'failed', uncertain = !failed && open.length > 0;
+    const event = uncertain ? open[0] : latest;
+    const other = settled.findIndex(e => e.state !== 'failed');
+    const streak = other < 0 ? settled.length : other;
+    const success = settled.find(e => e.state === 'completed');
+    const ended = event.blocks?.length > 0 && event.completed >= event.blocks.length;
+    const reason = uncertain ? event === latest ? 'No result recorded. It may still be running. Check the worker and destination before retrying.'
+        : 'An earlier start has no result. Later runs do not confirm its writes. Check its destination.'
+      : !failed ? issue.text
+      : event.quality_failed ? (event.block || 'A block') + ' failed its quality check'
+      : ended ? 'Failed after the last block' : event.block ? 'Failed at ' + event.block : 'Failed before the first block';
+    const item = element('li'), text = element('div'), actions = element('div', 'row');
+    item.dataset.state = uncertain ? 'started' : failed ? 'failed' : 'plan';
+    text.append(element('strong', '', id), element('span', '', reason));
+    if (issue && (uncertain || failed)) text.append(element('span', '', issue.text));
+    text.append(element('small', '', [
+      (uncertain ? 'Started ' : failed ? '' : 'Last run ' + label(latest.state).toLowerCase() + ' ') + stamp(event.timestamp_ms),
+      uncertain && event.schedule_name, uncertain && 'Partition ' + event.partition,
+      uncertain ? open.length > 1 && open.length + ' starts without a result'
+        : open.length > 0 && open.length + (open.length === 1 ? ' earlier start' : ' earlier starts') + ' without a result',
+      streak > 1 && streak + ' failures in a row',
+      (uncertain || failed) && (success ? 'Last success ' + stamp(success.timestamp_ms) : 'No success in recent history')
+    ].filter(Boolean).join(' · ')));
+    function add(name) {
+      const button = element('button', '', name);
+      button.setAttribute('aria-label', name + ' for ' + id);
+      button.dataset.action = JSON.stringify([id, name]);
+      actions.append(button);
+      return button;
+    }
+    if (failed && event.block && !ended) pipelineLink(add('Open failed block'), id, event.block);
+    if (issue) pipelineLink(add(issue.block ? 'Open source issue' : 'Review plan'), id, issue.block);
+    if (open.length > 1 || (open.length && !uncertain)) add('Show missing results').onclick = () => showStarts(id);
+    pipelineLink(add('Run details'), id, null, () => showMonitor('historyTab'));
+    item.append(text, actions);
+    return item;
+  }
+
+  function renderAttention() {
+    const rows = incidents(), focused = attention.contains(document.activeElement) && document.activeElement.dataset.action;
+    $('overviewAttention').hidden = !rows.length;
+    attention.replaceChildren(...rows.slice(0, allFailing ? undefined : 3).map(attentionRow));
+    more.hidden = rows.length <= 3;
+    more.textContent = allFailing ? 'Show fewer' : 'Show all ' + rows.length;
+    more.setAttribute('aria-expanded', allFailing);
+    if (focused) [...attention.querySelectorAll('button')].find(b => b.dataset.action === focused)?.focus({preventScroll:true});
+  }
+
+  // Returns title, text and an optional action for a workspace without recent results.
+  function firstStep() {
+    if (entries.size) return ['Run in progress', 'Its result and block timings will appear here.'];
+    if (inspecting) return ['Opening your workspace…', ''];
+    if (draining) return ['Studio is shutting down', 'Starts and source edits are available again after it restarts.'];
+    if (!current) {
+      const create = !$('createFirst').hidden;
+      return [$('welcome').textContent, $('intro').textContent, create ? 'Create pipeline' : 'Reload workspace',
+        create ? 'plus' : 'refreshIcon', () => $(create ? 'createFirst' : 'retryInspect').click()];
+    }
+    const id = current.uuid;
+    const blocked = recovering() ? 'Recovery mode blocks runs. You can still review ' + id + '.'
+      : inventory.runs_disabled ? 'Runs are disabled in this workspace. You can still review ' + id + '.'
+      : current.run === false ? 'Your team policy restricts running ' + id + '. You can still review it.'
+      : current.verdict !== 'plannable' ? id + ' has plan issues to resolve before it can run.' : '';
+    // Team history can be empty while older or filtered runs exist, so never suggest a first run.
+    if (inventory.team_access) return ['No runs in visible history',
+      blocked || 'Older runs can be missing here. Check the schedule and destination of ' + id + ' before you run it.',
+      'Review pipeline', 'right', () => showMonitor('runTab')];
+    return ['No recent runs', blocked || 'Review the plan for ' + id + ' before you run it. Results and block timings will appear here.',
+      blocked ? 'Review pipeline' : 'Go to run controls', 'right', () => showMonitor('runTab')];
   }
 
   function track(ms, max, state) {
@@ -477,7 +616,7 @@ function compareRuns(groups, selected = current?.uuid) {
       const index = run.completed, ms = run.stage_ms?.[index];
       const currentBlock = ms != null || run.attempts[index] ? run.blocks[index] : null;
       const total = run.state !== 'unknown' && run.started_ms ? Math.max(0, now - run.started_ms) : null;
-      pipelineLink(link, run.pipeline, currentBlock, true);
+      pipelineLink(link, run.pipeline, currentBlock, () => switchTab(false));
       badge(state, run.state);
       elapsed.textContent = total == null ? '—' : duration(total);
       elapsed.title = run.started_ms ? 'Started ' + new Date(run.started_ms).toLocaleString('en') : '';
@@ -523,9 +662,8 @@ function compareRuns(groups, selected = current?.uuid) {
     state.dataset.state = event.state;
     const block = element('small', 'clip mono', event.block || '—');
     const elapsed = element('span', 'overview-duration');
-    const date = new Date(event.timestamp_ms);
-    const time = element('time', '', date.toLocaleString('en', {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false}));
-    time.title = date.toLocaleString('en');
+    const time = element('time', '', stamp(event.timestamp_ms));
+    time.title = new Date(event.timestamp_ms).toLocaleString('en');
     if (event.duration_ms == null) elapsed.textContent = '—';
     else elapsed.append(track(event.duration_ms, maxDuration, event.state), element('span', '', duration(event.duration_ms)));
     button.append(name, state, block, elapsed, time);
@@ -566,6 +704,7 @@ function compareRuns(groups, selected = current?.uuid) {
   }
 
   function render() {
+    renderAttention();
     const term = search.value.trim().toLowerCase();
     const history = runs.filter(r => r.state !== 'started' || !entries.has(key(r)));
     const groups = comparisonGroups(history);
@@ -601,16 +740,25 @@ function compareRuns(groups, selected = current?.uuid) {
     $('overviewData').hidden = !history.length;
     empty.hidden = !!rows.length;
     clear.hidden = !history.length;
+    next.hidden = true;
     if (!rows.length) {
+      const [title, text, action, symbol, go] = history.length ? ['No matching runs', 'Older runs can be outside this window.'] : firstStep();
       empty.querySelector('use').setAttribute('href', history.length ? '#searchIcon' : '#historyIcon');
-      message.replaceChildren(element('strong', '', history.length ? 'No matching runs' : 'No run history yet'));
-      if (!history.length) message.append('Run results and block timings will appear here.');
+      if (message.textContent !== title + text) message.replaceChildren(element('strong', '', title), text);
+      next.hidden = !action;
+      if (action && next.textContent !== action) next.replaceChildren(icon(symbol), action);
+      next.onclick = () => {
+        dialog.close();
+        navigation(false);
+        go();
+      };
     }
   }
 
   async function load() {
     const id = ++historyRequest;
     nextHistory = Infinity;
+    const settled = [...leaving];
     try {
       const { events } = await api('/api/history');
       if (historyRequest !== id || !dialog.open) return;
@@ -623,24 +771,43 @@ function compareRuns(groups, selected = current?.uuid) {
       }
       $('overviewError').textContent = '';
       $('overviewWindow').textContent = 'Up to 50 events · Updated ' + new Date().toLocaleTimeString('en');
-      if (recent.length && recent.length === runs.length &&
+      for (const run of settled) leaving.delete(run);
+      if (!settled.length && recent.length && recent.length === runs.length &&
           recent.every((e, i) => key(e) === key(runs[i]) && e.state === runs[i].state)) return;
       runs = recent;
+      loaded = true;
       render();
     } catch (error) {
       if (historyRequest !== id || !dialog.open) return;
-      empty.hidden = true;
-      $('overviewError').textContent = 'Could not load run history. ' + error.message;
+      if (!runs.length) {
+        loaded = false;
+        empty.hidden = true;
+      }
+      $('overviewError').textContent = (runs.length ? 'Could not refresh run history. Showing the last loaded results.'
+        : 'Could not load run history.') + ' Retrying automatically. ' + error.message;
     } finally {
       if (historyRequest === id) nextHistory = Date.now() + 15000;
     }
+  }
+
+  // In split mode only this web process stops. The scheduler keeps its own runs.
+  function showDraining(value, rows = []) {
+    const toggled = draining !== value, notice = $('overviewDraining');
+    const split = inventory?.role === 'web';
+    const text = !value ? '' : 'Studio is shutting down and refuses new starts and source edits until it restarts.' +
+      (rows.some(active) ? (split ? ' Runs this Studio started' : ' Active runs') + ' have until the shutdown limit to finish.' : '') +
+      (split ? ' The separate scheduler is not affected.' : '') +
+      (rows.some(r => r.can_stop) ? ' Stop a run only to cancel it.' : '');
+    draining = value;
+    if (notice.textContent !== text) notice.textContent = text;
+    return toggled;
   }
 
   async function poll() {
     clearTimeout(nextPoll);
     const id = ++request;
     try {
-      const {runs: snapshot, now_ms, stall_seconds} = await api('/api/runs/active');
+      const {runs: snapshot, now_ms, stall_seconds, draining: closing = false} = await api('/api/runs/active');
       if (request !== id || !dialog.open) return;
       const keys = new Set(snapshot.map(key));
       let removed = false, alerts = 0;
@@ -648,6 +815,7 @@ function compareRuns(groups, selected = current?.uuid) {
         if (keys.has(id)) continue;
         entry.card.remove();
         entries.delete(id);
+        leaving.add(id);
         removed = true;
       }
       const added = entries.size !== snapshot.length;
@@ -663,17 +831,28 @@ function compareRuns(groups, selected = current?.uuid) {
       const text = (count ? count + ' active' : 'No active runs') + (alerts ? ' · ' + alerts + ' for review' : '');
       liveStatus.classList.toggle('review', alerts > 0);
       if (liveStatus.textContent !== text) liveStatus.textContent = text;
-      if ((added || removed) && runs.length) render();
-      if (removed && nextHistory !== Infinity) load();
+      const before = liveAt;
+      liveAt = now_ms;
+      const reconnected = !before && leaving.size > 0;
+      const toggled = showDraining(closing, snapshot);
+      const confirmed = runs.some(e => e.timestamp_ms >= before && unresolved(e));
+      if ((added || removed || confirmed || toggled) && loaded) render();
+      if ((removed || reconnected) && nextHistory !== Infinity) load();
     } catch (error) {
       if (request !== id || !dialog.open) return;
       scope.dataset.live = 'false';
       scope.textContent = 'Live updates paused';
       liveStatus.textContent = '';
-      $('overviewLiveError').textContent = 'Live status unavailable. ' + error.message + ' Retrying…';
+      liveAt = 0;
+      for (const id of entries.keys()) leaving.add(id);
+      const unconfirmed = [...new Set([...leaving].map(id => JSON.parse(id)[0]))];
+      $('overviewDraining').textContent = '';
+      $('overviewLiveError').textContent = 'Live status unavailable. ' +
+        (draining ? 'Studio was shutting down at the last check. ' : '') + error.message + ' Retrying…' +
+        (unconfirmed.length ? ' Result not confirmed for ' + unconfirmed.join(', ') + '. Check the destination before running again.' : '');
       entries.clear();
       live.replaceChildren();
-      if (runs.length) render();
+      if (loaded) render();
     } finally {
       if (request === id && dialog.open) {
         if (Date.now() >= nextHistory) load();
@@ -687,6 +866,10 @@ function compareRuns(groups, selected = current?.uuid) {
     filter = button.value;
     render();
   };
+  more.onclick = () => {
+    allFailing = !allFailing;
+    renderAttention();
+  };
   search.oninput = render;
   clear.onclick = () => {
     filter = search.value = '';
@@ -697,8 +880,12 @@ function compareRuns(groups, selected = current?.uuid) {
     filter = search.value = '';
     expanded.clear();
     entries.clear();
+    leaving.clear();
+    liveAt = 0;
     live.replaceChildren();
     runs = [];
+    loaded = allFailing = false;
+    showDraining(false);
     delete scope.dataset.live;
     scope.textContent = 'Workspace activity';
     liveStatus.classList.remove('review');
@@ -706,7 +893,7 @@ function compareRuns(groups, selected = current?.uuid) {
     $('overviewWindow').textContent = 'Up to 50 recent events';
     $('compareRuns').hidden = true;
     $('overviewError').textContent = $('overviewLiveError').textContent = $('overviewStopError').textContent = '';
-    $('overviewData').hidden = clear.hidden = true;
+    $('overviewData').hidden = $('overviewAttention').hidden = clear.hidden = next.hidden = true;
     empty.hidden = false;
     empty.querySelector('use').setAttribute('href', '#refreshIcon');
     message.textContent = 'Loading run history…';

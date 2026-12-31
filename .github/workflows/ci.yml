@@ -42,7 +42,7 @@ jobs:
           const read = file => require('node:fs').readFileSync('src/' + file + '.html', 'utf8');
           const [, script] = read('overview').split('<script>');
           if (!script) throw new Error('Missing overview script');
-          const reports = ['lineage', 'costs'].map(name => require('node:fs').readFileSync('src/' + name + '.js', 'utf8'));
+          const reports = ['shortcuts','palette','diagnostics','backfill','edges','lineage','costs'].map(name => require('node:fs').readFileSync('src/' + name + '.js', 'utf8'));
           const html = read('studio').replace('</script>', () => [...reports, script].join('\n'));
           const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
           if (!scripts.length) throw new Error('Missing Studio script');
@@ -81,7 +81,7 @@ jobs:
           cache-dependency-glob: requirements.txt
 
       - name: Compile embedded Python entry points
-        run: uv run --no-project --python 3.11 python -m py_compile scripts/parity.py scripts/reconcile.py alerts.py local.py server.py worker.py native.py sql_blocks.py workspace.py secret_files.py deploy/worker-entry.py
+        run: uv run --no-project --python 3.11 python -m py_compile quality.py block_cache.py scripts/autoscale.py scripts/migration_gate.py scripts/parity.py scripts/reconcile.py alerts.py local.py server.py worker.py native.py sql_blocks.py workspace.py secret_files.py deploy/worker-entry.py
 
       - name: Check Python dependency pins
         run: |
@@ -93,8 +93,23 @@ jobs:
           PIPELARK_BIN: ${{ github.workspace }}/target/debug/pipelark
         run: |
           python=$(uv run --no-project --python 3.11 python -c "import sys; print(sys.executable)")
-          for suite in worker_loss alerts calendar delivery reconciliation history_loss operations usage offline_restore recovery_role sql native workspaces data git publish migration; do
+          for suite in worker_loss shutdown claim_outage alerts calendar delivery reconciliation history_loss operations usage offline_restore recovery_role sql native workspaces data git publish migration; do
             echo "::group::stress_$suite"
             "$python" -B -S "tests/stress_$suite.py"
             echo "::endgroup::"
+          done
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build Studio and executor from the distributed Docker context
+        run: |
+          docker build --target studio -t pipelark-studio:ci .
+          docker build --target executor -t pipelark-executor:ci .
+          for image in pipelark-studio:ci pipelark-executor:ci; do
+            docker run --rm --network none --entrypoint pipelark "$image" --version
           done

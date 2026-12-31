@@ -25,9 +25,9 @@ scheduled runs for review before later starts can proceed.
 
 > **Beta 13** · Start with the included demo or a disposable project.
 > Native [schedules](docs/teams.md#manage-a-local-schedule) require one scheduler
-> per workspace. This candidate queues busy starts for up to 24 hours.
-> The published preview skips missed starts. Keep production schedules on
-> their existing runner while validating migrations.
+> per workspace. Starts wait up to 24 hours for a busy pipeline or worker,
+> then expire. Keep production schedules on their existing runner while
+> validating migrations.
 
 ## Before you change a pipeline
 
@@ -38,6 +38,27 @@ same reports with read access.
 
 - [Declare lineage](docs/lineage.md) · [Estimate costs](docs/costs.md) · [Diagnose regressions](docs/inspector.md)
 - [Compare exported partitions offline](docs/reconciliation.md#batch-parity) · [Resume from a checkpoint](docs/checkpoints.md) · [Pool SQL connections](docs/connections.md)
+
+## Coming in Beta 14
+
+The published binaries are still Beta 13 and do not include these features.
+To try them now, [build this source](#build-from-source) and confirm that
+`target/release/pipelark --version` prints `0.1.0-beta.14`.
+
+| When this happens | Beta 14 can | Know the limit |
+| --- | --- | --- |
+| A schedule missed runs | [Preview and backfill](docs/backfill.md) the minutes you select | 200 scheduled minutes per preview. Blocks must use the scheduled minute, not today's date |
+| A Python block fails | [Show the error category and line](docs/diagnostics.md) in Studio without exposing the message | Native runtime only. The traceback stays in the worker log |
+| A block returns bad data | [Stop before the next block](docs/quality.md) on missing columns, nulls, duplicates or row counts | Cannot undo writes made by the block itself |
+| An agent wants to change or run something | [Wait for approval in your terminal](docs/approval.md) and keep an [audit trail](docs/audit.md) | Both are off by default and configured separately |
+| You restart Studio | [Let active runs finish](docs/deployment.md#stop-without-interrupting-a-run) and keep queued starts | Waits 8 seconds by default. Longer runs are stopped and can leave partial writes |
+
+- **Build and review.** [Edit dependencies](docs/edges.md) · [Preview a Git revision](docs/preview.md) · [Reuse transformer outputs](docs/block-cache.md)
+- **Migrate and operate.** [Gate a Mage migration](docs/migration-gate.md) · [Rehearse a lost service](docs/chaos.md) · [Scale ECS executors](docs/autoscale.md) (experimental, not validated on live ECS)
+
+Upgrading an existing workspace? Read the [Beta 14 upgrade and rollback steps](docs/install.md#upgrading-to-beta-14)
+first. Beta 13 ignores approval and quality settings, so a rollback removes
+those protections.
 
 ## From a failed run to the line of code
 
@@ -226,7 +247,9 @@ The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive b
 Upgrading to Beta 13? Read the [upgrade and rollback notes](docs/install.md#upgrading-to-beta-13) before resuming schedules.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
-To build from source on macOS or Linux, use Git, stable Rust, a C compiler and Python 3.11.
+### Build from source
+
+Use this path for [Beta 14 features](#coming-in-beta-14). On macOS or Linux, you need Git, Rust 1.89 or later, a C compiler and Python 3.11.
 The native install works without uv, Mage or a database.
 
 ```sh

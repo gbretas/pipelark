@@ -16,6 +16,22 @@ fn requirements(spec: &serde_yaml_ng::Value) -> Result<BTreeSet<&str>> {
     Ok(names)
 }
 
+fn diagnose(project: &Project, id: &str, error: &anyhow::Error) -> &'static str {
+    let message = error.to_string();
+    if message == "Split roles require a remote executor pool" {
+        return "No worker pool for this controller role. Set pipelark_executor in metadata.yaml or PIPELARK_DEFAULT_EXECUTOR.";
+    }
+    if message.contains("requires a Python producer and pipelark_output") {
+        return "Invalid pipelark_output. Use shared, copy or parquet on a Python block.";
+    }
+    let hint = inventory::reason(error);
+    // `pipelark plan` skips native settings. It would pass and hide this failure.
+    if hint.starts_with("Invalid or unreadable metadata") && plan::load(&project.root, id).is_ok() {
+        return "Invalid native settings. Review variables, toolchains (quoted versions) and pipelark_executor in the project and pipeline metadata.yaml.";
+    }
+    hint
+}
+
 pub fn simulate(project: &Project, id: &str) -> Result<Value> {
     plan::validate_id(id)?;
     let pipelines = project.root.join("pipelines");
@@ -31,7 +47,7 @@ pub fn simulate(project: &Project, id: &str) -> Result<Value> {
     );
     let (blocks, settings) = plan::project_metadata(&project.root)
         .and_then(|meta| plan::inspect(&project.root, id, &meta, project.runtime == "native"))
-        .map_err(|e| anyhow!(inventory::reason(&e)))?;
+        .map_err(|e| anyhow!(diagnose(project, id, &e)))?;
     let settings = settings.context("Dry run requires the native runtime")?;
 
     let mut downstream = HashMap::<&str, Vec<&str>>::new();

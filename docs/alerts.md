@@ -2,8 +2,10 @@
 
 Send workspace alerts to one email address, one phone number or both.
 Each message identifies the pipeline, run partition and last known block
-when available. Keep sensitive data out of these identifiers. Alerts omit
-run variables, block output, exception text and logs.
+when available. It ends with the UTC time when Studio queued the alert,
+because retries or a restart can delay delivery. Keep sensitive data out of
+these identifiers. Alerts omit run variables, block output, exception text
+and logs.
 
 | State | What to check |
 | --- | --- |
@@ -11,12 +13,69 @@ run variables, block output, exception text and logs.
 | `cancelled` | Optional. Verify any writes made before the stop was confirmed. |
 | `stalled` | No block progress was reported for the configured interval. A long block can still be healthy. Check the worker before stopping it. |
 | `unknown` | Studio shows this in the dashboard when a controller disconnects. Check the worker and destination before retrying. |
+| `preflight` | A scheduled run is waiting because a check failed before start. Review `preflight_error` in the [schedule queue](teams.md). One notice per incident. |
+| `rejected` | A scheduled minute was refused at admission and skipped. Nothing started. One notice per incident. See below. |
+| `expired` | A scheduled run waited 24 hours and left the queue without starting. See below. |
+| `backfill_stopped` | A backfill stopped before confirming its next run. Check the batch reason under **Backfill** before starting the remaining minutes. |
+| `held` | Scheduled starts for the pipeline are on hold until someone reviews the last scheduled run. See below. |
+
+`preflight`, `rejected`, `expired` and `backfill_stopped` have no run to open, so their
+partition is `not_started`. For `held` it is `unconfirmed`, because the run may
+have started. These five never include the error, host or scheduled minutes.
 
 The controller sends one stall warning per block and a separate alert if
 the run fails. A disconnected controller cannot send its own warning.
 An alert does not cancel or retry a run. These destinations apply across
 the workspace, independently of [team notifications](teams.md#route-run-notifications).
 Choose recipients authorized to see identifiers from every pipeline.
+
+### Rejected scheduled runs
+
+A rejection happens before any block runs, for example when the pipeline was
+renamed or its plan became invalid. Unlike `preflight`, the minute leaves the
+queue and is not retried. The schedule stays enabled, so later minutes can be
+skipped too. If the notice could not be queued, the next rejection retries the notice.
+Once queued, another notice requires an accepted start or a schedule save.
+
+1. Read `queue.last_rejection_reason` and `queue.last_rejected` in
+   `schedules.get`, or the last rejection under **Schedule** in Pipe Studio.
+2. Fix the pipeline or controller setting. Pause the schedule if the fix will
+   take time.
+3. Preview a [backfill](backfill.md) from the first missed minute. Rejected
+   minutes do not start on their own.
+
+### Expired scheduled runs
+
+During a long worker outage, a frequent schedule can lose a run every
+minute. Each controller process queues at most one `expired` notice per
+pipeline every six hours, so one message can stand for many runs. A
+controller restart resets that interval. If the notice cannot be queued,
+the next expiry tries again.
+
+1. Compare `queue.dropped` in `schedules.get` with its earlier value. It is
+   cumulative and also counts starts rejected by a full queue.
+2. Fix the cause shown in `queue.preflight_error`. It can be empty when the
+   queue has cleared or the runs were waiting for a free slot.
+3. Preview a [backfill](backfill.md) for the missed interval. Expired runs
+   do not start on their own.
+
+### Schedules on hold
+
+A controller that stops during a scheduled run leaves its result unconfirmed.
+With **Require review after failure or cancellation**, a run that ends that way
+also holds the schedule. The scheduler checks for holds after startup and while running.
+It queues a `held` notice and records the minute to suppress repeats on restart. Later scheduled starts stay queued and expire after 24 hours, and
+manual starts are refused, so review the hold promptly.
+
+1. Stop leftover workers and sessions that can still write.
+2. Open **Schedule** in Pipe Studio and compare **Check history** with the
+   destination. An empty history does not rule out a write.
+3. Reconcile partial results, then choose **Confirm review**. This skips the
+   held minute, and later queued starts may run immediately.
+
+For CLI and MCP steps, see
+[Queue limits and recovery](teams.md#queue-limits-and-recovery).
+Never confirm a review automatically in response to this notice.
 
 ### Cancellation notices
 
@@ -30,6 +89,8 @@ remote stop that ends as failed uses the failure path instead.
 Before rolling back to a build without this setting, drain pending
 cancellation notices and remove the `notify_cancelled` key from the file.
 Older controllers reject unknown keys, even when the value is false.
+Drain `preflight`, `rejected`, `expired`, `backfill_stopped` and `held` notices
+too. Beta 13 cannot deliver them and marks them exhausted after five attempts.
 
 During migration, compare each Mage callback with the actual action you
 need. These notices do not run callback code, capture custom snapshots
@@ -111,7 +172,7 @@ identities where workloads must be isolated.
 
 ## Delivery and recovery
 
-Studio queues failed and stalled alerts in a private `*.alerts.json` file
+Studio queues alerts in a private `*.alerts.json` file
 under the [history directory](history.md), even with PostgreSQL history.
 Mount persistent state on every sender. Split processes sharing the same
 queue need working file locks, atomic replacement, the same canonical
@@ -122,6 +183,12 @@ It contains no recipient addresses, passwords, tokens or block output.
 The sender attempts delivery up to five times. The earliest retry times
 are 15 seconds, one minute, five minutes and 15 minutes after the preceding
 attempt started. A confirmed success removes that channel from retries.
+The first attempt sends email and SMS together. If neither is confirmed,
+later attempts send and record each channel separately, so a slow SMTP host
+cannot keep repeating an SMS that Twilio accepted. That first SMS can still
+arrive twice. Automatic email retries keep the same `Message-ID`, so some mail
+systems hide the duplicate. A manual **Retry** uses a new one. The controller
+log names the channel that failed.
 If a controller dies after sending but before recording the result, a
 recipient may receive a duplicate. A timeout also leaves delivery uncertain.
 Check the partition before taking action. Changing channel settings blocks

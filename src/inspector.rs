@@ -75,6 +75,45 @@ fn regressions<'a>(
     })
 }
 
+#[derive(Serialize)]
+struct FailurePattern<'a> {
+    block: &'a str,
+    error_kind: &'a str,
+    runs: usize,
+    /// Distinct lines, newest first. Edits can move the same error to another line.
+    lines: Vec<u64>,
+    latest_partition: &'a Value,
+    latest_revision: &'a Value,
+    latest_timestamp_ms: &'a Value,
+    completed_since: usize,
+}
+
+/// Maps each fixed label from FAILURE_KINDS in native.py to a first check. Other labels are ignored.
+fn first_check(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "import" => "Check the dependencies installed on the worker",
+        "memory" => "Check input volume and the worker memory limit",
+        "file_not_found" | "permission" | "io" => {
+            "Check files, paths and permissions on the worker"
+        }
+        "timeout" | "connection" => "Check the service this line calls and its network path",
+        "key" | "index" | "attribute" | "type" | "value" | "encoding" | "arithmetic"
+        | "assertion" => "Check the input data and schema this line expects",
+        "exit" | "syntax" | "name" | "runtime" | "other" => "Check the code at this line",
+        _ => return None,
+    })
+}
+
+fn failure_cause(event: &Value) -> Option<(&str, &str, u64)> {
+    let block = event["block"].as_str().filter(|id| !id.is_empty())?;
+    let kind = event["error_kind"].as_str()?;
+    first_check(kind)?;
+    let line = event["error_line"].as_u64()?;
+    (1..=u64::from(u32::MAX))
+        .contains(&line)
+        .then_some((block, kind, line))
+}
+
 fn estimate_cost(rate: Option<f64>, total_ms: Option<u64>, limitations: &mut Vec<&str>) -> Value {
     let Some(rate) = rate else {
         return Value::Null;
@@ -110,6 +149,8 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
     let mut cpu = Vec::new();
     let mut peak_rss_bytes = None;
     let mut before_samples = 0_usize;
+    let mut failure_patterns = Vec::<FailurePattern>::new();
+    let mut failures_without_cause = 0_usize;
 
     for event in events.into_iter().flatten() {
         if event["pipeline"] != pipeline {
@@ -127,6 +168,33 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
             continue;
         }
         *count += 1;
+        if event["state"] == "failed" {
+            if let Some((block, error_kind, line)) = failure_cause(event) {
+                if let Some(pattern) = failure_patterns
+                    .iter_mut()
+                    .find(|p| p.block == block && p.error_kind == error_kind)
+                {
+                    pattern.runs += 1;
+                    if !pattern.lines.contains(&line) {
+                        pattern.lines.push(line);
+                    }
+                } else {
+                    failure_patterns.push(FailurePattern {
+                        block,
+                        error_kind,
+                        runs: 1,
+                        lines: vec![line],
+                        latest_partition: &event["partition"],
+                        latest_revision: &event["revision"],
+                        latest_timestamp_ms: &event["timestamp_ms"],
+                        // Events are newest first, so these runs finished after this failure.
+                        completed_since: completed,
+                    });
+                }
+            } else {
+                failures_without_cause += 1;
+            }
+        }
         if let Some(ms) = event["duration_ms"].as_u64() {
             durations.push(ms);
             if event["schedule_delay_ms"]
@@ -188,6 +256,8 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
         });
     }
     bottlenecks.sort_by_key(|stage| std::cmp::Reverse(stage.timing.total_ms));
+    // The stable sort keeps the most recent pattern first when counts match.
+    failure_patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.runs));
 
     let mut suggestions = Vec::new();
     let mut limitations =
@@ -215,6 +285,21 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
             "Check the worker and destination for incomplete runs before retrying writes."
                 .to_owned(),
         );
+    }
+    for pattern in failure_patterns.iter().filter(|p| p.runs > 1).take(3) {
+        let since = match pattern.completed_since {
+            0 => "No run has completed since.".to_owned(),
+            1 => "1 run has completed since.".to_owned(),
+            n => format!("{n} runs have completed since."),
+        };
+        suggestions.push(format!(
+            "{} failed with a Python {} error in {} of {failed} failed runs, most recently at line {}. {since} {}.",
+            pattern.block,
+            pattern.error_kind,
+            pattern.runs,
+            pattern.lines[0],
+            first_check(pattern.error_kind).unwrap_or_default()
+        ));
     }
     if delayed > 0 {
         let unit = if delayed == 1 { "run" } else { "runs" };
@@ -253,6 +338,7 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
         "runs": runs, "completed": completed, "failed": failed, "cancelled": cancelled,
         "duration": duration, "runs_with_stages": runs_with_stages, "bottlenecks": bottlenecks,
         "stage_regressions": stage_regressions,
+        "failure_patterns": failure_patterns, "failures_without_cause": failures_without_cause,
         "worker_usage": {"cpu": summarize(cpu), "peak_rss_bytes": peak_rss_bytes, "before_samples": before_samples},
         "cost": cost, "suggestions": suggestions, "limitations": limitations
     })

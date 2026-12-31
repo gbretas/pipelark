@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use std::path::Path;
 
 const HELP: &str = "Pipelark — manage pipelines and run history
 
@@ -10,6 +11,11 @@ Projects
   dev                    Start Pipe Studio at http://127.0.0.1:7788
                          Set PIPELARK_ROLE=recovery to inspect a stopped backup without starts or sync
   local                  Start Pipe Studio in its own persistent workspace
+  preview <project> <revision>  Open a private Studio snapshot
+  approvals | approve <id> | reject <id>  Review MCP proposals
+  audit [limit]          Read the local audit trail
+  migration-gate <project> <manifest>  Check offline migration evidence
+  autoscale --help       Plan executor capacity
   workspace pull|push    Transfer a project snapshot (workspace --help)
   status                 Show runtime, Git revision and latest run event
   sync <branch>          Fast-forward a dedicated Git checkout
@@ -30,6 +36,11 @@ Pipelines and runs
   pipelines edit <id> <block>  Save JSON from stdin or publish to Git
   pipelines run <id>     Run a trusted pipeline
   runs list              Show the last 50 run events
+
+Investigate a running Studio (read-only)
+  studio runs.active     List runs in progress
+  studio runs.status <id>  Show the current or latest run
+  studio schedules.get <id>  Show queued, delayed and held starts
 
 Agents
   mcp                    Start stdio MCP (use --studio for live operations)
@@ -58,7 +69,7 @@ const PIPELINES: &str = "Usage: pipelark pipelines <command> [--cwd <directory>]
   plan <id> [--json] Show dependencies without running blocks
   show <id> <block>  Read source and revision
   edit <id> <block>  Save original, code and revision from JSON stdin
-  run <id>         Execute a trusted pipeline
+  run <id>         Execute a trusted pipeline as a new manual run
 
 Example: pipelark pipelines plan daily_sales --cwd ./sales-demo";
 
@@ -66,7 +77,72 @@ const RUNS: &str = "Usage: pipelark runs list [--cwd <directory>] [--json]
 
   list             Show the last 50 run events
 
+A running event records a start, so it can outlive an interrupted run.
+To inspect or stop live runs, use the running Studio:
+  pipelark studio runs.active
+  pipelark studio runs.status <id>
+  pipelark studio runs.stop <id> --input
+
 Example: pipelark runs list --json";
+
+// Actions in operations.rs that only a running Studio can serve.
+const STUDIO: &[&str] = &[
+    "runs.active",
+    "runs.history",
+    "runs.status",
+    "runs.start",
+    "runs.stop",
+    "pipelines.list",
+    "pipelines.check",
+    "pipelines.plan",
+    "pipelines.create",
+    "blocks.show",
+    "blocks.edit",
+    "edges.get",
+    "edges.set",
+    "backfills.get",
+    "backfills.run",
+    "backfills.stop",
+    "schedules.get",
+    "schedules.set",
+    "connections.list",
+    "connections.check",
+    "alerts.get",
+    "alerts.retry",
+    "alerts.set",
+    "ssh.list",
+    "ssh.generate",
+    "ssh.register",
+    "git.sync",
+];
+
+fn studio_hint(words: &[&str]) -> Option<String> {
+    let name = match words {
+        [name, ..] if name.contains('.') => name.to_string(),
+        // Spaced pipeline commands read the project directly.
+        ["pipelines", ..] => return None,
+        [group, verb, ..] => format!("{group}.{verb}"),
+        [group] => group.to_string(),
+        [] => return None,
+    };
+    if STUDIO.contains(&name.as_str()) {
+        return Some(format!(
+            "'{name}' needs a running Pipe Studio. Use pipelark studio {name}\nTry pipelark studio --help for its arguments"
+        ));
+    }
+    let group = name.split('.').next()?;
+    let actions: Vec<_> = STUDIO
+        .iter()
+        .copied()
+        .filter(|action| action.split('.').next() == Some(group))
+        .collect();
+    (!matches!(group, "runs" | "pipelines") && !actions.is_empty()).then(|| {
+        format!(
+            "'{group}' needs a running Pipe Studio. Use pipelark studio with {}\nTry pipelark studio --help for arguments",
+            actions.join(", ")
+        )
+    })
+}
 
 pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
     if args.first().is_some_and(|cmd| cmd == "agent-config")
@@ -110,11 +186,17 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
                     .context("Expected a project directory after --cwd")?;
                 ensure!(cwd.replace(dir).is_none(), "Specify --cwd only once");
             }
-            _ if arg.starts_with('-') => bail!("Unknown option '{arg}'. Try pipelark --help"),
+            _ if arg.starts_with('-') => bail!(
+                studio_hint(&words)
+                    .unwrap_or_else(|| format!("Unknown option '{arg}'. Try pipelark --help"))
+            ),
             _ => words.push(arg),
         }
     }
 
+    if let Some(hint) = studio_hint(&words) {
+        bail!(hint);
+    }
     let (command, params) = match words.as_slice() {
         [] | ["pipelines"] | ["runs"] => {
             let page = match words.first() {
@@ -136,6 +218,9 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
         ["pipelines", "plan", rest @ ..] => ("plan", rest),
         ["pipelines", "run", rest @ ..] => ("run", rest),
         ["runs", "list", rest @ ..] => ("history", rest),
+        ["pipelines", "create", ..] => bail!(
+            "Create pipelines through a running Pipe Studio.\nStart it with pipelark dev, then run pipelark studio pipelines.create <id>"
+        ),
         [group @ ("pipelines" | "runs"), sub, ..] => {
             bail!("Unknown command '{group} {sub}'. Try pipelark {group} --help")
         }
@@ -204,15 +289,54 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
             argv.push(cwd.unwrap_or(".").to_owned());
         }
     }
-    argv.extend(params.iter().map(|s| s.to_string()));
-    if empty {
-        argv.push("--empty".to_owned());
+    if command == "init" {
+        let dir = params[0];
+        crate::studio::init(Path::new(dir), empty).with_context(|| {
+            format!("Cannot create a project at '{dir}'. Choose a new directory inside an existing folder")
+        })?;
+        eprintln!("{}", next_steps(&std::path::absolute(dir)?, empty));
+        return Ok(None);
     }
+    argv.extend(params.iter().map(|s| s.to_string()));
     Ok(Some(argv))
+}
+
+fn next_steps(root: &Path, empty: bool) -> String {
+    // Absolute and shell-quoted, so each line also works from a second terminal.
+    let cwd = format!(
+        "--cwd '{}'",
+        root.display().to_string().replace('\'', r"'\''")
+    );
+    if empty {
+        format!(
+            "
+Next steps
+  1. Start Pipe Studio and keep it running:
+     pipelark dev {cwd}
+  2. Create a starter pipeline from a second terminal, or at http://127.0.0.1:7788:
+     pipelark studio pipelines.create orders
+  3. Review its block order without running it:
+     pipelark pipelines plan orders {cwd}"
+        )
+    } else {
+        format!(
+            "
+Next steps
+  1. Review the block order without running it:
+     pipelark pipelines plan daily_sales {cwd}
+  2. Run the demo with fictional data:
+     pipelark pipelines run daily_sales {cwd}
+  3. Open the project in Pipe Studio at http://127.0.0.1:7788:
+     pipelark dev {cwd}"
+        )
+    }
 }
 
 fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> {
     Ok(match command {
+        "approvals" => ("", "List pending MCP proposals.", ""),
+        "approve" => (" <id>", "Approve a single MCP request.", " PROPOSAL_ID"),
+        "reject" => (" <id>", "Discard an MCP proposal.", " PROPOSAL_ID"),
         "show" => (
             " <id> <block>",
             "Read a pipeline block as JSON.",
@@ -282,12 +406,16 @@ fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> 
         ),
         "run" => (
             " <id>",
-            "Execute trusted blocks. They can write to external systems.",
+            "Execute trusted blocks. They can write to external systems.
+This starts a new manual run. It never retries or releases a queued or held minute.
+After a failure, check the destination for partial writes before running again.
+Set PIPELARK_SCHEDULE_FILE to the same path as Studio to refuse busy or held pipelines.",
             " daily_sales",
         ),
         "history" => (
             "",
-            "Show the last 50 run events, including starts and outcomes.",
+            "Show the last 50 run events, including starts and outcomes.
+A running event records a start. Check pipelark studio runs.active for live runs.",
             " --json",
         ),
         "status" => (

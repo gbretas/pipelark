@@ -12,6 +12,15 @@ missing parent or unsupported setting stops the preview. The planner
 skips non-executable blocks and selects the earliest declared ready block
 at each step.
 
+Three errors need a fix outside the block graph. `pipelark plan` can still
+pass for the first two because it does not check native settings.
+
+| Dry run error | Fix |
+| --- | --- |
+| Invalid native settings | Make `variables` a mapping, quote [toolchain versions](languages.md#pin-go-and-rust-versions) and give `pipelark_executor` a pool alias or `local`. |
+| No worker pool for this controller role | Select a pool with `pipelark_executor` or `PIPELARK_DEFAULT_EXECUTOR`. [Split roles](executors.md) reject local execution. |
+| Invalid `pipelark_output` | Use an [output policy](languages.md#python-output-policies) on a Python block only. |
+
 For the [demo pipeline](cli.md#try-the-demo), the `steps` array describes
 this sequence.
 

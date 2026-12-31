@@ -1,10 +1,12 @@
-use crate::auth::{allowed, csrf, digest, issuer, now, origin, random, resource, session};
+use crate::auth::{
+    allowed, checked_session, csrf, digest, issuer, now, origin, random, resource, stored,
+};
 use crate::identity_db::write;
 use axum::{
     Form, Json, Router,
     extract::{OriginalUri, Query, rejection::FormRejection},
     http::{HeaderMap, StatusCode, header},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response, Result},
     routing::{get, post},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -62,7 +64,7 @@ async fn authorize(
     h: HeaderMap,
     OriginalUri(uri): OriginalUri,
     Query(q): Query<Authorization>,
-) -> Result<Response, StatusCode> {
+) -> Result<Response> {
     if q.client_id != CLIENT
         || q.redirect_uri != CALLBACK
         || q.response_type != "code"
@@ -73,11 +75,13 @@ async fn authorize(
         || URL_SAFE_NO_PAD.decode(&q.code_challenge).is_err()
         || q.state.is_empty()
         || q.state.len() > 1024
+        // PostgreSQL rejects NUL in text, which would look like an outage.
+        || q.state.contains('\0')
         || uri.query().unwrap_or_default().len() > 1800
     {
-        return Err(StatusCode::BAD_REQUEST);
+        return Err(StatusCode::BAD_REQUEST.into());
     }
-    let Some(email) = session(&h) else {
+    let Some(email) = checked_session(&h)? else {
         let mut login = Url::parse(&format!("{}/auth/login", origin())).map_err(|_| UNAVAILABLE)?;
         login.query_pairs_mut().append_pair(
             "next",
@@ -86,7 +90,7 @@ async fn authorize(
         return Ok(Redirect::to(login.as_str()).into_response());
     };
     let nonce = random();
-    write(|tx| {
+    stored(write(|tx| {
         let t = now();
         tx.execute("DELETE FROM oauth_grants WHERE expires<=$1", &[&t])?;
         tx.execute(
@@ -102,8 +106,7 @@ async fn authorize(
                 &random(),
             ],
         )
-    })
-    .map_err(|_| UNAVAILABLE)?;
+    }))?;
     let escaped = email
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -120,18 +123,18 @@ struct Decision {
     decision: String,
 }
 
-async fn consent(h: HeaderMap, Form(form): Form<Decision>) -> Result<Redirect, StatusCode> {
+async fn consent(h: HeaderMap, Form(form): Form<Decision>) -> Result<Redirect> {
     if !csrf(&h) || !matches!(form.decision.as_str(), "allow" | "deny") {
-        return Err(StatusCode::FORBIDDEN);
+        return Err(StatusCode::FORBIDDEN.into());
     }
-    let email = session(&h).ok_or(StatusCode::UNAUTHORIZED)?;
+    let email = checked_session(&h)?.ok_or(StatusCode::UNAUTHORIZED)?;
     let code = random();
     let stage = if form.decision == "allow" {
         "code"
     } else {
         "denied"
     };
-    let state: String = write(|tx| {
+    let state: String = stored(write(|tx| {
         let t = now();
         tx.optional(
             "UPDATE oauth_grants SET hash=$1, stage=$2, expires=$3 WHERE hash=$4 AND stage='consent'
@@ -139,8 +142,7 @@ async fn consent(h: HeaderMap, Form(form): Form<Decision>) -> Result<Redirect, S
             &[&digest(&code), &stage, &(t + 60), &digest(&form.nonce), &email, &resource(), &t],
             |r| r.get(0),
         )
-    })
-    .map_err(|_| UNAVAILABLE)?
+    }))?
     .ok_or(StatusCode::BAD_REQUEST)?;
     let mut target = Url::parse(CALLBACK).map_err(|_| UNAVAILABLE)?;
     let (key, value) = if stage == "code" {
@@ -213,11 +215,13 @@ async fn token(h: HeaderMap, form: Result<Form<Exchange>, FormRejection>) -> Res
         }
         _ => return error("unsupported_grant_type"),
     };
-    match tokio::task::spawn_blocking(move || exchange(stage, &secret, &challenge)).await {
-        Ok(Ok(Some(body))) => Json(body).into_response(),
-        Ok(Ok(None)) => error("invalid_grant"),
-        _ => (
+    let result = tokio::task::spawn_blocking(move || exchange(stage, &secret, &challenge)).await;
+    match stored(result.unwrap_or_else(|e| Err(e.into()))) {
+        Ok(Some(body)) => Json(body).into_response(),
+        Ok(None) => error("invalid_grant"),
+        Err(_) => (
             UNAVAILABLE,
+            [(header::RETRY_AFTER, "5")],
             Json(json!({"error":"temporarily_unavailable"})),
         )
             .into_response(),
