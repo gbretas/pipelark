@@ -364,7 +364,7 @@ dropped by the network can have no SQLSTATE.
 ## Bind values
 
 In `pipelines/<pipeline>/metadata.yaml`, set the [block language](languages.md)
-to `sql` and use only `connection` in its configuration.
+to `sql` and set `connection` in its configuration. Exporters can also opt into [transactional idempotency](idempotency.md).
 
 ```yaml
 type: python

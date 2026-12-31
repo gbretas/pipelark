@@ -96,3 +96,60 @@ requires at least five prior timings, an increase of at least one second
 and a duration at least 1.5 times the median. Check the revision, input
 size and attempts before attributing a change to code. Restored stages
 can contribute zero-duration samples.
+
+## Duration anomalies
+
+`duration_anomalies` flags unusual block times anywhere in the visible
+window, slow or fast. Stage regressions only check the newest completed run.
+The two can report the same slowdown.
+
+Only completed runs of the selected pipeline count. Failed and cancelled
+runs are left out because their last stage can be partial. Zero-duration
+stages are left out because [restored blocks](checkpoints.md) record zero.
+A block needs at least eight remaining timings. Otherwise its UUID goes to
+`insufficient_history` and nothing is flagged.
+
+The expected range is the median plus or minus the largest of these values:
+
+- 5.2 times the median absolute deviation, about 3.5 standard deviations
+  for normally distributed timings
+- Half the median, rounded up
+- One second
+
+| Field | Meaning |
+| --- | --- |
+| `min_samples` | Timings required per block, currently 8. |
+| `compared_blocks` | Blocks with enough timings to check. |
+| `insufficient_history` | Block UUIDs with too few timings. |
+| `blocks` | Blocks with at least one anomaly, ordered by newest anomaly. Empty when none was found. |
+| `blocks[].block`, `blocks[].samples` | Block UUID and number of timings used. |
+| `blocks[].median_ms`, `blocks[].lower_ms`, `blocks[].upper_ms` | Median and inclusive bounds of the expected range. |
+| `blocks[].slow`, `blocks[].fast` | Number of runs above and below the range. |
+| `blocks[].runs` | Up to 10 anomalous runs, newest first, with `partition`, `revision`, `timestamp_ms`, `duration_ms` and `direction`. `direction` is `slow` or `fast`. |
+
+The object is always present. If `compared_blocks` is zero, show that there
+is not enough history instead of reporting no anomalies. Compare
+`blocks[].runs.length` with `slow + fast` to detect a shortened list.
+Render UUIDs and revisions as text. For example:
+
+```json
+{
+  "min_samples": 8,
+  "compared_blocks": 1,
+  "insufficient_history": ["export_sales"],
+  "blocks": [{
+    "block": "load_sales", "samples": 20, "median_ms": 4000,
+    "lower_ms": 2000, "upper_ms": 6000, "slow": 1, "fast": 0,
+    "runs": [{
+      "partition": "example-run", "revision": "0123abc",
+      "timestamp_ms": 1767225600000, "duration_ms": 9100, "direction": "slow"
+    }]
+  }]
+}
+```
+
+An anomaly is a prompt to investigate, not a diagnosis. Stage time includes
+retries, and input volume is not recorded. A [cache hit](block-cache.md) or
+an empty input can look fast. If a block changed speed for good, runs from
+the less common period can be flagged until they leave the window. Highly
+variable blocks get a wide range and can hide real slowdowns.

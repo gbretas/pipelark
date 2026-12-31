@@ -1,4 +1,13 @@
 <style>
+#healthBar { flex:none; flex-wrap:wrap; gap:6px 8px; min-height:40px; padding:5px var(--pad); background:var(--panel); border-bottom:1px solid var(--edge) }
+#healthBar button { min-height:28px; padding:0 9px; font-size:12px }
+#healthState { white-space:normal; margin-right:4px }
+#healthCoverage { margin-left:auto }
+.incident-kinds { flex-wrap:wrap; gap:6px }
+.incident-kinds strong { color:var(--ink); font:600 12px var(--mono) }
+.incident-kinds .status:is([data-state=started],[data-state=held],[data-state=plan]) { color:var(--amber) }
+#incidentKinds { margin-bottom:10px }
+#incidentKinds button[aria-pressed=true] { background:var(--green); border-color:var(--teal) }
 #openOverview { margin:0 4px 10px; padding:0 10px; min-height:36px; justify-content:flex-start; gap:9px }
 #openOverview svg:first-child { color:var(--teal) }
 #openOverview svg:last-child { margin-left:auto; width:14px; color:var(--muted) }
@@ -56,7 +65,7 @@
 #overviewAttention li > div:first-child { display:grid; gap:3px; flex:1 1 280px; min-width:0; overflow-wrap:anywhere }
 #overviewAttention li strong { font:600 13px var(--mono) }
 #overviewAttention li span { color:var(--red); font-size:12px }
-#overviewAttention li:is([data-state=started],[data-state=plan]) span { color:var(--amber) }
+#overviewAttention li:is([data-state=started],[data-state=held],[data-state=plan]) span { color:var(--amber) }
 #overviewAttention button { min-height:30px; padding:0 10px; font-size:12px }
 #attentionMore { margin-top:8px }
 #overviewStats {
@@ -148,6 +157,8 @@
   #overviewStats strong { font-size:16px }
 }
 @media (max-width:680px) {
+  #healthBar button, #incidentKinds button { min-height:36px }
+  #healthCoverage { margin-left:0 }
   #overviewDialog header { padding:12px 14px; gap:7px }
   #overviewDialog header .block-symbol, #overviewRefresh span, #overviewDialog .overview-columns { display:none }
   #overviewRefresh { padding:0 8px }
@@ -187,13 +198,19 @@
   #overviewStats button { flex-direction:column; justify-content:center; gap:0; padding:4px 2px }
 }
 @media (forced-colors:active) {
-  #overviewStats button[aria-pressed=true] { border-color:Highlight; text-decoration:underline }
+  :is(#overviewStats,#incidentKinds) button[aria-pressed=true] { border-color:Highlight; text-decoration:underline }
 }
 </style>
 <button id="openOverview" type="button" aria-haspopup="dialog" aria-controls="overviewDialog" hidden>
   <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 20h18M5 16v-5m7 5V4m7 12V8"/></svg>
   Run overview <svg aria-hidden="true"><use href="#right"/></svg>
 </button>
+<section id="healthBar" class="row" aria-label="Workspace health" hidden>
+  <span id="healthState" class="status" role="status"></span>
+  <div id="healthKinds" class="row incident-kinds" role="group" aria-label="Open incidents by type"></div>
+  <small id="healthCoverage"></small>
+  <button id="healthOpen" type="button" class="ghost" aria-haspopup="dialog" aria-controls="overviewDialog"></button>
+</section>
 <dialog id="overviewDialog" aria-labelledby="overviewTitle">
   <header class="row">
     <span class="block-symbol"><svg aria-hidden="true"><use href="#activity"/></svg></span>
@@ -219,9 +236,10 @@
     <section id="overviewLive" aria-labelledby="overviewActive"></section>
     <section id="overviewAttention" aria-labelledby="attentionTitle" hidden>
       <div class="row spread overview-heading">
-        <h3 id="attentionTitle">Needs attention</h3>
-        <small>Failures, missing results and plan issues · Check destinations before running again</small>
+        <h3 id="attentionTitle" tabindex="-1">Incidents</h3>
+        <small>Check destinations before running again</small>
       </div>
+      <div id="incidentKinds" class="row incident-kinds" role="group" aria-label="Filter incidents by type"></div>
       <ul id="attentionList"></ul>
       <button id="attentionMore" type="button" aria-controls="attentionList" hidden></button>
     </section>
@@ -371,7 +389,7 @@ function compareRuns(groups, selected = current?.uuid) {
       if (!x || !y) tr.cells[3].textContent = !before.size || !after.size ? '—' : !x ? 'Added' : 'Removed';
     }
     if (!before.size && !after.size) row('No block timings',null,null);
-    $('comparison').replaceChildren(table);
+    $('comparison').replaceChildren(...[blockChanges(a,b), table].filter(Boolean));
   }
   function loadChoices() {
     const rows = groups.get(pipeline.value);
@@ -397,6 +415,8 @@ function compareRuns(groups, selected = current?.uuid) {
   dialog.showModal();
   dialog.scrollTop = 0;
 }
+// Called by controls(), which can run before the block below. A var is undefined until then.
+var refreshHealth;
 ;(() => {
   const opener = $('openOverview'), dialog = $('overviewDialog'), refresh = $('overviewRefresh');
   const search = $('overviewSearch'), filters = $('overviewStats').querySelectorAll('button');
@@ -410,6 +430,14 @@ function compareRuns(groups, selected = current?.uuid) {
   const p95 = times => times[Math.ceil(times.length * .95) - 1];
   const stamp = ms => new Date(ms).toLocaleString('en', {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
   const next = $('overviewNext'), attention = $('attentionList'), more = $('attentionMore');
+  // The value matches a test in incidentKind. Live alerts are listed in the monitor above the incidents.
+  const kinds = [['live','Live alerts','unknown'], ['failed','Failed','failed'], ['started','No result','started'],
+    ['held','On hold','held'], ['plan','Plan issues','plan']];
+  const incidentKind = {
+    live:r => r.live, failed:r => r.latest?.state === 'failed', started:r => r.open.length > 0,
+    held:r => r.held, plan:r => !!r.issue
+  };
+  let incidentFilter = '', loadedAt = 0;
   let runs = [], loaded = false, allFailing = false, draining = false, filter = '', request = 0, historyRequest = 0, liveAt = 0, nextPoll, nextHistory;
   document.querySelector('#sidebar > .search').before(opener);
   opener.hidden = false;
@@ -447,21 +475,89 @@ function compareRuns(groups, selected = current?.uuid) {
     return finding && {text:'Source issue at last check · ' + finding.block + ' · ' + finding.reason, block:finding.block};
   }
 
-  // Uncertain runs first. A later run on another partition does not settle an earlier start.
-  // Skips failures of pipelines that are running again, and pipelines missing from the workspace.
+  // Status Studio already polls for the selected pipeline. Newer than the last overview snapshot.
+  const selectedRun = () => run?.pipeline && run.pipeline === current?.uuid ? run : null;
+
+  // One row per visible pipeline, uncertain runs first. Uses data already in this tab.
+  // A later run on another partition does not settle an earlier start.
+  // Skips failures of pipelines that are running again.
   function incidents() {
-    const groups = new Map(), retrying = new Set([...entries.keys()].map(id => JSON.parse(id)[0]));
-    for (const event of runs) {
-      const id = event.pipeline;
-      if (event.state === 'started' ? !unresolved(event) : retrying.has(id)) continue;
-      if (!groups.has(id)) {
-        const pipeline = inventory?.pipelines.find(p => p.uuid === id);
-        groups.set(id, {id, pipeline, latest:event, settled:[], open:[], issue:pipeline && planIssue(pipeline)});
+    const groups = new Map(), known = new Map((inventory?.pipelines ?? []).map(p => [p.uuid, p]));
+    const liveRuns = new Map([...entries].map(([id, entry]) => [JSON.parse(id)[0], entry.alert]));
+    const own = dialog.open && liveAt ? null : selectedRun();
+    let events = runs;
+    if (own) {
+      liveRuns.delete(own.pipeline);
+      if (active(own) || own.state === 'unknown') liveRuns.set(own.pipeline, own.stalled || own.state === 'unknown');
+      else if (!runs.some(e => key(e) === key(own) && e.state !== 'started')) {
+        events = [...runs.filter(e => key(e) !== key(own)),
+          {...own, block:own.blocks[own.completed], timestamp_ms:own.progress_ms}].sort((a, b) => b.timestamp_ms - a.timestamp_ms);
       }
-      groups.get(id)[event.state === 'started' ? 'open' : 'settled'].push(event);
     }
-    const rank = r => r.latest.state === 'started' ? 0 : r.latest.state === 'failed' ? 1 : r.open.length ? 2 : 3;
-    return [...groups.values()].filter(r => r.pipeline && (rank(r) < 3 || r.issue)).sort((a, b) => rank(a) - rank(b));
+    function group(id) {
+      if (!groups.has(id)) groups.set(id, {id, settled:[], open:[], issue:planIssue(known.get(id))});
+      return groups.get(id);
+    }
+    for (const event of events) {
+      const id = event.pipeline;
+      if (!known.has(id) || (event.state === 'started' ? !unresolved(event) : liveRuns.has(id))) continue;
+      const row = group(id);
+      row.latest ??= event;
+      row[event.state === 'started' ? 'open' : 'settled'].push(event);
+    }
+    for (const [id, alert] of liveRuns) if (alert && known.has(id)) group(id).live = true;
+    for (const [id, p] of known) if (planIssue(p)) group(id);
+    // Schedule state is loaded for the selected pipeline only.
+    if (current && !$('scheduleBox').hidden && !$('scheduleReview').hidden) group(current.uuid).held = true;
+    const rank = r => r.latest?.state === 'started' ? 0 : r.held ? 1 : r.latest?.state === 'failed' ? 2 : r.open.length ? 3 : r.live ? 4 : 5;
+    return [...groups.values()].filter(r => kinds.some(([kind]) => incidentKind[kind](r))).sort((a, b) => rank(a) - rank(b));
+  }
+
+  function kindButtons(box, items, go) {
+    box.append(...items.map(([kind, text, state]) => {
+      const button = element('button'), name = element('span', state && 'status', text);
+      if (state) name.dataset.state = state;
+      button.type = 'button';
+      button.value = kind;
+      button.onclick = () => go(kind);
+      button.append(name, element('strong'));
+      return button;
+    }));
+  }
+
+  function countKinds(box, rows) {
+    for (const button of box.children) {
+      const count = button.value ? rows.filter(incidentKind[button.value]).length : rows.length;
+      button.hidden = !count;
+      if (button.lastChild.textContent !== String(count)) button.lastChild.textContent = count;
+    }
+  }
+
+  function renderHealth() {
+    const bar = $('healthBar'), state = $('healthState');
+    bar.hidden = !inventory?.pipelines.length;
+    if (bar.hidden) return;
+    const rows = incidents(), urgent = rows.filter(r => r.live || r.held || r.open.length || r.latest?.state === 'failed').length;
+    const offline = !!$('statusError').textContent, checked = loaded && liveAt > 0;
+    const text = offline ? 'Live status unavailable' + (urgent ? ' · ' + urgent + ' for review at last check' : '')
+      : urgent ? urgent + (urgent === 1 ? ' pipeline needs' : ' pipelines need') + ' attention'
+      : checked ? 'No known run incidents' : 'Recent runs not checked';
+    if (state.textContent !== text) state.textContent = text;
+    state.dataset.state = offline ? 'offline' : urgent ? rows.some(incidentKind.failed) ? 'failed' : 'unknown' : checked ? 'completed' : 'waiting';
+    countKinds($('healthKinds'), rows);
+    const coverage = [recovering() ? 'Recovery mode' : inventory.runs_disabled && 'Runs disabled', run?.draining && 'Shutting down',
+      loadedAt ? 'Runs checked ' + stamp(loadedAt) : urgent > 0 && 'Selected pipeline only'].filter(Boolean).join(' · ');
+    if ($('healthCoverage').textContent !== coverage) $('healthCoverage').textContent = coverage;
+    const action = rows.length ? 'Open incidents' : 'Check recent runs';
+    if ($('healthOpen').textContent !== action) $('healthOpen').textContent = action;
+  }
+
+  function openIncidents(kind = '') {
+    opener.click();
+    if (kind === 'live') return;
+    incidentFilter = kind;
+    renderAttention();
+    if (!$('overviewAttention').hidden) $('attentionTitle').focus();
   }
 
   function showStarts(id) {
@@ -472,29 +568,31 @@ function compareRuns(groups, selected = current?.uuid) {
     search.focus({preventScroll:true});
   }
 
-  function attentionRow({id, latest, settled, open, issue}) {
-    const failed = latest.state === 'failed', uncertain = !failed && open.length > 0;
+  function attentionRow({id, latest, settled, open, issue, held}) {
+    const failed = latest?.state === 'failed', uncertain = !failed && open.length > 0;
     const event = uncertain ? open[0] : latest;
     const other = settled.findIndex(e => e.state !== 'failed');
     const streak = other < 0 ? settled.length : other;
     const success = settled.find(e => e.state === 'completed');
-    const ended = event.blocks?.length > 0 && event.completed >= event.blocks.length;
-    const reason = uncertain ? event === latest ? 'No result recorded. It may still be running. Check the worker and destination before retrying.'
-        : 'An earlier start has no result. Later runs do not confirm its writes. Check its destination.'
-      : !failed ? issue.text
-      : event.quality_failed ? (event.block || 'A block') + ' failed its quality check'
-      : ended ? 'Failed after the last block' : event.block ? 'Failed at ' + event.block : 'Failed before the first block';
+    const ended = event?.blocks?.length > 0 && event.completed >= event.blocks.length;
+    const reasons = [
+      uncertain && (event === latest ? 'No result recorded. It may still be running. Check the worker and destination before retrying.'
+        : 'An earlier start has no result. Later runs do not confirm its writes. Check its destination.'),
+      failed && (event.quality_failed ? (event.block || 'A block') + ' failed its quality check'
+        : ended ? 'Failed after the last block' : event.block ? 'Failed at ' + event.block : 'Failed before the first block'),
+      held && 'Scheduled starts are on hold. Reconcile the destination before releasing them.',
+      issue?.text
+    ].filter(Boolean);
     const item = element('li'), text = element('div'), actions = element('div', 'row');
-    item.dataset.state = uncertain ? 'started' : failed ? 'failed' : 'plan';
-    text.append(element('strong', '', id), element('span', '', reason));
-    if (issue && (uncertain || failed)) text.append(element('span', '', issue.text));
-    text.append(element('small', '', [
+    item.dataset.state = uncertain ? 'started' : failed ? 'failed' : held ? 'held' : 'plan';
+    text.append(element('strong', '', id), ...reasons.map(reason => element('span', '', reason)));
+    if (event) text.append(element('small', '', [
       (uncertain ? 'Started ' : failed ? '' : 'Last run ' + label(latest.state).toLowerCase() + ' ') + stamp(event.timestamp_ms),
       uncertain && event.schedule_name, uncertain && 'Partition ' + event.partition,
       uncertain ? open.length > 1 && open.length + ' starts without a result'
         : open.length > 0 && open.length + (open.length === 1 ? ' earlier start' : ' earlier starts') + ' without a result',
       streak > 1 && streak + ' failures in a row',
-      (uncertain || failed) && (success ? 'Last success ' + stamp(success.timestamp_ms) : 'No success in recent history')
+      loaded && (uncertain || failed) && (success ? 'Last success ' + stamp(success.timestamp_ms) : 'No success in recent history')
     ].filter(Boolean).join(' · ')));
     function add(name) {
       const button = element('button', '', name);
@@ -506,13 +604,21 @@ function compareRuns(groups, selected = current?.uuid) {
     if (failed && event.block && !ended) pipelineLink(add('Open failed block'), id, event.block);
     if (issue) pipelineLink(add(issue.block ? 'Open source issue' : 'Review plan'), id, issue.block);
     if (open.length > 1 || (open.length && !uncertain)) add('Show missing results').onclick = () => showStarts(id);
-    pipelineLink(add('Run details'), id, null, () => showMonitor('historyTab'));
+    if (held) pipelineLink(add('Review hold'), id, null, () => showMonitor('runTab'));
+    if (event) pipelineLink(add('Run details'), id, null, () => showMonitor('historyTab'));
     item.append(text, actions);
     return item;
   }
 
   function renderAttention() {
-    const rows = incidents(), focused = attention.contains(document.activeElement) && document.activeElement.dataset.action;
+    const all = incidents().filter(r => kinds.some(([kind]) => kind !== 'live' && incidentKind[kind](r)));
+    const matches = incidentFilter ? all.filter(incidentKind[incidentFilter]) : all;
+    // Keep the chosen type while history loads, but never show an empty list.
+    const rows = matches.length ? matches : all, box = $('incidentKinds');
+    countKinds(box, all);
+    box.hidden = [...box.children].filter(button => !button.hidden).length < 3;
+    for (const button of box.children) button.setAttribute('aria-pressed', button.value === (matches.length ? incidentFilter : ''));
+    const focused = attention.contains(document.activeElement) && document.activeElement.dataset.action;
     $('overviewAttention').hidden = !rows.length;
     attention.replaceChildren(...rows.slice(0, allFailing ? undefined : 3).map(attentionRow));
     more.hidden = rows.length <= 3;
@@ -771,6 +877,7 @@ function compareRuns(groups, selected = current?.uuid) {
       }
       $('overviewError').textContent = '';
       $('overviewWindow').textContent = 'Up to 50 events · Updated ' + new Date().toLocaleTimeString('en');
+      loadedAt = Date.now();
       for (const run of settled) leaving.delete(run);
       if (!settled.length && recent.length && recent.length === runs.length &&
           recent.every((e, i) => key(e) === key(runs[i]) && e.state === runs[i].state)) return;
@@ -822,7 +929,9 @@ function compareRuns(groups, selected = current?.uuid) {
       for (const run of snapshot) {
         const id = key(run);
         if (!entries.has(id)) entries.set(id, liveCard(run));
-        if (entries.get(id).update(run, now_ms, stall_seconds)) alerts++;
+        const entry = entries.get(id);
+        entry.alert = entry.update(run, now_ms, stall_seconds);
+        if (entry.alert) alerts++;
       }
       $('overviewLiveError').textContent = '';
       scope.dataset.live = 'true';
@@ -885,6 +994,8 @@ function compareRuns(groups, selected = current?.uuid) {
     live.replaceChildren();
     runs = [];
     loaded = allFailing = false;
+    loadedAt = 0;
+    incidentFilter = '';
     showDraining(false);
     delete scope.dataset.live;
     scope.textContent = 'Workspace activity';
@@ -893,10 +1004,11 @@ function compareRuns(groups, selected = current?.uuid) {
     $('overviewWindow').textContent = 'Up to 50 recent events';
     $('compareRuns').hidden = true;
     $('overviewError').textContent = $('overviewLiveError').textContent = $('overviewStopError').textContent = '';
-    $('overviewData').hidden = $('overviewAttention').hidden = clear.hidden = next.hidden = true;
+    $('overviewData').hidden = clear.hidden = next.hidden = true;
     empty.hidden = false;
     empty.querySelector('use').setAttribute('href', '#refreshIcon');
     message.textContent = 'Loading run history…';
+    renderAttention();
     dialog.showModal();
     $('overviewBody').scrollTop = 0;
     refresh.click();
@@ -911,7 +1023,17 @@ function compareRuns(groups, selected = current?.uuid) {
     ++historyRequest;
     clearTimeout(nextPoll);
     refresh.disabled = false;
+    renderHealth();
   };
   $('overviewClose').onclick = () => dialog.close();
+  kindButtons($('healthKinds'), kinds, openIncidents);
+  kindButtons($('incidentKinds'), [['','All'], ...kinds.slice(1)], kind => {
+    incidentFilter = kind;
+    renderAttention();
+  });
+  $('healthOpen').onclick = () => openIncidents();
+  document.querySelector('main > .top').after($('healthBar'));
+  refreshHealth = () => { if (!dialog.open) renderHealth(); };
+  refreshHealth();
 })();
 </script>

@@ -1,6 +1,6 @@
 # Recover local Pipelark state
 
-Use [recovery.py](../scripts/recovery.py) from the checkout with Python 3.11
+Use `pipelark recovery` or [recovery.py](../scripts/recovery.py) with Python 3.11
 on Linux or macOS. It uses the standard library, reads explicit local paths
 and never starts Studio, runs blocks, contacts services or switches mounts.
 The operator controls downtime and promotion.
@@ -19,7 +19,7 @@ The operator controls downtime and promotion.
 
 ```sh
 snapshot="/mnt/private/backups/pipelark-$(date -u +%Y%m%dT%H%M%SZ)"
-python3 scripts/recovery.py backup "$snapshot" --offline \
+pipelark recovery backup "$snapshot" --offline \
   --auth-dir /var/lib/pipelark/auth \
   --schedule-file /var/lib/pipelark/schedules/schedule.json \
   --state-dir /var/lib/pipelark/state
@@ -34,9 +34,12 @@ doesn't use. Each selected input must exist. Use separate, dedicated directories
 | `--schedule-file` (`PIPELARK_SCHEDULE_FILE`) | Its entire parent directory, including the original filename, queues, hidden minute records, locks and subdirectories | `schedules/` |
 | `--state-dir` (`PIPELARK_STATE_DIR`, normally `~/.local/state/pipelark`) | The entire `history/` subdirectory, including other projects sharing it | `history/` |
 
-`--offline` confirms you stopped writers. The script also tries exclusive
-locks on existing schedule topology and project lock files. These checks
-cannot detect all writers or make multiple live directories consistent.
+`--offline` confirms you stopped writers. The script also takes exclusive
+locks on the existing lock files for schedule topology, project, history,
+approvals and alerts, and stops if any is held. After copying, it reads
+every input again. If a file changed, appeared or disappeared, the backup
+stops before writing its manifest. These checks can miss an idle writer
+or a transaction left uncommitted. The script only reads the inputs.
 SQLite processes any [WAL](https://www.sqlite.org/wal.html#the_wal_file)
 or rollback journal on a private copy. Keep the database and its sidecars
 together until backup completes.
@@ -49,8 +52,9 @@ does not encrypt backups.** Protect password hashes, grants and run metadata
 with encrypted storage and keep a separate protected copy off the host.
 
 Back up the project (including Git metadata and the accepted ref), current
-configuration, [webhook claims](webhooks.md), [alert queue](alerts.md) and
-external databases independently. Keep `PIPELARK_SCHEDULE_CLAIM_DIR` on
+configuration, [webhook claims](webhooks.md), [audit trail](audit.md) and
+external databases independently. The history directory already includes
+pending proposals and the [alert queue](alerts.md). Keep `PIPELARK_SCHEDULE_CLAIM_DIR` on
 independent storage and preserve its latest records across a queue rollback.
 Keep credentials in their providers. This tool excludes PostgreSQL
 [history](agent-storage.md) and identities (`PIPELARK_AUTH_POSTGRES_FILE`),
@@ -79,7 +83,7 @@ After transferring the whole snapshot, including hidden entries, set
 `snapshot` to that copy and `pin` to the saved digest.
 
 ```sh
-python3 scripts/recovery.py verify "$snapshot" --sha256 "$pin"
+pipelark recovery verify "$snapshot" --sha256 "$pin"
 ```
 
 Verification compares the exact file and directory inventory and SHA-256
@@ -89,6 +93,37 @@ It also checks the top-level JSON types for the schedule, minute records
 and local history. Without `--sha256` the script trusts the local manifest.
 A matching digest cannot establish freshness, release compatibility or
 successful delivery.
+
+## Rehearse a restore
+
+Prove regularly that a snapshot restores. This command needs no destination
+to clean up and never touches the running installation.
+
+```sh
+pipelark recovery rehearse "$snapshot" /mnt/private/rehearsals --sha256 "$pin"
+```
+
+1. It verifies the snapshot against the digest.
+2. It creates a new `pipelark-rehearsal-*` directory inside the existing
+   directory you name. That directory must be private, outside Git and the
+   snapshot, with room for a full copy. Do not use a live state directory.
+3. It runs the same steps and checks as [restore](#restore-in-isolation),
+   including the removal of old access.
+4. It deletes that copy and verifies that the snapshot is unchanged.
+
+Expect exit 0 and `status` set to `ok`. `restore_seconds` measures the file
+restore only, without provisioning, project checkout or reconciliation. A
+failure exits nonzero and also deletes the copy. A killed process can leave
+the directory behind. Remove it after confirming that no rehearsal is running.
+
+To rehearse each scheduled backup, append this to the cron command above:
+
+```sh
+&& /usr/bin/python3 /opt/pipelark/scripts/recovery.py rehearse "/mnt/private/backups/$day" /mnt/private/rehearsals
+```
+
+A rehearsal checks files. It does not start Studio, load the project or
+compare destinations. Use the recovery controller below for that review.
 
 ## Restore in isolation
 
@@ -100,7 +135,7 @@ then checks the restored files. An existing destination, even empty, fails.
 
 ```sh
 staged=/mnt/private/recovery/incident-01
-python3 scripts/recovery.py restore "$snapshot" "$staged" --sha256 "$pin"
+pipelark recovery restore "$snapshot" "$staged" --sha256 "$pin"
 ```
 
 **Never mount the backup database as live authentication state.** Restore

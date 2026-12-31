@@ -86,6 +86,16 @@ enum Action {
         pipeline: String,
         input: Box<crate::edges::Edit>,
     },
+    #[serde(rename = "blocks.impact")]
+    Impact { pipeline: String, input: BlockRead },
+    #[serde(rename = "blocks.propose")]
+    Propose { pipeline: String, input: BlockWrite },
+    #[serde(rename = "maintenance.get")]
+    Maintenance {},
+    #[serde(rename = "maintenance.set")]
+    SetMaintenance {
+        input: crate::schedule::MaintenanceUpdate,
+    },
     #[serde(rename = "blocks.show")]
     Show { pipeline: String, input: BlockRead },
     #[serde(rename = "blocks.edit")]
@@ -153,12 +163,15 @@ pub async fn call(
                     | List {}
                     | Plan { .. }
                     | Show { .. }
+                    | Impact { .. }
+                    | Maintenance {}
             ),
             "Recovery mode allows inspection and schedule pauses only"
         );
     }
     let scope = match &action {
         Status { pipeline }
+        | Impact { pipeline, .. }
         | Plan { pipeline }
         | Edges { pipeline }
         | History {
@@ -171,9 +184,10 @@ pub async fn call(
         | StopBackfill { pipeline, .. }
         | Schedule { pipeline }
         | SetSchedule { pipeline, .. } => Some((pipeline, "schedule")),
-        Show { pipeline, .. } | Save { pipeline, .. } | SetEdges { pipeline, .. } => {
-            Some((pipeline, "edit"))
-        }
+        Propose { pipeline, .. }
+        | Show { pipeline, .. }
+        | Save { pipeline, .. }
+        | SetEdges { pipeline, .. } => Some((pipeline, "edit")),
         Create { pipeline, .. } => Some((pipeline, "create")),
         _ => None,
     };
@@ -198,12 +212,17 @@ pub async fn call(
         | Keys {}
         | Generate { .. }
         | Register { .. }
+        | SetMaintenance { .. }
         | Sync {} => {
             ensure!(
                 access.is_none() && (!mcp || admin()),
                 "Operator access required"
             )
         }
+        Propose { .. } if mcp => {
+            ensure!(crate::code_mode::can_propose(), "MCP branch edits disabled")
+        }
+        Show { .. } if mcp && crate::code_mode::can_propose() => (),
         Show { .. } | Save { .. } | SetEdges { .. } | Create { .. } if mcp => {
             ensure!(crate::code_mode::writable(), "MCP editing disabled")
         }
@@ -286,6 +305,23 @@ pub async fn call(
                     language: input.language,
                     connection: input.connection.unwrap_or_default(),
                 }),
+            )
+            .await
+        }
+        Maintenance {} => crate::schedule::maintenance(state, access, None).await,
+        SetMaintenance { input } => {
+            crate::schedule::maintenance(state, access, Some(Json(input))).await
+        }
+        Impact { pipeline, input } => {
+            return crate::impact::read(&state.0.0, &pipeline, &input.block, access.as_deref())
+                .await;
+        }
+        Propose { pipeline, input } => {
+            crate::branch::http(
+                state,
+                Path((pipeline, input.block)),
+                access,
+                Json(input.edit),
             )
             .await
         }

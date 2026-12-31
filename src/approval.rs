@@ -83,8 +83,10 @@ fn update<T>(project: &Project, edit: impl FnOnce(&mut Vec<Proposal>) -> Result<
 fn authorize(action: &str, args: &Value, access: Option<&Access>) -> Result<bool> {
     let permission = match action {
         "runs.active" | "runs.history" | "runs.status" | "schedules.get" | "pipelines.list"
-        | "pipelines.check" | "pipelines.plan" | "blocks.show" | "connections.list"
-        | "connections.check" | "alerts.get" | "ssh.list" => return Ok(false),
+        | "pipelines.check" | "pipelines.plan" | "blocks.impact" | "maintenance.get"
+        | "blocks.show" | "connections.list" | "connections.check" | "alerts.get" | "ssh.list" => {
+            return Ok(false);
+        }
         "runs.start" | "runs.stop" => Some("run"),
         "backfills.get" => return Ok(false),
         // The Studio parser also accepts arrays, so only an object can prove this is a preview.
@@ -93,9 +95,10 @@ fn authorize(action: &str, args: &Value, access: Option<&Access>) -> Result<bool
         }
         "schedules.set" | "backfills.run" | "backfills.stop" => Some("schedule"),
         "edges.get" => return Ok(false),
-        "edges.set" | "blocks.edit" => Some("edit"),
+        "edges.set" | "blocks.edit" | "blocks.propose" => Some("edit"),
         "pipelines.create" => Some("create"),
-        "alerts.set" | "alerts.retry" | "ssh.generate" | "ssh.register" | "git.sync" => None,
+        "alerts.set" | "alerts.retry" | "ssh.generate" | "ssh.register" | "maintenance.set"
+        | "git.sync" => None,
         _ => bail!("Unknown Studio action"),
     };
     ensure!(
@@ -114,7 +117,10 @@ fn authorize(action: &str, args: &Value, access: Option<&Access>) -> Result<bool
         return Ok(true);
     };
     ensure!(
-        !matches!(permission, "edit" | "create") || code_mode::writable(),
+        match action {
+            "blocks.propose" => code_mode::can_propose(),
+            _ => !matches!(permission, "edit" | "create") || code_mode::writable(),
+        },
         "MCP editing disabled"
     );
     let id = args["pipeline"].as_str().context("Expected pipeline")?;

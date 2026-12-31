@@ -15,6 +15,8 @@ _CACHE_ENTRIES = 16
 # These change on every run or checkout, so a reusable output cannot depend on them.
 _CACHE_WITHHELD = ('execution_partition', 'pipelark_scheduled_minute', 'repo_path')
 _CACHE_REJECTED = (*_CACHE_WITHHELD, 'get_secret_value', '__file__')
+# The worker sets these from the plan, so they are part of every key and need no declaration.
+_CACHE_FIXED = {'pipeline_uuid', 'block_uuid', 'configuration', 'retry'}
 # Code loaded through these cannot be found by reading import statements.
 _CACHE_DYNAMIC_MODULES = {'builtins', 'importlib', 'pkgutil', 'runpy', 'zipimport'}
 _CACHE_DYNAMIC_NAMES = {'__builtins__', '__import__', '__loader__', '__spec__', 'eval', 'exec'}
@@ -123,13 +125,15 @@ def _cache_imports(source, package):
 def _cache_helpers(source, root):
     """Digest only the project modules that a block imports, directly or through other helpers.
 
+    Return the digests and the code of the block and those modules.
+
     Raise when the code reads the environment or its imports cannot be traced, so that
     the caller does not use the cache.
     """
     from hashlib import sha256
 
     roots = [str(root), str(root.parent)]
-    located, digests, queue = {}, {}, [(source, '')]
+    located, digests, texts, queue = {}, {}, [], [(source, '')]
 
     def locate(name):
         """Return the search path of a project package, or an empty list, and queue its code."""
@@ -163,14 +167,16 @@ def _cache_helpers(source, root):
         return located[name]
 
     while queue:
-        for name in _cache_imports(*queue.pop()):
-            package, _, tail = name.rpartition('.')
+        text, package = queue.pop()
+        texts.append(text)
+        for name in _cache_imports(text, package):
+            base, _, tail = name.rpartition('.')
             if tail != '*':
                 locate(name)
-            elif locate(package):
+            elif locate(base):
                 # __all__ can import any submodule of a package.
                 raise ValueError('Star import from a project package')
-    return digests
+    return digests, b'\n'.join(texts)
 
 
 def block_cache(spec, root, pipeline, inputs, blocks, sources):
@@ -186,9 +192,20 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
     location, versions = spec.get('directory'), spec.get('blocks')
     if (spec.keys() != {'directory', 'blocks'} or not isinstance(location, str)
             or not isinstance(versions, dict) or not versions
-            or not all(isinstance(v, str) and v for v in versions.values())
             or not all(re.fullmatch(r'[\w-]+', name) for name in (pipeline, *versions))):
         raise ValueError('Check PIPELARK_BLOCK_CACHE directory and blocks')
+    # A block is either its version or an object that also lists the variables it depends on.
+    declared, versions, options = {}, {}, versions
+    for key, option in options.items():
+        if isinstance(option, dict) and option.keys() == {'version', 'variables'}:
+            names, option = option['variables'], option['version']
+            if (not isinstance(names, list) or not all(isinstance(name, str) and name for name in names)
+                    or not set(names).isdisjoint(_CACHE_WITHHELD)):
+                raise ValueError(f'Check the variables of {key} in PIPELARK_BLOCK_CACHE')
+            declared[key] = _CACHE_FIXED.union(names)
+        if not isinstance(option, str) or not option:
+            raise ValueError(f'Check the version of {key} in PIPELARK_BLOCK_CACHE')
+        versions[key] = option
 
     def trace(source):
         try:
@@ -233,7 +250,7 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
         print(f'Block cache {message} for {key}', file=sys.stderr)
 
     def fingerprint(key, args, variables):
-        identity = [*worker, key, versions[key], sources[key], helpers[key],
+        identity = [*worker, key, versions[key], sources[key], helpers[key][0],
                     blocks[key], parents[key]]
         digest = sha256()
         for value in (identity, variables, *args):
@@ -284,7 +301,16 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
         if helpers[key] is None or sys.path != import_path:
             note(key, 'skipped environment access or project imports that cannot be traced')
             return runner(args, variables)
-        variables = {k: v for k, v in variables.items() if k not in _CACHE_WITHHELD}
+        selected = {k: v for k, v in variables.items() if k not in _CACHE_WITHHELD}
+        if key in declared:
+            for name in selected.keys() - declared[key]:
+                # Withholding a variable that the code names could change its result without an error.
+                if re.search(rb'(?<!\w)' + re.escape(name.encode()) + rb'(?!\w)', helpers[key][1]):
+                    note(key, f'skipped undeclared variable {name}')
+                    return runner(args, variables)
+            selected = {k: v for k, v in selected.items() if k in declared[key]}
+        # From here the block sees only what its key covers.
+        variables = selected
         identity = fingerprint(key, args, variables)
         if identity is None:
             note(key, 'skipped unsupported inputs')

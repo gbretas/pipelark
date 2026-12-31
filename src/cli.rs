@@ -15,6 +15,9 @@ Projects
   approvals | approve <id> | reject <id>  Review MCP proposals
   audit [limit]          Read the local audit trail
   migration-gate <project> <manifest>  Check offline migration evidence
+  recovery --help        Back up, verify, rehearse or restore offline state
+  checkpoint <directory> <pipeline> <batch>  Inspect a batch without resuming
+  maintenance [project] [on|off]  Inspect or hold new starts
   autoscale --help       Plan executor capacity
   workspace pull|push    Transfer a project snapshot (workspace --help)
   status                 Show runtime, Git revision and latest run event
@@ -33,6 +36,8 @@ Pipelines and runs
   pipelines restore <id> <block> <sha> <expected_sha>  Publish a new commit
   pipelines plan <id>    Show block order and dependencies
   pipelines show <id> <block>  Read source as JSON
+  pipelines impact <id> <block>  Trace downstream dependencies
+  pipelines propose <id> <block>  Push a separate review branch
   pipelines edit <id> <block>  Save JSON from stdin or publish to Git
   pipelines run <id>     Run a trusted pipeline
   runs list              Show the last 50 run events
@@ -68,6 +73,7 @@ const PIPELINES: &str = "Usage: pipelark pipelines <command> [--cwd <directory>]
   restore <id> <block> <sha> <expected_sha>  Publish a restoration
   plan <id> [--json] Show dependencies without running blocks
   show <id> <block>  Read source and revision
+  impact | propose <id> <block>  Trace dependencies or push an edit for review
   edit <id> <block>  Save original, code and revision from JSON stdin
   run <id>         Execute a trusted pipeline as a new manual run
 
@@ -97,6 +103,10 @@ const STUDIO: &[&str] = &[
     "pipelines.plan",
     "pipelines.create",
     "blocks.show",
+    "blocks.propose",
+    "blocks.impact",
+    "maintenance.get",
+    "maintenance.set",
     "blocks.edit",
     "edges.get",
     "edges.set",
@@ -120,7 +130,7 @@ fn studio_hint(words: &[&str]) -> Option<String> {
     let name = match words {
         [name, ..] if name.contains('.') => name.to_string(),
         // Spaced pipeline commands read the project directly.
-        ["pipelines", ..] => return None,
+        ["pipelines" | "maintenance", ..] => return None,
         [group, verb, ..] => format!("{group}.{verb}"),
         [group] => group.to_string(),
         [] => return None,
@@ -209,8 +219,8 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
         }
         [
             "pipelines",
-            cmd @ ("show" | "edit" | "inspector" | "lineage" | "costs" | "dry-run" | "revisions"
-            | "snapshot" | "restore"),
+            cmd @ ("impact" | "propose" | "show" | "edit" | "inspector" | "lineage" | "costs"
+            | "dry-run" | "revisions" | "snapshot" | "restore"),
             rest @ ..,
         ] => (*cmd, rest),
         ["pipelines", "check", rest @ ..] => ("check", rest),
@@ -247,6 +257,8 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
             | "status"
             | "show"
             | "edit"
+            | "impact"
+            | "propose"
             | "agent-config"
     );
     let positional = if project && !grouped {
@@ -276,6 +288,21 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
         project || cwd.is_none(),
         "The '{name}' command does not support --cwd"
     );
+    if command == "maintenance" {
+        let (mode, roots) = match params {
+            [roots @ .., m @ ("on" | "off")] => (Some(*m), roots),
+            _ => (None, params),
+        };
+        ensure!(roots.len() + usize::from(cwd.is_some()) <= 1, "{usage}");
+        let root = cwd.or(roots.first().copied()).unwrap_or(".");
+        return Ok(Some(
+            [command, root]
+                .into_iter()
+                .chain(mode)
+                .map(str::to_owned)
+                .collect(),
+        ));
+    }
     let required = argument.split_whitespace().count();
     let mut argv = vec![command.to_owned()];
     if project && !grouped && params.len() == required + 1 {
@@ -341,6 +368,21 @@ fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> 
             " <id> <block>",
             "Read a pipeline block as JSON.",
             " daily_sales revenue",
+        ),
+        "maintenance" => (
+            " [on|off]",
+            "Hold new starts or read maintenance status.",
+            " on",
+        ),
+        "impact" => (
+            " <id> <block>",
+            "Trace affected pipelines and blocks.",
+            " daily_sales revenue",
+        ),
+        "propose" => (
+            " <id> <block>",
+            "Push an edit from JSON stdin to a new branch.",
+            " daily_sales revenue < edit.json",
         ),
         "edit" => (
             " <id> <block>",

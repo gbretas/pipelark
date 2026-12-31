@@ -637,6 +637,9 @@ impl Job {
         if runs.active(id) {
             return Ok(Start::Wait(PIPELINE_BUSY));
         }
+        if runs.paused() {
+            return Ok(Start::Wait("Workspace maintenance"));
+        }
         if !runs.can_start(id) {
             return Ok(Start::Wait(SLOTS_BUSY));
         }

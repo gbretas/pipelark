@@ -1,4 +1,4 @@
-"""Back up, verify or stage a stopped Pipelark installation's local state."""
+"""Back up, verify, rehearse or stage a stopped Pipelark installation's local state."""
 
 import argparse
 from contextlib import ExitStack, closing
@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 
 FORMAT = "pipelark-local-v1"
@@ -35,10 +36,14 @@ def directory(path):
     return path.resolve(strict=True)
 
 
+def isolated(path, sources):
+    require(not any(path.is_relative_to(src) for src in sources), "Output inside input directory")
+    require(not any((p / ".git").exists() for p in (path, *path.parents)), "Keep recovery data outside Git")
+    return path
+
+
 def reserve(path, sources):
-    target = directory(path.parent) / path.name
-    require(not any(target.is_relative_to(src) for src in sources), "Output inside input directory")
-    require(not any((p / ".git").exists() for p in target.parents), "Keep recovery data outside Git")
+    target = isolated(directory(path.parent) / path.name, sources)
     target.mkdir(mode=0o700)
     return target
 
@@ -83,19 +88,28 @@ def check_identity(db):
     require(db.execute("PRAGMA integrity_check").fetchall() == [("ok",)], "SQLite integrity failure")
 
 
+def identity_files(source):
+    files = {}
+    for suffix in ("", "-wal", "-journal"):
+        file = source / ("auth.sqlite3" + suffix)
+        if not suffix or os.path.lexists(file):
+            regular(file)
+            files[file.name] = digest(file)
+    return files
+
+
 def snapshot_identity(source, target):
+    files = identity_files(source)
     # Let SQLite recover journals only on a private offline copy.
     with TemporaryDirectory(dir=target.parent) as scratch:
-        for suffix in ("", "-wal", "-journal"):
-            file = source / ("auth.sqlite3" + suffix)
-            if not suffix or os.path.lexists(file):
-                regular(file)
-                shutil.copyfile(file, Path(scratch) / file.name)
+        for name in files:
+            shutil.copyfile(source / name, Path(scratch) / name)
         with closing(sqlite3.connect(Path(scratch) / "auth.sqlite3")) as db:
             check_identity(db)
             with closing(sqlite3.connect(target)) as out:
                 db.backup(out)
                 out.execute("PRAGMA journal_mode=DELETE")
+    return files
 
 
 def readonly(path):
@@ -155,23 +169,31 @@ def backup(args):
         require(not any(path.is_relative_to(other) for key, other in sources.items() if key != name),
                 "Use separate input directories")
 
-    parts = {}
+    parts, seen = {}, {}
     schedule_file = args.schedule_file.name if args.schedule_file else None
     with ExitStack() as locks:
+        files = []
         if "schedules" in sources:
-            for lock in (".pipelark-topology", ".pipelark-project"):
-                file = sources["schedules"] / lock
-                if os.path.lexists(file):
-                    regular(file)
-                    handle = locks.enter_context(file.open("rb"))
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            files += [sources["schedules"] / n for n in (".pipelark-topology", ".pipelark-project", ".pipelark-maintenance-lock")]
+        if "history" in sources:
+            # History and approvals use .lock. Alerts use .queue-lock and .sender-lock.
+            files += sorted(f for f in sources["history"].iterdir() if f.name.endswith("lock"))
+        for file in files:
+            if os.path.lexists(file):
+                regular(file)
+                handle = locks.enter_context(file.open("rb"))
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         root = reserve(args.snapshot, sources.values())
         for name, source in sources.items():
             if name == IDENTITY:
-                snapshot_identity(source, root / name)
+                seen[name] = snapshot_identity(source, root / name)
                 parts[name] = digest(root / name)
             else:
-                parts[name] = tree(source, root / name)
+                seen[name] = parts[name] = tree(source, root / name)
+        # Compare after copying every component, so the set describes one moment.
+        for name, source in sources.items():
+            now = identity_files(source) if name == IDENTITY else tree(source)
+            require(now == seen[name], "Input changed during backup. Stop all writers and choose a new name.")
         manifest = {"format": FORMAT, "created_utc": datetime.now(timezone.utc).isoformat(),
                     "schedule_file": schedule_file, "parts": parts}
         with (root / "manifest.json").open("x", encoding="utf-8") as out:
@@ -212,8 +234,20 @@ def restore(root, manifest, destination):
             check_tree(target, name, expected, manifest.get("schedule_file"))
 
 
+def rehearse(root, manifest, checksum, workdir):
+    parent = isolated(directory(workdir), [root])
+    start = monotonic()
+    with TemporaryDirectory(prefix="pipelark-rehearsal-", dir=parent) as scratch:
+        restore(root, manifest, Path(scratch) / "state")
+        seconds = round(monotonic() - start, 3)
+    verify(root, checksum)
+    return seconds
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    # The binary can embed this file and pass it to python3 -c.
+    prog = "pipelark recovery" if sys.argv[0] == "-c" else None
+    parser = argparse.ArgumentParser(prog=prog, description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     create = commands.add_parser("backup", allow_abbrev=False, help="create and verify a new private snapshot")
     create.add_argument("snapshot", type=Path)
@@ -221,12 +255,16 @@ def main():
     create.add_argument("--auth-dir", type=Path, help="directory containing auth.sqlite3")
     create.add_argument("--schedule-file", type=Path, help="include the entire enclosing directory")
     create.add_argument("--state-dir", type=Path, help="include the history subdirectory")
-    for action in ("verify", "restore"):
-        command = commands.add_parser(action, allow_abbrev=False)
+    for action, text in (("verify", "check a snapshot without writing"),
+                         ("restore", "stage a verified snapshot in a new directory"),
+                         ("rehearse", "restore into a temporary directory, check it and delete it")):
+        command = commands.add_parser(action, allow_abbrev=False, help=text)
         command.add_argument("snapshot", type=Path)
         command.add_argument("--sha256", help="expected SHA-256 of manifest.json")
         if action == "restore":
             command.add_argument("destination", type=Path, help="new isolated directory")
+        if action == "rehearse":
+            command.add_argument("workdir", type=Path, help="existing private directory with free space")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -236,8 +274,11 @@ def main():
         manifest, checksum = verify(root, getattr(args, "sha256", None))
         if args.action == "restore":
             restore(root, manifest, args.destination)
-        print(json.dumps({"status": "ok", "action": args.action, "manifest_sha256": checksum,
-                          "parts": sorted(manifest["parts"])}))
+        report = {"status": "ok", "action": args.action, "manifest_sha256": checksum,
+                  "parts": sorted(manifest["parts"])}
+        if args.action == "rehearse":
+            report["restore_seconds"] = rehearse(root, manifest, checksum, args.workdir)
+        print(json.dumps(report))
     except FileExistsError:
         sys.exit("Destination already exists. Choose a new directory.")
     except BlockingIOError:

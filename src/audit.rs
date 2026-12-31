@@ -347,6 +347,8 @@ pub async fn record(
         (method, route) => {
             let action = match (method, route) {
                 ("POST", "/api/check") => "pipelines.check",
+                ("PUT", "/api/maintenance") => "maintenance.set",
+                ("PUT", "/api/block/{id}/{uuid}/branch") => "blocks.propose",
                 ("PUT", "/api/block/{id}/{uuid}") => "blocks.edit",
                 ("PUT", "/api/edges/{id}") => "edges.set",
                 ("POST", "/api/backfill/{id}") => "backfills.run",
