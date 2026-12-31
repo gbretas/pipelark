@@ -67,7 +67,7 @@ def exercise(home):
     assert not run('git', 'status', '--porcelain', cwd=a)
     print('CLI published one block with a clean checkout')
     doc['code'] += '# conflicting edit\n'
-    run(*edit, cwd=b, data=json.dumps(doc), error='push failed')
+    run(*edit, cwd=b, data=json.dumps(doc), error='Origin has a different commit')
     assert run('git', 'rev-parse', 'HEAD', cwd=b) == first
     assert run(BIN, 'sync', 'dev', cwd=b) == published['published']
     run(*edit, cwd=b, data=data, error='Revision changed')
