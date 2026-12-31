@@ -1,0 +1,111 @@
+# Backfill missed scheduled minutes
+
+Run scheduled minutes that never started, such as those lost while a schedule
+was paused or a controller was offline. Requests preview by default. Execution
+requires the `confirm` value from an identical, current preview.
+
+## Before you start
+
+- Run native Pipe Studio in the combined or web role with
+  [a schedule file](teams.md#manage-a-local-schedule). Team access requires
+  `view`, `run` and `schedule`.
+- Save the schedule with the times and recurrence to replay. It can stay
+  paused. Pipelark plans with the current rule and does not know earlier ones.
+- Make each block use the [original scheduled minute](languages.md#stable-keys-for-scheduled-writes-after-beta-9)
+  as its time window and destination key. A block that reads the current date
+  processes today's data on every replay.
+
+## Preview an interval
+
+`from` and `to` are inclusive Unix minutes in the past, as in history. Convert
+a local time with an explicit offset.
+
+```sh
+python3 -c 'from datetime import datetime as d; print(int(d.fromisoformat("2026-12-01T00:00:00-03:00").timestamp() // 60))'
+```
+
+```sh
+printf '%s\n' '{"input":{"from":29934900,"to":29944979}}' \
+  | pipelark studio backfills.run daily_sales --input
+```
+
+An interval covers up to 366 days and 200 scheduled minutes. Each slot shows
+its server-local time, status and evidence.
+
+| Status | Meaning | Selected |
+| --- | --- | --- |
+| `gap` | Retained history covers this minute and shows no start. | By default |
+| `unverified` | No start found, but the minute predates the oldest history event read. | Only when listed in `minutes` |
+| `pending` | Queued, or the active scheduler can still reach it. | Never |
+| `recorded` | A start was accepted, claimed or recorded, whatever its outcome. | Never |
+
+An `unverified` minute may have been delivered before
+[retention](history.md) removed the event. Check the destination first. With
+PostgreSQL, raise `PIPELARK_HISTORY_LIMIT` on the controller to read further back.
+
+To choose specific minutes, pass them in the preview.
+
+```json
+{"input":{"from":29934900,"to":29944979,"minutes":[29935440,29936880]}}
+```
+
+## Confirm and run
+
+Review `selected`, then repeat the same input with the returned `confirm`.
+
+```json
+{"input":{"from":29934900,"to":29944979,"minutes":[29935440,29936880],"confirm":"<value from the preview>"}}
+```
+
+The value covers the pipeline, code, saved schedule, interval and selected
+minutes. If any of them changed, the request fails without starting a run.
+For local files, the code check covers pipeline metadata and block sources.
+It excludes shared modules, packages and connection settings, and it rejects
+external source files. Use Git sync to pin the whole project.
+
+The response returns a `batch` ID while runs continue in the background, oldest
+minute first and one at a time. A busy pipeline or run slot delays the next
+start. Backfills share run slots with scheduled and manual runs.
+
+## Follow or stop a batch
+
+```sh
+pipelark studio backfills.get daily_sales
+```
+
+This returns the last 20 batches with the state and partition of each minute.
+
+- A failed, cancelled or unconfirmed run stops the batch. Later minutes do not start.
+- To stop early, use **Stop run** on the active partition. Saving any schedule
+  change, including a pause, prevents the remaining starts.
+- A controller restart leaves the batch `interrupted`. It never resumes by
+  itself. Preview again to select what is still open.
+- A backfill failure does not place the schedule on hold, even with
+  `hold_on_failure`. The scheduler can continue with later minutes.
+
+## How duplicates are prevented
+
+Before each start, Pipelark repeats the plan and checks the queue, run history,
+the 24-hour minute file, [durable claims](reconciliation.md#durable-scheduled-claims)
+when configured, and earlier backfills. It then records the minute on disk
+before asking for a worker. Admission takes the same pipeline lock and minute
+claim as the scheduler.
+
+A minute with an attempt stays `recorded`, including after failure, because it
+may have written part of its output. There is no option to force a repeat.
+Reconcile the destination and correct it outside this command.
+
+Records live next to the schedule in `.pipelark-backfill-<pipeline>.json` and
+never expire. Back up the entire schedule directory, including hidden files.
+Deleting or restoring an older copy removes this protection. Manual runs carry
+no scheduled minute and cannot be matched to a slot. These checks do not
+provide exactly-once delivery. Keep unique keys at the destination.
+
+After a restart, the scheduler holds a queued minute for review if a more recent
+minute from the last 24 hours was already backfilled.
+
+## HTTP
+
+Send `POST /api/backfill/{id}` with the object inside `input`, or `GET` the same
+path for batches. Use the same headers and credentials as the schedule API. A
+preview returns `200`, an accepted batch `202` and a refused confirmation `409`.

@@ -173,15 +173,21 @@ pub async fn guard(
                 | "/api/history"
                 | "/api/runs/active"
                 | "/api/plan/{id}"
+                | "/api/edges/{id}"
                 | "/api/report/{id}/{report}"
                 | "/api/block/{id}/{uuid}"
                 | "/_pipelark/status/{id}",
             ) => true,
-            ("POST", "/api/create") | ("PUT", "/api/block/{id}/{uuid}") => csrf(h),
-            ("GET", "/api/schedule/{id}") => operate,
+            ("POST", "/api/create")
+            | ("PUT", "/api/block/{id}/{uuid}")
+            | ("PUT", "/api/edges/{id}") => csrf(h),
+            ("GET", "/api/schedule/{id}" | "/api/backfill/{id}") => operate,
             (
                 "POST",
-                "/api/operate" | "/_pipelark/run/{id}" | "/_pipelark/cancel/{id}/{partition}",
+                "/api/backfill/{id}"
+                | "/api/operate"
+                | "/_pipelark/run/{id}"
+                | "/_pipelark/cancel/{id}/{partition}",
             )
             | ("PUT", "/api/schedule/{id}") => operate && csrf(h),
             _ => false,
@@ -198,6 +204,8 @@ pub async fn guard(
         };
         email
     };
+    req.extensions_mut()
+        .insert(crate::audit::Actor::user(&email));
     if let Some(policy) = policy
         && path != "/"
     {
@@ -263,6 +271,10 @@ pub fn routes() -> Router {
     Router::new()
         .route("/auth/keys", get(list).post(issue))
         .route("/auth/keys/{id}", axum::routing::delete(revoke))
+        .route_layer(axum::middleware::from_fn_with_state(
+            None::<Policy>,
+            crate::audit::record,
+        ))
         .merge(crate::login::routes())
         .merge(crate::oauth::routes())
         .layer(axum::extract::DefaultBodyLimit::max(16384))

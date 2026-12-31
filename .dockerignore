@@ -5,6 +5,12 @@
 !server.py
 !worker.py
 !native.py
+!quality.py
+!block_cache.py
+!src/shortcuts.js
+!src/palette.js
+!src/edges.js
+!src/diagnostics.js
 !sql_blocks.py
 !workspace.py
 !src/
@@ -17,6 +23,8 @@ src/**
 scripts/**
 !scripts/reconcile.py
 !scripts/parity.py
+!scripts/autoscale.py
+!scripts/migration_gate.py
 !requirements.txt
 !LICENSE
 !NOTICE

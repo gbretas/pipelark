@@ -1,0 +1,206 @@
+// Runs inside the Studio module and uses its state and DOM helpers.
+// Matches known runtime messages, but never displays them or run variables.
+function diagnoseBlock(block) {
+  const uuid = block.uuid, language = block.language || 'python';
+  const native = inventory?.runtime === 'native';
+  const remote = native && !!plan.executor && plan.executor !== 'local';
+  const list = names => names.slice(0, 3).join(', ') + (names.length > 3 ? ' and ' + (names.length - 3) + ' more' : '');
+  const limits = [['block timeout', block.timeout], ['worker limit', inventory?.block_limit_seconds]]
+    .filter(([, seconds]) => seconds > 0).sort((a, b) => a[1] - b[1]);
+  const finding = current.findings?.find(item => item.block === uuid)?.reason;
+  const result = {
+    state:'waiting', summary:'', causes:[], steps:[],
+    facts:{
+      Upstream:block.upstream.length ? list(block.upstream) : 'None',
+      'Time limit':limits.length ? limits[0][1] + ' s · ' + limits[0][0] : 'None',
+      ...(remote ? {Executor:plan.executor} : {}),
+      ...(finding ? {'Source check':finding} : {})
+    }
+  };
+  const {causes, steps, facts} = result;
+  if (finding) steps.push('Resolve the source check finding for this block.');
+
+  if (run?.pipeline !== current.uuid || !run.partition) {
+    result.summary = 'No recent run in this controller.';
+    return result;
+  }
+  const index = plan.blocks.indexOf(block);
+  if (run.revision !== plan.revision || run.blocks.length !== plan.blocks.length ||
+      plan.blocks.some((item, i) => item.uuid !== run.blocks[i])) {
+    result.summary = 'The latest run used another revision or block list. It does not describe this block.';
+    return result;
+  }
+
+  const state = result.state = blockState(index);
+  const at = run.completed, last = run.blocks[at], message = run.message || '';
+  const attempts = run.attempts[index], elapsed = run.stage_ms?.[index];
+  if (attempts) facts.Attempts = attempts;
+  if (attempts && !active(run) && Number.isFinite(elapsed)) facts.Duration = duration(elapsed);
+  const logs = 'Find “Running ' + run.pipeline + ' in ' + run.partition +
+    '” in the terminal or service log of the controller that ran it. Read the error that follows.';
+  const reviewWrites = () => {
+    steps.push((block.kind === 'data_exporter' || language === 'sql' ? 'Check' : 'If this block writes to an external system, check') +
+      ' the destination for partial or committed writes before running again.');
+    const exporters = plan.blocks.slice(0, index).filter(item => item.kind === 'data_exporter').map(item => item.uuid);
+    if (exporters.length) {
+      steps.push('Without a checkpoint, a new run starts from the first block. Confirm that ' + list(exporters) + ' can write again.');
+    }
+  };
+
+  if (state === 'completed') {
+    result.summary = !attempts ? 'Completed without a new attempt in this run.'
+      : attempts > 1 ? 'Completed after ' + attempts + ' attempts.' : 'Completed in the latest run.';
+    if (attempts > 1) steps.push('Review earlier attempts for repeated writes. ' + logs);
+    if (at === run.blocks.length && run.state === 'failed') {
+      result.summary += ' The run failed after its last block, while the worker was closing.';
+      steps.push(logs, 'Check external writes before running again.');
+    }
+    return result;
+  }
+
+  if (active(run)) {
+    if (index !== at) {
+      result.summary = 'Waiting for ' + last + '. Blocks run one at a time.';
+    } else if (run.state === 'stopping') {
+      result.summary = 'Stop requested. Waiting for the worker to close.';
+      reviewWrites();
+    } else if (!run.stalled) {
+      result.summary = attempts ? 'Running now. No problem reported.' : 'Next in order. No attempt reported yet.';
+    } else {
+      result.summary = 'No recent progress from this block.';
+      causes.push('The block is still working. Progress is reported only when an attempt starts or finishes.');
+      causes.push(language === 'sql' ? 'The query is slow or waiting for a database lock.' : 'The block is waiting for a network service, lock or large input.');
+      if (remote) causes.push('The remote executor is overloaded or unreachable.');
+      steps.push(language === 'sql' ? 'Check active sessions and locks in the database.'
+        : 'Check CPU, memory and open connections of the worker process' + (remote ? ' on ' + plan.executor : '') + '.');
+      if (!limits.length) steps.push('No time limit applies. Set timeout in the block metadata if it should stop on its own.');
+      steps.push('Check the destination before stopping the run. Stopping does not undo writes.');
+    }
+    return result;
+  }
+
+  if (run.state === 'unknown') {
+    result.summary = attempts ? 'The controller disconnected while this block was running. Its result is unknown.'
+      : 'The controller disconnected before this block reported an attempt.';
+    causes.push('The controller restarted, stopped or lost its host.');
+    steps.push('Confirm that no worker from this run is still active' + (remote ? ' on ' + plan.executor : '') + '.');
+    if (index === at) reviewWrites();
+    else if (last) steps.push('Select ' + last + ' to review where progress stopped.');
+    return result;
+  }
+
+  if (run.state === 'cancelled') {
+    result.summary = attempts ? 'The run was stopped while this block was running.' : 'Not started. The run was stopped first.';
+    if (index === at) reviewWrites();
+    else if (last) steps.push('Select ' + last + ' to review where the run stopped.');
+    return result;
+  }
+
+  const named = message.includes('lock ' + last + ' ');
+  if (at === 0 && !run.attempts[0] && !named) {
+    result.summary = 'The run failed before any block started.';
+    const known = [
+      ['Python worker initialization failed', native ? 'The worker checks every block before the first one starts. At least one check or a worker setting failed.'
+        : 'Mage could not load the project, its database or this pipeline.', logs],
+      ['Worker startup timed out', 'The worker did not become ready within 60 seconds.', 'Check worker load, project imports and network mounts.'],
+      ['Remote project differs or worker unavailable', 'The remote project has different files, or the executor did not answer correctly.',
+        'Check SSH access and sync the remote project to the same source.'],
+      ['Remote executor lacks heartbeat support', 'The remote Pipelark version is too old for this controller.', 'Upgrade Pipelark on the executor.'],
+      ['Could not start the selected worker', 'The worker command could not be started.', 'Check the PIPELARK_PYTHON path' + (remote ? ' and that ssh is installed on the controller' : '') + '.'],
+      ['Cannot confirm start in history', 'Run history could not record the start, so no worker was launched.', 'Check history storage and its permissions.']
+    ].find(([text]) => message.includes(text));
+    if (known) causes.push(known[1]);
+    steps.push(known?.[2] ?? logs);
+    if (native && known?.[0].startsWith('Python worker init')) {
+      steps.push('For this block, check ' + ({
+        python:'its file, syntax, imports and decorator.',
+        sql:'its connection alias in PIPELARK_CONNECTIONS, the environment variable it names and the database driver.'
+      }[language] || 'its file and the ' + language + ' toolchain on the worker PATH or in PIPELARK_TOOLCHAINS.'));
+    }
+    return result;
+  }
+  if (index !== at) {
+    result.summary = 'Not run. The run failed at ' + last + '.';
+    steps.push('Select ' + last + ' and resolve its failure first.');
+    return result;
+  }
+
+  if (message.includes('Block ' + uuid + ' timed out after ')) {
+    result.summary = 'The block exceeded its time limit and the worker was stopped.';
+    causes.push(language === 'sql' ? 'The query is slow, reads more data than usual or waits for a lock.'
+      : 'The block processes more data than usual or waits for an external service.');
+    if (['go', 'rust'].includes(language)) causes.push('Compilation counts toward the block time limit.');
+    steps.push('Use Inspect runs to compare this block with its earlier durations.');
+    steps.push(limits[0]?.[0] === 'worker limit'
+      ? 'Reduce the work per run, or raise PIPELARK_BLOCK_LIMIT if this duration is expected.'
+      : 'Reduce the work per run, or raise timeout in the block metadata if this duration is expected.');
+    reviewWrites();
+    return result;
+  }
+
+  const lost = message.includes('Remote block ' + uuid + ' ended without confirmation');
+  if (!lost && !message.includes('Block ' + uuid + ' failed.')) {
+    result.summary = 'The run failed at this block without a confirmed result.';
+    causes.push('The worker process ended, or its connection to the controller closed.');
+    steps.push(logs);
+    reviewWrites();
+    return result;
+  }
+  result.summary = lost ? 'The remote block ended without confirming its result.'
+    : 'The worker ended before this block completed.';
+  if (language === 'sql') {
+    causes.push('The database rejected the statement, credentials or connection.');
+    causes.push('A query parameter is missing. Only scalar variables and input_N values are bound.');
+  } else if (language === 'python') {
+    causes.push(native ? 'The block raised an exception, including a missing import or failed quality check.'
+      : 'The block or one of its tests raised an exception.');
+    if (block.upstream.length) causes.push('Input from ' + list(block.upstream) + ' was empty or had an unexpected type or columns.');
+    if (block.output?.policy === 'parquet') causes.push('The output is not one flat pandas DataFrame, which the parquet policy requires.');
+  } else {
+    causes.push(['go', 'rust'].includes(language) ? 'The code did not compile, or the program exited with an error.' : 'The program exited with an error.');
+    causes.push('The program did not write exactly one JSON value to stdout.');
+    if (block.upstream.length) causes.push('Input from ' + list(block.upstream) + ' cannot be converted to JSON.');
+  }
+  causes.push(lost ? 'The connection to ' + (plan.executor || 'the executor') + ' closed, or its worker was killed.'
+    : 'The operating system killed the worker, for example when memory ran out.');
+  steps.push(logs);
+  if (language === 'sql') steps.push('The log shows only the driver and error type. Test the statement on a safe copy with your database client for the full error.');
+  else if (!['python', 'sql'].includes(language)) steps.push('Send program logs to stderr and keep stdout for the JSON result.');
+  reviewWrites();
+  return result;
+}
+
+function setupDiagnostics() {
+  let panel = $('blockDiagnosis');
+  if (!panel) {
+    panel = element('details');
+    panel.id = 'blockDiagnosis';
+    panel.style.marginTop = '12px';
+    panel.append(element('summary'), element('div'));
+    $('inspectBlock').after(panel);
+  }
+  const block = file && plan?.blocks.find(item => item.uuid === file.uuid);
+  panel.hidden = !block || !current || recovering();
+  if (panel.hidden) return;
+  const result = diagnoseBlock(block);
+  // Status refreshes every second. Keep the DOM and text selection when nothing changed.
+  const signature = JSON.stringify([current.uuid, block.uuid, result, run?.revision]);
+  if (panel.signature === signature) return;
+  panel.signature = signature;
+
+  const [summary, body] = panel.children;
+  summary.textContent = 'Diagnose ' + block.uuid + ' · ' + label(result.state);
+  const facts = element('dl');
+  details(facts, result.facts);
+  body.replaceChildren(element('p', '', result.summary), facts);
+  for (const [title, tag, items] of [['Possible causes', 'ul', result.causes], ['Next steps', 'ol', result.steps]]) {
+    if (!items.length) continue;
+    const list = element(tag);
+    list.style.paddingLeft = '20px';
+    list.style.overflowWrap = 'anywhere';
+    for (const text of items) list.append(element('li', '', text));
+    body.append(element('strong', '', title), list);
+  }
+  body.append(element('small', '', 'Based on run status and block metadata. Studio does not receive tracebacks or block output.' +
+    (run?.pipeline === current.uuid && !run.revision ? ' Edits saved after the run started are not reflected.' : '')));
+}

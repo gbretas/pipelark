@@ -1,6 +1,9 @@
 mod access;
 mod alerts;
+mod approval;
+mod audit;
 mod auth;
+mod backfill;
 mod calendar;
 mod cli;
 mod code_mode;
@@ -8,6 +11,7 @@ mod connections;
 mod control;
 mod costs;
 mod dry_run;
+mod edges;
 mod executor;
 mod gateway;
 mod history;
@@ -21,6 +25,7 @@ mod mcp;
 mod oauth;
 mod outbox;
 mod plan;
+mod preview;
 mod publish;
 mod reports;
 mod runs;
@@ -503,6 +508,10 @@ const NATIVE: &str = concat!(
     "\n",
     include_str!("../sql_blocks.py"),
     "\n",
+    include_str!("../quality.py"),
+    "\n",
+    include_str!("../block_cache.py"),
+    "\n",
     include_str!("../native.py")
 );
 
@@ -650,6 +659,38 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     {
         return remote_worker(root, id, partition, revision.first().map(String::as_str)).await;
     }
+    if let [cmd, rest @ ..] = args.as_slice() {
+        match cmd.as_str() {
+            "preview" => return preview::run(rest).await,
+            "audit" => {
+                ensure!(rest.len() <= 1, "Usage: pipelark audit [limit]");
+                let limit = rest
+                    .first()
+                    .map(|n| n.parse::<u32>())
+                    .transpose()?
+                    .unwrap_or(50);
+                ensure!((1..=1000).contains(&limit), "Audit limit must be 1 to 1000");
+                println!("{:#}", audit::recent(limit)?);
+                return Ok(());
+            }
+            "migration-gate" | "autoscale" => {
+                let mut child = Command::new(
+                    env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()),
+                );
+                child.args(["-I", "-B", "-c"]);
+                if cmd == "migration-gate" {
+                    child
+                        .arg(include_str!("../scripts/migration_gate.py"))
+                        .arg("--pipelark")
+                        .arg(env::current_exe()?);
+                } else {
+                    child.arg(include_str!("../scripts/autoscale.py"));
+                }
+                std::process::exit(child.args(rest).status().await?.code().unwrap_or(2));
+            }
+            _ => (),
+        }
+    }
     if args.as_slice() == ["mcp", "--studio"] {
         return mcp::serve(None).await;
     }
@@ -721,6 +762,10 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             "PIPELARK_MAX_RUNS",
             "PIPELARK_HISTORY_MAX_EVENTS",
             "PIPELARK_MCP_OPERATE",
+            "PIPELARK_MCP_APPROVAL",
+            "PIPELARK_QUALITY",
+            "PIPELARK_BLOCK_CACHE",
+            "PIPELARK_AUDIT_FILE",
             "PIPELARK_MCP_WRITE",
             "PIPELARK_MCP_ADMIN",
             "PIPELARK_TWILIO_TOKEN_FILE",
@@ -783,6 +828,9 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         python: env::var("PIPELARK_PYTHON").unwrap_or_else(|_| "python3".into()),
     };
     match args.as_slice() {
+        [cmd, _] if cmd == "approvals" => approval::list(&project),
+        [cmd, _, id] if cmd == "approve" => approval::approve(&project, id),
+        [cmd, _, id] if cmd == "reject" => approval::reject(&project, id),
         [cmd, _] if cmd == "agent-config" => {
             let config = serde_json::json!({"mcpServers":{"pipelark":{
                 "command":env::current_exe()?, "args":["mcp",project.root],

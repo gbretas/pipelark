@@ -10,6 +10,11 @@ Projects
   dev                    Start Pipe Studio at http://127.0.0.1:7788
                          Set PIPELARK_ROLE=recovery to inspect a stopped backup without starts or sync
   local                  Start Pipe Studio in its own persistent workspace
+  preview <project> <revision>  Open a private Studio snapshot
+  approvals | approve <id> | reject <id>  Review MCP proposals
+  audit [limit]          Read the local audit trail
+  migration-gate <project> <manifest>  Check offline migration evidence
+  autoscale --help       Plan executor capacity
   workspace pull|push    Transfer a project snapshot (workspace --help)
   status                 Show runtime, Git revision and latest run event
   sync <branch>          Fast-forward a dedicated Git checkout
@@ -213,6 +218,9 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
 
 fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> {
     Ok(match command {
+        "approvals" => ("", "List pending MCP proposals.", ""),
+        "approve" => (" <id>", "Approve a single MCP request.", " PROPOSAL_ID"),
+        "reject" => (" <id>", "Discard an MCP proposal.", " PROPOSAL_ID"),
         "show" => (
             " <id> <block>",
             "Read a pipeline block as JSON.",

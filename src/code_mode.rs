@@ -1,5 +1,5 @@
 use crate::studio::operations;
-use crate::{Project, access::Access, control, inventory, storage, studio};
+use crate::{Project, access::Access, approval, control, inventory, storage, studio};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -71,6 +71,14 @@ pub fn tools(studio: bool) -> Value {
     if writable() {
         input["properties"]["at"] = json!({"type":"string"});
     }
+    if approval::enabled() && (writable() || studio && operations::operate()) {
+        input["properties"]["approval"] = json!({"type":"string","description":"Proposal ID the operator approved. Repeat every other argument exactly."});
+        let tool = &mut schema["tools"][1];
+        tool["description"] = json!(format!(
+            "{} Changes return a proposal for an operator to approve and do not run until you repeat the call with approval.",
+            tool["description"].as_str().unwrap_or_default()
+        ));
+    }
     schema
 }
 
@@ -90,6 +98,8 @@ fn actions() -> Vec<&'static str> {
         "runs.active lists live jobs, progress, stage_ms, stalled and can_stop",
         "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
         "runs.status requires pipeline",
+        "backfills.get requires pipeline and returns recent batches",
+        "backfills.run requires pipeline and input {from,to,minutes?,confirm?}. Preview first. Confirmation can write externally.",
         "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
         "runs.stop requires pipeline and exact partition, does not undo writes",
         "schedules.get requires pipeline, returns settings and queue",
@@ -155,6 +165,9 @@ pub async fn call(
             fields.push("action: execute({action, pipeline?, input?, parameters?, revision?, partition?}) separately from JavaScript");
             fields.extend(actions());
         }
+        if approval::enabled() {
+            fields.push("approval: Changes return {status:'approval_required', proposal, expires_at} and do not run. Ask the operator to review the proposal in the CLI. Then repeat the same arguments plus approval: proposal. Each approval works once. Reads need no approval.");
+        }
         return Ok(json!(
             fields
                 .iter()
@@ -191,19 +204,31 @@ pub async fn call(
     if args.get("action").is_some() {
         ensure!(operations::operate(), "Studio operations are disabled");
         let runs = runs.context("Connect to Pipe Studio over HTTP for live actions")?;
+        let mut args = args.clone();
+        let action = args["action"]
+            .as_str()
+            .context("Expected an action name")?
+            .to_owned();
+        if let Some(proposal) = approval::gate(project, access, &action, &mut args)? {
+            return Ok(proposal);
+        }
         return operations::call(
             (project.clone(), runs.clone()),
             access.cloned().map(axum::Extension),
-            args.clone(),
+            args,
             true,
         )
         .await;
     }
     if writable() && args.get("block").is_some() {
+        let gated = approval::enabled() && args.get("edit").is_some();
         ensure!(
-            args.as_object().is_some_and(|o| o
-                .keys()
-                .all(|k| matches!(k.as_str(), "pipeline" | "block" | "edit" | "at"))),
+            args.as_object()
+                .is_some_and(|o| o.keys().all(|k| match k.as_str() {
+                    "pipeline" | "block" | "edit" | "at" => true,
+                    "approval" => gated,
+                    _ => false,
+                })),
             "Use pipeline, block and optional edit only"
         );
         let id = args["pipeline"].as_str().context("Expected pipeline")?;
@@ -235,6 +260,9 @@ pub async fn call(
             .map(|r| r.edit())
             .transpose()
             .context("A run or edit is active")?;
+        if let Some(proposal) = approval::gate(project, access, "blocks.edit", &mut args.clone())? {
+            return Ok(proposal);
+        }
         return studio::save(project, id, block, edit, access).await;
     }
     ensure!(

@@ -31,6 +31,40 @@ success. Keep these settings out of long-lived services. Scheduled starts
 with checkpoints are rejected. `pipelark local` clears the setting and a
 controller's environment does not configure an SSH worker.
 
+## Keep large DataFrames
+
+Set `pipelark_output: parquet` on each block that returns a large pandas
+DataFrame, before starting the batch. Every worker that runs or resumes it
+needs pandas and PyArrow. See [output policies](languages.md#python-output-policies)
+for the round-trip limits.
+
+```yaml
+blocks:
+  - uuid: normalize
+    type: transformer
+    upstream_blocks: [source]
+    pipelark_output: parquet
+```
+
+The worker copies the output to a private `output-<position>.parquet` file
+in the batch directory, syncs it and swaps it into place atomically. It
+checks the size, SHA-256 and Parquet footer before recording the block as
+complete in `state.json`. A resumed run repeats these checks before entering
+any block, then gives consumers the same file an uninterrupted run would
+have used. A missing or damaged file stops recovery.
+
+These files do not count toward the 64 MiB JSON limit and have no size limit
+of their own. Reserve space for every live DataFrame in the checkpoint
+directory, plus one temporary copy there and one in `TMPDIR`. The worker
+deletes a file after the next clean block boundary once no later block needs
+it. A stopped run keeps its files until you remove the batch under your
+retention policy.
+
+Batches without Parquet outputs keep the previous JSON format, so existing
+ones can still resume. Adding or removing the policy changes the pipeline
+metadata and requires a new batch. Older workers with checkpoint support
+reject pipelines that combine the two.
+
 ## Resume after a failure
 
 1. Stop new starts and confirm the old worker and any external writers have
@@ -72,18 +106,20 @@ unconfirmed block successful.
   requires a controller that supplies the revision. Keep imported helpers,
   dependencies, external data and worker settings fixed. The worker cannot
   detect arbitrary changes to these inputs.
-- Use Python blocks with `shared` or `copy` outputs. Mixed languages, Parquet,
+- Use Python blocks with `shared`, `copy` or `parquet` outputs. Mixed languages,
   automatic transfers and artifact uploads are excluded. Keep state between
   blocks in outputs or `context`. Leave other variables unchanged. Process
   globals, open files and side effects in imported modules cannot be restored.
-- The live outputs and context must fit in a 64 MiB JSON checkpoint. Use
-  plain lists, dictionaries with string keys, strings, finite numbers,
-  booleans and null. DataFrames, custom objects, repeated references to the
-  same container and cycles cannot round-trip. A failed save stops the run.
+- The context and live `shared` or `copy` outputs must fit in a 64 MiB JSON
+  checkpoint. Use plain lists, dictionaries with string keys, strings, finite
+  numbers, booleans and null. Custom objects, repeated references to the same
+  container and cycles cannot round-trip. DataFrames require the `parquet`
+  policy and cannot be stored in `context`. A failed save stops the run.
   The last durable pending marker still requires review.
 - Checkpoints contain plaintext data. Keep secrets out of outputs and
-  context. A checksum detects corruption, and anyone with write access can
-  replace the data. The final record drops the live outputs and context.
+  context. Checksums detect corruption, and anyone with write access can
+  replace the data. The final record drops the live outputs and context, and
+  the worker then deletes the remaining Parquet files.
   No automatic expiration runs. Protect backups and any temporary files left
   by a crash under the same retention policy.
 

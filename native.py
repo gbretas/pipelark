@@ -547,8 +547,9 @@ def output_handlers(blocks, archive=None, memory_bytes=None):
                         data = value.iloc[:, i].to_numpy(copy=False)
                         result.isetitem(i, deepcopy(data, memo))
             return result
-        if key in files:
-            records, schema = files[key]
+        # Resumed checkpoints supply explicit Parquet files that store() never saw.
+        if key in files or policies[key] == 'parquet':
+            records, schema = files.get(key, (False, None))
             value.seek(0)
             table = parquet.ParquetFile(value).read(use_threads=False)
             if records:
@@ -563,8 +564,8 @@ def output_handlers(blocks, archive=None, memory_bytes=None):
         nonlocal memory_bytes
         if key in retained:
             memory_bytes += retained.pop(key)
-        if key in files:
-            del files[key]
+        if key in files or policies[key] == 'parquet':
+            files.pop(key, None)
             value.close()
 
     return store, read, release
@@ -597,8 +598,9 @@ def checkpoint_values(value, seen):
 @contextmanager
 def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks, sources, variables, cache):
     import fcntl
-    from hashlib import sha256
+    from hashlib import file_digest, sha256
     import re
+    from shutil import copyfileobj
     import stat
     from tempfile import NamedTemporaryFile
 
@@ -654,6 +656,52 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
 
     path = folder / 'state.json'
     limit = 64 * 1024 * 1024
+    # Block IDs can contain slashes. Plan positions are safe file names and part of the identity.
+    names = {key: f'output-{i}.parquet' for i, (key, _) in enumerate(inputs)
+             if blocks[key].get('pipelark_output') == 'parquet'}
+    version = 2 if names else 1
+    saved = {}
+
+    def describe(file):
+        file.seek(0)
+        return {'bytes': os.fstat(file.fileno()).st_size, 'sha256': file_digest(file, 'sha256').hexdigest()}
+
+    def open_frame(key, expected):
+        from pyarrow.parquet import ParquetFile
+        file = open(folder / names[key], 'rb', opener=lambda name, mode: os.open(name, mode | os.O_NOFOLLOW))
+        try:
+            info = os.fstat(file.fileno())
+            private(info)
+            if not stat.S_ISREG(info.st_mode) or describe(file) != expected:
+                raise ValueError(f'Checkpoint output for {key} is damaged')
+            file.seek(0)
+            ParquetFile(file)
+            return file
+        except BaseException:
+            file.close()
+            raise
+
+    def replace(target, write):
+        with NamedTemporaryFile(dir=folder, delete=False) as tmp:
+            try:
+                write(tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.replace(tmp.name, target)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+        os.fsync(fd)
+
+    def persist(key):
+        source = cache[key]
+        expected = describe(source)
+        source.seek(0)
+        replace(folder / names[key], lambda tmp: copyfileobj(source, tmp, 1024 * 1024))
+        # Later reads use the verified durable file, so the temporary copy can go.
+        cache[key] = open_frame(key, expected)
+        saved[key] = expected
+        source.close()
+
     fd = os.open(folder, flags)
     try:
         private(os.fstat(fd))
@@ -665,7 +713,7 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
             if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
                 raise ValueError('Expected a regular checkpoint file of at most 64 MiB')
             state = json.loads(path.read_bytes(), parse_float=finite_float, parse_constant=finite_float)
-            if not isinstance(state, dict) or state.get('version') != 1:
+            if not isinstance(state, dict) or state.get('version') != version:
                 raise ValueError('Unknown checkpoint format')
             checksum = state.pop('sha256', None)
             if checksum != digest(state):
@@ -683,33 +731,39 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
                 raise ValueError(f'Reconcile unconfirmed block {pending!r} before setting retry_after_review')
             needed = {parent for _, parents in inputs[completed:] for parent in parents}
             live = {key for key, _ in inputs[:completed] if key in needed}
-            if type(state['cache']) is not dict or state['cache'].keys() != live:
+            frames = state['frames'] if names else {}
+            if (type(state['cache']) is not dict or type(frames) is not dict
+                    or state['cache'].keys() != live - names.keys() or frames.keys() != live & names.keys()):
                 raise ValueError('Checkpoint does not contain the required upstream outputs')
             cache.update(state['cache'])
+            for key, expected in frames.items():
+                cache[key] = open_frame(key, expected)
+            saved.update(frames)
             context = state['context']
             print(f'Restored {completed} completed blocks from {resume}', file=sys.stderr)
 
         def save(position, pending):
             final = position == len(inputs)
-            state = dict(version=1, identity=identity, partition=partition, completed=position, pending=pending,
-                         cache=cache, context=None if final else context)
+            values = {key: value for key, value in cache.items() if key not in names}
+            state = dict(version=version, identity=identity, partition=partition, completed=position,
+                         pending=pending, cache=values, context=None if final else context)
             if not final:
-                checkpoint_values([fixed, cache, context], set())
+                checkpoint_values([fixed, values, context], set())
                 if digest(fixed) != original:
                     raise ValueError('Checkpointed blocks must keep variables immutable outside context')
+            if names:
+                for key in cache.keys() & names.keys() - saved.keys():
+                    persist(key)
+                state['frames'] = {key: saved[key] for key in cache if key in names}
             state['sha256'] = digest(state)
             data = encode(state)
             if len(data) > limit:
                 raise ValueError('Checkpoint exceeds 64 MiB')
-            with NamedTemporaryFile(dir=folder, delete=False) as tmp:
-                try:
-                    tmp.write(data)
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-                    os.replace(tmp.name, path)
-                finally:
-                    Path(tmp.name).unlink(missing_ok=True)
-            os.fsync(fd)
+            replace(path, lambda tmp: tmp.write(data))
+            if pending is None:
+                # Delete consumed outputs only after the durable state stops referencing them.
+                for key in names.keys() - cache.keys():
+                    (folder / names[key]).unlink(missing_ok=True)
 
         if not resume:
             save(0, None)
@@ -757,9 +811,8 @@ def main(project, pipeline, partition):
     if spec is not None:
         if 'pipelark_scheduled_minute' in overrides:
             raise ValueError('Checkpoints require manual runs')
-        if memory_bytes is not None or any((b.get('language') or 'python') != 'python'
-                                           or b.get('pipelark_output') == 'parquet' for b in blocks.values()):
-            raise ValueError('Checkpoints require Python blocks with shared or copy outputs')
+        if memory_bytes is not None or any((b.get('language') or 'python') != 'python' for b in blocks.values()):
+            raise ValueError('Checkpoints require Python blocks without automatic transfers')
     # Resolve standard library tools before adding project modules to the import path.
     if any(b.get('language') not in (None, '', 'python', 'sql') for b in blocks.values()):
         external_tools()
@@ -775,7 +828,8 @@ def main(project, pipeline, partition):
     if '__pipelark_trigger' in variables:
         raise ValueError('Saved triggers require the Mage runtime')
     with sql_sessions() as sessions, output_cache(release) as cache, ExitStack() as stack:
-        sources = {} if spec is not None else None
+        cache_spec = pipeline_setting('PIPELARK_BLOCK_CACHE', pipeline, dict)
+        sources = {} if spec is not None or cache_spec is not None else None
         runners = {key: prepare_block(root, blocks[key], toolchains, parents, sessions, sources)
                    for key, parents in inputs}
         completed, context, save = 0, variables.get('context', {}), None
@@ -784,6 +838,9 @@ def main(project, pipeline, partition):
                 spec, root, pipeline, partition, revision, inputs, blocks, sources, variables, cache))
             os.chdir(root)
             sys.path[:0] = [str(root), str(root.parent)]
+        if quality_rules(pipeline).keys() - blocks.keys():
+            raise ValueError('PIPELARK_QUALITY names unknown blocks')
+        run_cached = block_cache(cache_spec, root, pipeline, inputs, blocks, sources)
         print('ready', file=replies, flush=True)
         for position, (key, parents) in enumerate(inputs):
             if json.loads(commands.readline()) != key:
@@ -803,7 +860,8 @@ def main(project, pipeline, partition):
                 if save:
                     # A lost reply, timeout or failed output save can follow a committed write.
                     save(position, key)
-                value = runners[key]([read(p, cache[p]) for p in parents], kwargs)
+                value = run_cached(key, runners[key], [read(p, cache[p]) for p in parents], kwargs)
+                check_quality(pipeline, key, value)
                 for parent in parents:
                     remaining[parent] -= 1
                     if not remaining[parent]:
@@ -823,6 +881,8 @@ if __name__ == '__main__':
         # Direct script execution under python -I excludes the script directory.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         try:
+            from quality import check_quality, quality_rules
+            from block_cache import block_cache
             from sql_blocks import prepare_sql, sql_sessions
         finally:
             sys.path.pop(0)

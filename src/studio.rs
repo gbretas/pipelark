@@ -566,7 +566,11 @@ fn page() -> String {
         .replacen(
             "</script>",
             &format!(
-                "{}\n{}\n{script}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{script}",
+                include_str!("shortcuts.js"),
+                include_str!("palette.js"),
+                include_str!("diagnostics.js"),
+                include_str!("edges.js"),
                 include_str!("lineage.js"),
                 include_str!("costs.js")
             ),
@@ -591,6 +595,7 @@ pub async fn serve(project: Project) -> Result<()> {
         "PIPELARK_MAX_RUNS must be 1 to 64"
     );
     crate::auth::init(&project.root)?;
+    crate::audit::init(&project.root)?;
     ensure!(
         !crate::auth::enabled() || (project.runtime == "native" && bind.ip().is_loopback()),
         "Native authentication requires native runtime behind a local HTTPS proxy"
@@ -665,6 +670,14 @@ pub async fn serve(project: Project) -> Result<()> {
         .route("/", get(|| async { Html(page()) }))
         .route("/mcp", post(crate::mcp::http))
         .route("/api/operate", post(operations::http))
+        .route(
+            "/api/edges/{id}",
+            get(crate::edges::read).put(crate::edges::save),
+        )
+        .route(
+            "/api/backfill/{id}",
+            get(crate::backfill::history).post(crate::backfill::request),
+        )
         .route("/api/inspect", get(inspect))
         .route("/api/report/{id}/{report}", get(crate::reports::http))
         .route("/api/check", post(check))
@@ -698,8 +711,12 @@ pub async fn serve(project: Project) -> Result<()> {
     let app = app
         .with_state((project, runs))
         .route_layer(middleware::from_fn_with_state(
-            (token_policy, port),
+            (token_policy.clone(), port),
             protect,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            token_policy,
+            crate::audit::record,
         ));
     let app = if crate::auth::enabled() {
         app.route_layer(middleware::from_fn_with_state(

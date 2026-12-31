@@ -46,6 +46,13 @@ enum Action {
     },
     #[serde(rename = "runs.stop")]
     Stop { pipeline: String, partition: String },
+    #[serde(rename = "backfills.get")]
+    Backfills { pipeline: String },
+    #[serde(rename = "backfills.run")]
+    Backfill {
+        pipeline: String,
+        input: Box<crate::backfill::Request>,
+    },
     #[serde(rename = "schedules.get")]
     Schedule { pipeline: String },
     #[serde(rename = "schedules.set")]
@@ -144,7 +151,10 @@ pub async fn call(
             ..
         } => Some((pipeline, "view")),
         Start { pipeline, .. } | Stop { pipeline, .. } => Some((pipeline, "run")),
-        Schedule { pipeline } | SetSchedule { pipeline, .. } => Some((pipeline, "schedule")),
+        Backfills { pipeline }
+        | Backfill { pipeline, .. }
+        | Schedule { pipeline }
+        | SetSchedule { pipeline, .. } => Some((pipeline, "schedule")),
         Show { pipeline, .. } | Save { pipeline, .. } => Some((pipeline, "edit")),
         Create { pipeline, .. } => Some((pipeline, "create")),
         _ => None,
@@ -221,6 +231,10 @@ pub async fn call(
             runs::cancel(state, Path((pipeline, partition)), h)
                 .await
                 .into_response()
+        }
+        Backfills { pipeline } => crate::backfill::history(state, Path(pipeline), access).await,
+        Backfill { pipeline, input } => {
+            crate::backfill::request(state, Path(pipeline), access, Json(*input)).await
         }
         Schedule { pipeline } => {
             crate::schedule::settings(state, Path(pipeline), access, None).await

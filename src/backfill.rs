@@ -1,0 +1,718 @@
+use crate::{
+    Project,
+    access::Access,
+    runs::{self, Runs},
+    source::Revision,
+};
+use anyhow::{Context, Result, bail, ensure};
+use axum::{
+    Extension, Json,
+    body::to_bytes,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    env,
+    fs::{self, File, TryLockError},
+    io::Write,
+    path::{Path as FilePath, PathBuf},
+    time::Duration,
+};
+use tempfile::NamedTempFile;
+
+const MAX_SPAN: i64 = 366 * 24 * 60;
+const MAX_SLOTS: usize = 200;
+const RECENT_BATCHES: usize = 20;
+const RETRY: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    from: i64,
+    to: i64,
+    minutes: Option<BTreeSet<i64>>,
+    confirm: Option<String>,
+}
+
+// Attempts are never pruned. They outlive run history and the 24-hour minute file.
+#[derive(Default, Deserialize, Serialize)]
+struct Ledger {
+    attempts: BTreeMap<i64, Attempt>,
+    batches: Vec<Batch>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Attempt {
+    batch: String,
+    state: String,
+    partition: Option<String>,
+    updated_ms: u64,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Batch {
+    id: String,
+    confirm: String,
+    revision: Option<String>,
+    minutes: BTreeSet<i64>,
+    state: String,
+    reason: Option<String>,
+    started_ms: u64,
+    finished_ms: Option<u64>,
+}
+
+struct Slot {
+    minute: i64,
+    local: String,
+    status: &'static str,
+    evidence: BTreeSet<String>,
+}
+
+impl Slot {
+    fn open(&self) -> bool {
+        matches!(self.status, "gap" | "unverified")
+    }
+}
+
+struct Plan {
+    revision: Revision,
+    context: String,
+    slots: Vec<Slot>,
+    queue: Value,
+    zone: Value,
+    history_since_ms: Option<u64>,
+}
+
+fn directory() -> Result<PathBuf> {
+    let path = PathBuf::from(
+        env::var_os("PIPELARK_SCHEDULE_FILE").context("Backfills require a schedule file")?,
+    );
+    Ok(path
+        .parent()
+        .context("Missing schedule directory")?
+        .canonicalize()?)
+}
+
+fn ledger_path(dir: &FilePath, id: &str) -> PathBuf {
+    dir.join(format!(".pipelark-backfill-{id}.json"))
+}
+
+fn load(dir: &FilePath, id: &str) -> Result<Ledger> {
+    let path = ledger_path(dir, id);
+    if !crate::history::private_file_exists(&path)? {
+        return Ok(Ledger::default());
+    }
+    serde_json::from_slice(&fs::read(path)?).context("Invalid backfill record")
+}
+
+// Only the holder of the batch lock writes.
+// shortcut: rewrites the whole file, move to one file per batch if it reaches several MiB.
+fn update(dir: &FilePath, id: &str, change: impl FnOnce(&mut Ledger)) -> Result<()> {
+    let mut ledger = load(dir, id)?;
+    change(&mut ledger);
+    let mut file = NamedTempFile::new_in(dir)?;
+    file.write_all(&serde_json::to_vec(&ledger)?)?;
+    file.as_file().sync_all()?;
+    file.persist(ledger_path(dir, id))?;
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+fn batch_lock(dir: &FilePath, id: &str) -> Result<Option<File>> {
+    let mut options = File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!(".pipelark-backfill-{id}.lock")))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
+}
+
+#[cfg(unix)]
+fn due(settings: &Value, from: i64, to: i64) -> Result<Vec<(i64, String)>> {
+    #[derive(Deserialize)]
+    struct Rule {
+        times: Vec<String>,
+        days: Vec<i32>,
+        calendar: Option<crate::calendar::Calendar>,
+    }
+    let rule: Rule = serde_json::from_value(settings.clone())?;
+    let times = rule
+        .times
+        .iter()
+        .map(|time| {
+            let (hour, minute) = time.split_once(':')?;
+            Some(hour.parse::<i32>().ok()? * 60 + minute.parse::<i32>().ok()?)
+        })
+        .collect::<Option<BTreeSet<_>>>()
+        .context("Invalid schedule time")?;
+    ensure!(
+        !times.is_empty(),
+        "Save a schedule for this pipeline before planning a backfill"
+    );
+    let mut slots = Vec::new();
+    for minute in from..=to {
+        let stamp = (minute * 60) as libc::time_t;
+        let mut local = unsafe { std::mem::zeroed::<libc::tm>() };
+        ensure!(
+            !unsafe { libc::localtime_r(&stamp, &mut local) }.is_null(),
+            "Cannot read local time"
+        );
+        let (year, month, day) = (local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+        if !times.contains(&(local.tm_hour * 60 + local.tm_min))
+            || !rule.calendar.as_ref().map_or_else(
+                || rule.days.contains(&local.tm_wday),
+                |calendar| calendar.matches(year, month, day),
+            )
+        {
+            continue;
+        }
+        ensure!(
+            slots.len() < MAX_SLOTS,
+            "More than {MAX_SLOTS} scheduled minutes. Use a shorter interval"
+        );
+        slots.push((
+            minute,
+            format!(
+                "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+                local.tm_hour, local.tm_min
+            ),
+        ));
+    }
+    Ok(slots)
+}
+
+#[cfg(not(unix))]
+fn due(_: &Value, _: i64, _: i64) -> Result<Vec<(i64, String)>> {
+    bail!("Backfills require Unix")
+}
+
+async fn read_schedule(project: &Project, runs: &Runs, id: &str) -> Result<Value> {
+    // A split scheduler holds the transaction lock for a moment on each pass.
+    for _ in 0..20 {
+        let response = crate::schedule::settings(
+            State((project.clone(), runs.clone())),
+            Path(id.to_owned()),
+            None,
+            None,
+        )
+        .await;
+        let status = response.status();
+        if status.is_success() {
+            let body = to_bytes(response.into_body(), 8 * 1024 * 1024).await?;
+            return Ok(serde_json::from_slice(&body)?);
+        }
+        ensure!(
+            status == StatusCode::SERVICE_UNAVAILABLE,
+            "Cannot read the schedule ({status})"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    bail!("Schedule is busy. Try again")
+}
+
+async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -> Result<Plan> {
+    let now = (runs::now() / 60_000) as i64;
+    ensure!(
+        from > 0 && from <= to && to <= now && to - from < MAX_SPAN,
+        "Expected from and to as past Unix minutes, at most 366 days apart"
+    );
+    let revision = project.revision().await?;
+    let root = &revision.project.root;
+    let blocks = crate::plan::load(root, id)?;
+    // A Git revision already pins the code. Local files need their own digest.
+    let source = match &revision.sha {
+        Some(sha) => sha.clone(),
+        None => crate::plan::fingerprint(root, id, &blocks)?,
+    };
+
+    // Read the queue before the evidence. A start that lands in between leaves a record.
+    let mut schedule = read_schedule(project, runs, id).await?;
+    let queue = schedule["queue"].take();
+    let settings = &mut schedule["settings"];
+    let slots = due(settings, from, to)?;
+    // The scheduler moves `last`. Every edit moves `revision`.
+    if let Some(fields) = settings.as_object_mut() {
+        fields.remove("last");
+    }
+    let context = format!(
+        "{:x}",
+        Sha256::digest(json!([id, source, settings]).to_string())
+    );
+    // An active scheduler can still catch up on anything after its cursor.
+    let cutoff = if settings["enabled"] == true {
+        queue["checked_through"].as_i64().unwrap_or(now - 1)
+    } else {
+        now
+    };
+    let pending: BTreeSet<i64> = serde_json::from_value(queue["pending"].clone())?;
+
+    let mut evidence = HashMap::<i64, BTreeSet<String>>::new();
+    let mut note = |minute: i64, source: String| {
+        evidence.entry(minute).or_default().insert(source);
+    };
+    for key in ["last_accepted", "last_uncertain"] {
+        if let Some(minute) = queue[key].as_i64() {
+            note(minute, "scheduler".into());
+        }
+    }
+    let dir = directory()?;
+    for (minute, attempt) in load(&dir, id)?.attempts {
+        note(minute, format!("backfill:{}", attempt.state));
+    }
+    let claimed = dir.join(format!(".pipelark-minutes-{id}"));
+    if crate::history::private_file_exists(&claimed)? {
+        for minute in serde_json::from_slice::<Vec<i64>>(&fs::read(claimed)?)? {
+            note(minute, "minute_record".into());
+        }
+    }
+    if let Some(claims) = env::var_os("PIPELARK_SCHEDULE_CLAIM_DIR").map(PathBuf::from) {
+        ensure!(claims.is_dir(), "Cannot access PIPELARK_SCHEDULE_CLAIM_DIR");
+        for (minute, _) in &slots {
+            if claims.join(format!("{minute}-{id}.claim")).try_exists()? {
+                note(*minute, "claim".into());
+            }
+        }
+    }
+    let postgres = env::var_os("PIPELARK_PG_SERVICE").is_some();
+    let history = if postgres {
+        crate::storage::cli_history(&project.workspace).await?
+    } else {
+        crate::history::recent(&project.workspace, usize::MAX, None)?
+    };
+    let events = history["events"].as_array().context("Missing history")?;
+    for event in events.iter().filter(|event| event["pipeline"] == id) {
+        if let Some(minute) = event["scheduled_minute"].as_i64() {
+            note(
+                minute,
+                format!("history:{}", event["state"].as_str().unwrap_or("unknown")),
+            );
+        }
+    }
+    // Retention can remove proof of a delivery older than the oldest event read here.
+    let since = events
+        .last()
+        .and_then(|event| event["timestamp_ms"].as_u64());
+
+    let mut rows = Vec::with_capacity(slots.len());
+    for (minute, local) in slots {
+        let mut evidence = evidence.remove(&minute).unwrap_or_default();
+        if postgres && evidence.is_empty() {
+            let found = crate::storage::scheduled_history(&project.workspace, id, minute).await?;
+            for event in found["events"].as_array().context("Missing history")? {
+                evidence.insert(format!(
+                    "history:{}",
+                    event["state"].as_str().unwrap_or("unknown")
+                ));
+            }
+        }
+        let status = if !evidence.is_empty() {
+            "recorded"
+        } else if minute > cutoff || pending.contains(&minute) {
+            "pending"
+        } else if since.is_some_and(|ms| minute as u64 * 60_000 >= ms) {
+            "gap"
+        } else {
+            "unverified"
+        };
+        rows.push(Slot {
+            minute,
+            local,
+            status,
+            evidence,
+        });
+    }
+    Ok(Plan {
+        revision,
+        context,
+        slots: rows,
+        queue,
+        zone: schedule["zone"].take(),
+        history_since_ms: since,
+    })
+}
+
+fn select(plan: &Plan, minutes: Option<BTreeSet<i64>>) -> Result<BTreeSet<i64>> {
+    let Some(minutes) = minutes else {
+        return Ok(plan
+            .slots
+            .iter()
+            .filter(|slot| slot.status == "gap")
+            .map(|slot| slot.minute)
+            .collect());
+    };
+    for minute in &minutes {
+        let status = plan
+            .slots
+            .iter()
+            .find(|slot| slot.minute == *minute)
+            .map_or(
+                "not scheduled",
+                |slot| {
+                    if slot.open() { "" } else { slot.status }
+                },
+            );
+        ensure!(
+            status.is_empty(),
+            "Minute {minute} cannot be selected ({status})"
+        );
+    }
+    Ok(minutes)
+}
+
+struct Job {
+    project: Project,
+    runs: Runs,
+    id: String,
+    access: Option<Extension<Access>>,
+    dir: PathBuf,
+    batch: String,
+    context: String,
+    _lock: File,
+}
+
+impl Job {
+    fn record(&self, minute: i64, state: &str, partition: Option<&str>) -> Result<()> {
+        update(&self.dir, &self.id, |ledger| {
+            ledger.attempts.insert(
+                minute,
+                Attempt {
+                    batch: self.batch.clone(),
+                    state: state.to_owned(),
+                    partition: partition.map(str::to_owned),
+                    updated_ms: runs::now(),
+                },
+            );
+        })
+    }
+
+    fn release(&self, minute: i64) -> Result<()> {
+        update(&self.dir, &self.id, |ledger| {
+            ledger.attempts.remove(&minute);
+        })
+    }
+
+    // Returns the partition, or None while the pipeline or a run slot is busy.
+    async fn start(&self, minute: i64) -> Result<Option<String>> {
+        let (runs, id) = (&self.runs, &self.id);
+        if !runs.can_start(id) {
+            return Ok(None);
+        }
+        let plan = inspect(&self.project, runs, id, minute, minute).await?;
+        ensure!(
+            plan.context == self.context,
+            "Schedule or pipeline changed after confirmation"
+        );
+        ensure!(
+            plan.slots.first().is_some_and(Slot::open),
+            "Another start already recorded this minute"
+        );
+        ensure!(
+            plan.queue["review_minute"].is_null(),
+            "A scheduled start is awaiting review"
+        );
+        let store = runs.schedule.as_ref().context("Missing schedule")?;
+        let Ok(permit) = runs.reserve() else {
+            return Ok(None);
+        };
+        // admit() leaves this check to its caller when it receives a scheduled minute.
+        let Ok(transaction) = store.transaction() else {
+            return Ok(None);
+        };
+        if store.held(id) {
+            return Ok(None);
+        }
+        // A crash after this write leaves the minute recorded, never open for another batch.
+        self.record(minute, "reserved", None)?;
+        let response = runs::admit(
+            runs.clone(),
+            id.clone(),
+            plan.revision,
+            permit,
+            self.access.clone(),
+            None,
+            Some(minute),
+        );
+        drop(transaction);
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap_or_default();
+        match status {
+            StatusCode::ACCEPTED => {
+                let accepted: Value = serde_json::from_slice(&body)?;
+                let partition = accepted["partition"]
+                    .as_str()
+                    .context("Missing partition")?;
+                self.record(minute, "started", Some(partition))?;
+                Ok(Some(partition.to_owned()))
+            }
+            // These responses all precede the durable claim and the worker.
+            StatusCode::CONFLICT => {
+                self.release(minute)?;
+                Ok(None)
+            }
+            StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => {
+                self.release(minute)?;
+                bail!("Start rejected: {}", String::from_utf8_lossy(&body))
+            }
+            _ => bail!("Start unconfirmed ({status}). Check claims and the destination"),
+        }
+    }
+
+    async fn deliver(&self, minute: i64) -> Result<()> {
+        let partition = loop {
+            if let Some(partition) = self.start(minute).await? {
+                break partition;
+            }
+            tokio::time::sleep(RETRY).await;
+        };
+        while self.runs.active(&self.id) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let history =
+            crate::storage::scheduled_history(&self.project.workspace, &self.id, minute).await;
+        let state = history
+            .as_ref()
+            .ok()
+            .and_then(|history| history["events"].as_array())
+            .into_iter()
+            .flatten()
+            .filter(|event| event["partition"] == partition.as_str())
+            .filter_map(|event| event["state"].as_str())
+            .find(|state| *state != "running")
+            .unwrap_or("unconfirmed");
+        self.record(minute, state, Some(&partition))?;
+        ensure!(
+            state == "completed",
+            "Partition {partition} ended as {state}. Check the destination"
+        );
+        Ok(())
+    }
+
+    async fn run(self, minutes: BTreeSet<i64>) {
+        let mut reason = None;
+        for minute in minutes {
+            if let Err(error) = self.deliver(minute).await {
+                reason = Some(format!("Stopped at minute {minute}. {error:#}"));
+                break;
+            }
+        }
+        if let Some(reason) = &reason {
+            eprintln!("Backfill {} for {}: {reason}", self.batch, self.id);
+        }
+        let saved = update(&self.dir, &self.id, |ledger| {
+            if let Some(batch) = ledger.batches.iter_mut().find(|b| b.id == self.batch) {
+                batch.state = if reason.is_none() {
+                    "completed"
+                } else {
+                    "stopped"
+                }
+                .into();
+                batch.reason = reason;
+                batch.finished_ms = Some(runs::now());
+            }
+        });
+        if let Err(error) = saved {
+            eprintln!("Cannot record backfill {}: {error:#}", self.batch);
+        }
+    }
+}
+
+async fn plan_or_start(
+    project: Project,
+    runs: Runs,
+    id: String,
+    access: Option<Extension<Access>>,
+    input: Request,
+) -> Result<Value> {
+    // Lock before planning, so another batch cannot change the evidence after the check.
+    let lock = if input.confirm.is_some() {
+        ensure!(
+            !crate::studio::recovery() && env::var("PIPELARK_DISABLE_RUNS").as_deref() != Ok("1"),
+            "This controller blocks starts"
+        );
+        Some(
+            batch_lock(&directory()?, &id)?
+                .context("Another backfill is active for this pipeline")?,
+        )
+    } else {
+        None
+    };
+    let plan = inspect(&project, &runs, &id, input.from, input.to).await?;
+    let selected = select(&plan, input.minutes)?;
+    let confirm = format!(
+        "{:x}",
+        Sha256::digest(json!([plan.context, input.from, input.to, selected]).to_string())
+    );
+    if let (Some(lock), Some(given)) = (lock, input.confirm) {
+        ensure!(!selected.is_empty(), "No scheduled minutes selected");
+        ensure!(
+            given == confirm,
+            "Confirmation does not match the current plan. Preview again"
+        );
+        ensure!(
+            plan.queue["review_minute"].is_null(),
+            "Review the held scheduled start first"
+        );
+        let now = runs::now();
+        let job = Job {
+            batch: format!("backfill_{now}"),
+            dir: directory()?,
+            context: plan.context,
+            project,
+            runs,
+            id,
+            access,
+            _lock: lock,
+        };
+        update(&job.dir, &job.id, |ledger| {
+            for batch in ledger.batches.iter_mut().filter(|b| b.state == "running") {
+                batch.state = "interrupted".into();
+            }
+            ledger.batches.push(Batch {
+                id: job.batch.clone(),
+                confirm,
+                revision: plan.revision.sha.clone(),
+                minutes: selected.clone(),
+                state: "running".into(),
+                reason: None,
+                started_ms: now,
+                finished_ms: None,
+            });
+        })?;
+        let accepted = json!({
+            "mode": "execute", "pipeline": job.id, "batch": job.batch,
+            "revision": plan.revision.sha, "selected": selected
+        });
+        tokio::spawn(job.run(selected));
+        return Ok(accepted);
+    }
+    let count = |status| plan.slots.iter().filter(|s| s.status == status).count();
+    Ok(json!({
+        "mode": "preview", "pipeline": id, "revision": plan.revision.sha,
+        "from": input.from, "to": input.to, "zone": plan.zone,
+        "history_since_ms": plan.history_since_ms,
+        "review_minute": plan.queue["review_minute"],
+        "summary": {
+            "gap": count("gap"), "unverified": count("unverified"),
+            "pending": count("pending"), "recorded": count("recorded")
+        },
+        "slots": plan.slots.iter().map(|slot| json!({
+            "scheduled_minute": slot.minute, "local": slot.local,
+            "status": slot.status, "evidence": slot.evidence
+        })).collect::<Vec<_>>(),
+        "confirm": (!selected.is_empty()).then_some(confirm),
+        "selected": selected,
+    }))
+}
+
+fn permitted(access: &Option<Extension<Access>>, id: &str) -> bool {
+    access.as_ref().is_none_or(|access| {
+        ["view", "run", "schedule"]
+            .iter()
+            .all(|action| access.allows(id, action))
+    })
+}
+
+fn guard(runs: &Runs, id: &str, access: &Option<Extension<Access>>) -> Result<(), StatusCode> {
+    if !permitted(access, id) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if runs.schedule.is_none() || crate::plan::validate_id(id).is_err() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}
+
+/// Previews by default. Starts a batch only with the `confirm` value of an identical preview.
+pub async fn request(
+    State((project, runs)): State<(Project, Runs)>,
+    Path(id): Path<String>,
+    access: Option<Extension<Access>>,
+    Json(input): Json<Request>,
+) -> Response {
+    if let Err(status) = guard(&runs, &id, &access) {
+        return status.into_response();
+    }
+    let (success, failure) = if input.confirm.is_some() {
+        (StatusCode::ACCEPTED, StatusCode::CONFLICT)
+    } else {
+        (StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY)
+    };
+    match plan_or_start(project, runs, id, access, input).await {
+        Ok(data) => (success, Json(data)).into_response(),
+        Err(error) => (failure, format!("{error:#}")).into_response(),
+    }
+}
+
+/// Returns the most recent batches from the durable record, newest first.
+pub async fn history(
+    State((_, runs)): State<(Project, Runs)>,
+    Path(id): Path<String>,
+    access: Option<Extension<Access>>,
+) -> Response {
+    if let Err(status) = guard(&runs, &id, &access) {
+        return status.into_response();
+    }
+    match recent(&id) {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => (StatusCode::UNPROCESSABLE_ENTITY, format!("{error:#}")).into_response(),
+    }
+}
+
+fn recent(id: &str) -> Result<Value> {
+    let dir = directory()?;
+    // Hold the lock while reading, so a finishing batch is not reported as interrupted.
+    let lock = batch_lock(&dir, id)?;
+    let ledger = load(&dir, id)?;
+    let batches: Vec<_> = ledger
+        .batches
+        .iter()
+        .rev()
+        .take(RECENT_BATCHES)
+        .map(|batch| {
+            let minutes: Vec<_> = batch
+                .minutes
+                .iter()
+                .map(|minute| {
+                    let attempt = ledger
+                        .attempts
+                        .get(minute)
+                        .filter(|attempt| attempt.batch == batch.id);
+                    json!({
+                        "scheduled_minute": minute,
+                        "state": attempt.map_or("not_started", |a| a.state.as_str()),
+                        "partition": attempt.and_then(|a| a.partition.as_deref())
+                    })
+                })
+                .collect();
+            let state = if batch.state == "running" && lock.is_some() {
+                "interrupted"
+            } else {
+                batch.state.as_str()
+            };
+            json!({
+                "batch": batch.id, "state": state, "reason": batch.reason,
+                "revision": batch.revision, "started_ms": batch.started_ms,
+                "finished_ms": batch.finished_ms, "minutes": minutes
+            })
+        })
+        .collect();
+    Ok(json!({"pipeline": id, "active": lock.is_none(), "batches": batches}))
+}

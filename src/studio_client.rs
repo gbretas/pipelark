@@ -16,6 +16,7 @@ Use the workspace served by native Pipe Studio at 127.0.0.1:7788.
   pipelines.list               pipelines.check
   pipelines.plan <id>          pipelines.create <id> [--input]
   blocks.show <id> --input     blocks.edit <id> --input
+  backfills.get <id>           backfills.run <id> --input
   schedules.get <id>           schedules.set <id> --input
   connections.list             connections.check --input
   alerts.get                   alerts.set --input           alerts.retry --input

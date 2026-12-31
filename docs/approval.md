@@ -1,0 +1,83 @@
+# Approve agent changes
+
+Require a person to review each change an MCP client submits. With approval
+enabled, a change returns a proposal instead of running. An operator reviews
+it in a terminal, then the client repeats the same call once.
+
+## Turn on approval
+
+Set `PIPELARK_MCP_APPROVAL=1` on the Studio or stdio MCP server and restart
+it. Any other non-empty value except `0` also enables it. Reconnect clients
+to refresh the tool description.
+
+Approval adds a step to the existing switches. It does not replace
+`PIPELARK_MCP_OPERATE`, `PIPELARK_MCP_WRITE`, `PIPELARK_MCP_ADMIN` or
+[team grants](teams.md). Callers without permission cannot create a proposal.
+Their permissions are checked again when the change runs.
+[Native sign-in](authentication.md) keeps MCP read-only, so it has nothing
+to approve.
+
+| Calls | Approval |
+| --- | --- |
+| `search`, JavaScript expressions, reports, block reads, `runs.active`, `runs.history`, `runs.status`, `schedules.get`, `pipelines.list`, `pipelines.check`, `pipelines.plan`, `blocks.show`, `connections.list`, `connections.check`, `alerts.get`, `ssh.list` | Not needed |
+| Block edits, `runs.start`, `runs.stop`, `schedules.set`, `pipelines.create`, `alerts.set`, `alerts.retry`, `ssh.generate`, `ssh.register`, `git.sync` | Required for every call |
+
+To stop a run urgently, use Studio or `pipelark studio runs.stop` instead of
+waiting for a proposal.
+
+## Review a proposal
+
+1. The agent calls `execute` as usual, for example
+   `{"action":"runs.start","pipeline":"daily_sales"}`. Nothing runs.
+   The response contains `status: "approval_required"`, `executed: false`,
+   the `proposal` ID and `expires_at` in Unix seconds.
+2. List open proposals, then review one.
+
+   ```sh
+   pipelark approvals --cwd ./sales-demo
+   pipelark approve PROPOSAL_ID --cwd ./sales-demo
+   ```
+
+   The review shows every argument. Block edits show the changed lines.
+   Characters outside printable ASCII appear as escapes such as `\u{e9}`,
+   so hidden text cannot disguise a change. Type `approve` to accept.
+3. The agent repeats the same arguments and adds the ID.
+
+   ```json
+   {"action":"runs.start","pipeline":"daily_sales","approval":"PROPOSAL_ID"}
+   ```
+
+Use `pipelark reject PROPOSAL_ID` to discard a proposal, including an approved
+one that has not been used.
+
+Run these commands as the same OS user as the server, with the same project
+path and `PIPELARK_STATE_DIR`. For containers, run them inside the Studio
+container with an interactive terminal.
+
+## What an approval covers
+
+- **Exact arguments.** Any difference is refused and leaves the proposal intact.
+- **15 minutes from the proposal.** Approving does not extend the deadline.
+- **One attempt.** The approval is spent before the change starts. If the
+  change then fails, or the connection drops, check whether it ran before
+  proposing it again.
+
+Up to 20 proposals can be open per project, each up to 1 MB. They are stored
+in a private file next to the local run history and contain the submitted
+source and parameters until the next approval operation after they expire.
+
+## Limits
+
+- Approval covers the MCP tools only. Studio, its HTTP API and the CLI still
+  act directly. An agent with a shell under the server's account, or a team
+  token it can send to `/api/operate`, can avoid the gate. Run agents under
+  a separate account and expose only `/mcp` to them.
+- The terminal check prevents accidental scripting. It does not prove that a
+  person typed the answer.
+- A proposal does not identify who requested it. Another caller with the ID,
+  the same arguments and sufficient permission can use the approval.
+- For local files, `runs.start` is not tied to a source version. Code can
+  change between approval and start. In Git mode the revision is part of
+  the arguments.
+- An approved schedule keeps starting runs without further approval.
+- Hosts that do not share the state directory do not share proposals.

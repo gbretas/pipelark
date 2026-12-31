@@ -1,0 +1,71 @@
+# Edit pipeline dependencies
+
+Use **Edit inputs** in Studio to change which blocks feed each other. The
+editor works on a draft and writes `pipelines/<pipeline>/metadata.yaml` only
+when you select **Save inputs**. It never runs a block.
+
+The button appears for local projects. It is hidden when Git sync is enabled,
+in recovery mode and for teams without the `edit` action. In those cases,
+change the metadata in the source repository.
+
+## Change inputs
+
+- **Drag.** Drag a block onto the block that should receive its output.
+- **Keyboard.** Move to the receiving block with Tab and press Enter. Choose a
+  block under **New input**, then select **Add input**. Use **Remove** beside
+  an input to disconnect it.
+
+New connections are teal and removed ones are dashed red. Every change is also
+listed as text before you save. Closing the dialog with unsaved changes asks
+for confirmation.
+
+A block receives inputs as positional arguments in the listed order. New
+inputs go last. To reorder, remove an input and add it again. Update the block
+code when its arguments change, because the editor does not modify source.
+
+## What is checked
+
+Studio refuses duplicate inputs and loops while you edit. On save, the server
+applies the native planner rules to the new metadata before replacing the
+file. A cycle, missing block or unsupported setting leaves the file unchanged.
+A pipeline that already fails planning must be repaired by hand first.
+
+Only the affected `upstream_blocks` and `downstream_blocks` lists are
+rewritten. Other lines keep their comments and formatting. The result must
+match the requested change exactly, or the save stops. Edit the file by hand
+when a list contains comments, uses anchors or belongs to an inline mapping.
+
+## Concurrency and permissions
+
+- Saving requires that no run or other edit is active in this Studio. Split
+  roles also use the project lock.
+- The save fails if the metadata changed after the dialog opened. Reopen it to
+  start from the current file.
+- The new file is written beside the original and then renamed, so readers see
+  either the old or the new version.
+- File mode and ownership are preserved. The save fails if the file is
+  read-only or its owner cannot be kept. Extended attributes and access control
+  lists are not copied.
+- Text editors, Mage and runs started from the command line do not use these
+  locks. Avoid changing or running the same pipeline there while saving.
+
+## API
+
+Both requests need the `X-Pipelark: studio` header and the usual Studio
+credentials.
+
+| Request | Result |
+| --- | --- |
+| `GET /api/edges/{pipeline}` | `{pipeline, version, blocks: [{uuid, upstream}]}` |
+| `PUT /api/edges/{pipeline}` | `204` after saving |
+
+`PUT` accepts the `version` from the read and the complete ordered inputs of
+each changed block. Omitted blocks stay as they are.
+
+```json
+{"version": "<sha256>", "upstream": {"summary": ["revenue", "customers"]}}
+```
+
+`409` means a run or edit is active. `422` returns the reason the change was
+refused, including a stale `version`. `403` means the caller lacks `view` or
+`edit`.

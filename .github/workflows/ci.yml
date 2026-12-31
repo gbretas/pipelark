@@ -42,7 +42,7 @@ jobs:
           const read = file => require('node:fs').readFileSync('src/' + file + '.html', 'utf8');
           const [, script] = read('overview').split('<script>');
           if (!script) throw new Error('Missing overview script');
-          const reports = ['lineage', 'costs'].map(name => require('node:fs').readFileSync('src/' + name + '.js', 'utf8'));
+          const reports = ['shortcuts','palette','diagnostics','edges','lineage','costs'].map(name => require('node:fs').readFileSync('src/' + name + '.js', 'utf8'));
           const html = read('studio').replace('</script>', () => [...reports, script].join('\n'));
           const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
           if (!scripts.length) throw new Error('Missing Studio script');
@@ -81,7 +81,7 @@ jobs:
           cache-dependency-glob: requirements.txt
 
       - name: Compile embedded Python entry points
-        run: uv run --no-project --python 3.11 python -m py_compile scripts/parity.py scripts/reconcile.py alerts.py local.py server.py worker.py native.py sql_blocks.py workspace.py secret_files.py deploy/worker-entry.py
+        run: uv run --no-project --python 3.11 python -m py_compile quality.py block_cache.py scripts/autoscale.py scripts/migration_gate.py scripts/parity.py scripts/reconcile.py alerts.py local.py server.py worker.py native.py sql_blocks.py workspace.py secret_files.py deploy/worker-entry.py
 
       - name: Check Python dependency pins
         run: |

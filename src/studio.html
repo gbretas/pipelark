@@ -1792,6 +1792,7 @@ async function loadPlan(expected, selected) {
     if (!result.blocks.length) throw Error('This pipeline has no executable blocks.');
     plan = result;
     setupReports();
+    setupEdges();
     $('planMessage').hidden = true;
     $('blocksLabel').textContent = countLabel(plan.blocks.length);
     $('showOrder').disabled = $('showGraph').disabled = false;
@@ -2149,6 +2150,7 @@ async function openBlock(uuid) {
     button.setAttribute('aria-current', uuid === button.textContent);
   }
   revealSelection();
+  setupDiagnostics();
   for (const link of links) link.path.classList.toggle('linked', link.from === uuid || link.to === uuid);
   $('filename').textContent = $('filename').title = uuid + '.' + block.extension;
   $('editorMessage').textContent = 'Loading block…';
@@ -2638,6 +2640,7 @@ function showProgress() {
     badge(card.step.lastChild, state, attempts, elapsed);
   }
   for (const link of links) link.path.classList.toggle('flowing', !!match && blockState(cards.get(link.to).index) === 'running');
+  setupDiagnostics();
 }
 async function status() {
   if (!current || submitting) return;
@@ -3300,6 +3303,8 @@ async function loadHistory() {
     if (request === historyRequest) panel.replaceChildren(element('p', 'notice', error.message));
   }
 }
+setupShortcuts();
+setupPalette();
 inspect();
 </script>
 </body>
