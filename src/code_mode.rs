@@ -90,7 +90,7 @@ fn actions() -> Vec<&'static str> {
             "runs.status requires pipeline",
             "pipelines.list returns visible pipelines and permissions",
             "pipelines.plan requires pipeline",
-            "schedules.get requires pipeline, returns settings and queue",
+            "schedules.get requires pipeline, returns settings and queue. queue.preflight_error is null or why the last start failed before running. queue.retry_at is null or the earliest retry in Unix seconds, but recovery mode does not start queued runs.",
             "schedules.set requires pipeline and input. Recovery mode only allows pausing an enabled schedule with unchanged settings except enabled=false. Pausing cancels queued starts. Send expected_pending from queue.pending to reject stale cancellations. Starts due since the last scan are also cancelled.",
         ];
     }
@@ -100,11 +100,11 @@ fn actions() -> Vec<&'static str> {
         "runs.status requires pipeline",
         "edges.get requires pipeline and returns dependencies, revision and version",
         "backfills.stop requires pipeline and input {batch}. Stops after the current run.",
-        "backfills.get requires pipeline and returns recent batches",
+        "backfills.get requires pipeline and returns recent batches. stop_requested is true while a running batch waits to stop after its current run. Do not send backfills.stop again.",
         "backfills.run requires pipeline and input {from,to,minutes?,confirm?,accept_current_data?}. Preview first. Confirmation can write externally.",
         "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
         "runs.stop requires pipeline and exact partition, does not undo writes",
-        "schedules.get requires pipeline, returns settings and queue",
+        "schedules.get requires pipeline, returns settings and queue. queue.preflight_error is null or why the last start failed before running. The minute stays queued for up to 24 hours. queue.retry_at is null or the earliest automatic retry in Unix seconds.",
         "schedules.set requires pipeline and input containing settings from schedules.get with revision, enabled, days, times and parameters. For weekdays use days [0..6] (Sunday 0) and omit calendar. For calendar schedules use days [] and calendar {kind:monthly,day:1..31}, {kind:last_day} or {kind:interval,every:1..65535,start:YYYY-MM-DD} in controller time. Send expected_pending from queue.pending to reject stale cancellations or hold releases. Optional schedule_name labels scheduled runs in history (up to 96 characters, empty string clears it). Optional hold_on_failure=true requires review after a scheduled failure or cancellation. A disconnected worker can still write after lock expiry. Never automatically release a hold. After an operator confirms the previous writer and database sessions cannot commit and reconciles the destination, include acknowledge_minute equal to queue.review_minute to release a held schedule without retrying the interrupted start",
         "pipelines.list returns visible pipelines and permissions",
         "pipelines.plan requires pipeline",

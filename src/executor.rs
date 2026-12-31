@@ -83,6 +83,8 @@ pub fn command(
         "-S",
         "none",
         "-oBatchMode=yes",
+        "-oConnectTimeout=10",
+        "-oConnectionAttempts=1",
         "-oServerAliveInterval=3",
         "-oServerAliveCountMax=3",
         "-oPreferredAuthentications=publickey",

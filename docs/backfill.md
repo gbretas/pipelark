@@ -155,6 +155,10 @@ the 24-hour minute file, [durable claims](reconciliation.md#durable-scheduled-cl
 when configured, and earlier backfills. For remote execution, the controller connects
 to the chosen worker and checks the project and quality settings before
 recording the minute. A mismatch stops the batch with the minute still open.
+If the worker is unavailable, the batch retries up to six times for that
+minute. A mismatch stops the batch immediately. During a wait you can request
+a stop. Check `stop_requested` in `backfills.get` for a pending request.
+
 Only after recording the minute does the controller send inputs over that
 same connection. Admission takes the same pipeline lock and minute
 claim as the scheduler.

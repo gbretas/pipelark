@@ -98,18 +98,22 @@ def send_sms(config, _subject, body):
 
 def deliver(event):
     state, seconds = event["state"], event["stall_seconds"]
-    if state not in ("failed", "stalled", "unknown", "cancelled"):
+    if state not in ("failed", "stalled", "unknown", "cancelled", "preflight"):
         raise ValueError
     if type(seconds) is not int or not 1 <= seconds <= 604800:
         raise ValueError
     pipeline, partition, block = event["pipeline"], event["partition"], event.get("block")
     if not re.fullmatch(r"[\w-]+", pipeline) or not re.fullmatch(r"[\w-]+", partition):
         raise ValueError
-    subject = f"Pipelark {state} - {pipeline}"
+    label = "scheduled run waiting" if state == "preflight" else state
+    subject = f"Pipelark {label} - {pipeline}"
     body = subject
     if state == "stalled":
         body += f" (no progress for {seconds}s)"
-    body += f" - run {partition}"
+    if state == "preflight":
+        body += " - Preflight check failed before start. Review the schedule queue in Pipe Studio."
+    else:
+        body += f" - run {partition}"
     if event.get('quality_failed') is True:
         body += ' - QUALITY_FAILED'
     if block is not None:

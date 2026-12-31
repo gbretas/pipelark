@@ -24,6 +24,26 @@ check fails, no block runs. The panel tells these messages apart:
 Earlier versions report these cases in one combined message. For those runs,
 the panel lists all of them as possible causes.
 
+## Scheduled starts waiting for a check
+
+A scheduled start is checked before it leaves the queue. If the check fails,
+no block runs and the minute stays queued. The queue summary in Studio shows
+the cause, the next steps and the time of the next automatic check, in your
+browser's time zone. The message disappears after a later start passes.
+
+| Queue field | Content |
+| --- | --- |
+| `preflight_error` | One of the messages above, or a general message for Git sync, the pipeline plan and executor settings. It omits hosts, paths and raw errors |
+| `retry_at` | Next automatic check, in Unix seconds. Empty when no retry is planned |
+
+1. For a general message or `Remote worker unavailable`, find
+   `Scheduled minute still pending` in the scheduler's service log. The log
+   can contain hosts and paths. Review it before sharing.
+2. Correct the cause and wait for the next check. Pausing the schedule or
+   changing its times, recurrence or parameters cancels queued starts.
+3. Queued starts expire after 24 hours. Review expired minutes with
+   [Backfill](backfill.md).
+
 ## Quality check failures
 
 When the run message contains the code `QUALITY_FAILED`, the panel reports

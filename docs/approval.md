@@ -105,8 +105,11 @@ The one that started the batch does not cover it. Copy the `batch` ID from
 ```
 
 It prevents later minutes from starting and does not interrupt the current run.
-If the batch ends before the approved call, the call is refused and the approval
-is spent. See [Stop the remaining minutes](backfill.md#stop-the-remaining-minutes).
+Pipelark checks that the batch is still active when creating the proposal and
+again before consuming the approval. If either check fails, the call is refused
+and no approval is spent. If the batch ends between the second check and the
+stop request, the call is refused and the approval is spent.
+See [Stop the remaining minutes](backfill.md#stop-the-remaining-minutes).
 
 ## What an approval covers
 

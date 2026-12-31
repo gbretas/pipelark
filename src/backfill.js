@@ -219,10 +219,12 @@ function setupBackfill() {
       });
     };
 
+    // Covers a list that was already loading when the stop was accepted.
     const stopping = new Set(), expanded = new Map();
     let poll, loading = false, again = false, active = false, shown;
 
     const stopBatch = id => work('Requesting stop…', async () => {
+      clearTimeout(poll);
       try {
         await send({batch:id}, 'backfills.stop');
         stopping.add(id);
@@ -244,9 +246,10 @@ function setupBackfill() {
         iso(Math.floor(batch.started_ms / 60000)));
       item.append(line);
       if (running) {
-        const stop = element('button', 'danger', stopping.has(id) ? 'Stop requested' : 'Stop batch');
+        const stopped = batch.stop_requested || stopping.has(id);
+        const stop = element('button', 'danger', stopped ? 'Stop requested' : 'Stop batch');
         stop.type = 'button';
-        stop.disabled = stopping.has(id);
+        stop.disabled = stopped;
         stop.title = 'Prevent later minutes from starting. A run in progress continues.';
         stop.onclick = () => stopBatch(id);
         item.append(stop);

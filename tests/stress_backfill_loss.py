@@ -1,4 +1,4 @@
-"""Kill the controller before or during a backfill worker, restart it, then look for repeated effects."""
+"""Lose the controller or change remote quality rules around a backfill, then look for repeated effects."""
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import http.client
@@ -13,6 +13,9 @@ from tempfile import TemporaryDirectory
 import time
 
 from stress_chaos import BIN, LOADER, PIPELINE, RELAY, alive, wait
+
+CASES = [*((r, w) for r in ('combined', 'web') for w in ('worker', 'reserved')), ('web', 'rules')]
+RULES, OTHER_RULES = (json.dumps({PIPELINE: dict(orders=dict(min_rows=n))}) for n in (1, 0))
 
 
 def children(pid):
@@ -32,11 +35,17 @@ def exercise(role, window, base):
                PIPELARK_SCHEDULE_FILE=str(state / 'schedule.json'), PIPELARK_BIND='127.0.0.1:0')
     subprocess.run([BIN, 'init', project], env=env, check=True, capture_output=True, timeout=10)
     (project / 'data_loaders/orders.py').write_text(LOADER.format(sink=str(sink)))
-    if role == 'web':
+
+    def connect(**extra):
         relay = tools / 'ssh'
         relay.write_text(RELAY.format(python=sys.executable, binary=str(BIN), link=str(base / 'link.json'),
-                                      env=dict(common, HOME=str(remote))))
+                                      env=dict(common, HOME=str(remote), **extra)))
         relay.chmod(0o700)
+
+    if window == 'rules':
+        env['PIPELARK_QUALITY'] = RULES
+    if role == 'web':
+        connect(**(dict(PIPELARK_QUALITY=OTHER_RULES) if window == 'rules' else {}))
         shutil.copytree(project, remote / 'project')
         env.update(PIPELARK_DEFAULT_EXECUTOR='pool', PIPELARK_EXECUTORS=json.dumps(
             dict(pool=[dict(host='chaos-worker', project=str(remote / 'project'))])))
@@ -104,6 +113,30 @@ def exercise(role, window, base):
             accepted = request(202, minutes=chosen, accept_current_data=True, confirm=plan['confirm'])
             assert accepted['selected'] == chosen, accepted
             return plan['confirm']
+
+        if window == 'rules':
+            begin(minutes)
+            wait(lambda: not latest()[0], 'the refused batch')
+            # The relay writes this file, so the refusal came from a real worker answer.
+            link = json.loads((base / 'link.json').read_text())
+            wait(lambda: not alive(link['executor']), 'the refused worker to stop', 2)
+            # Longer than a batch retry and one full five-second scheduling pass.
+            time.sleep(5.5)
+            refused = call(route)['batches'][0]
+            assert latest() == (False, 'stopped', ['not_started'] * 3), refused
+            assert 'Remote quality settings differ' in refused['reason'], refused
+            assert json.loads((base / 'link.json').read_text()) == link, 'The batch or scheduler tried again'
+            assert effects() == [] and call('/api/history')['events'] == [], 'The refused batch left a trace'
+            assert all(s['status'] in ('gap', 'unverified') and not s['evidence'] for s in request()['slots'])
+
+            connect(PIPELARK_QUALITY=RULES)
+            begin([first])
+            wait(lambda: latest() == (False, 'completed', ['completed']), 'the reopened minute')
+            assert [(r[0], r[2]) for r in effects()] == [(str(first), 'first'), (str(first), 'last')], effects()
+            assert [(e['state'], e['scheduled_minute']) for e in call('/api/history')['events']] == [
+                ('completed', first), ('running', first)]
+            assert [s['status'] == 'recorded' for s in request()['slots']] == [True, False, False]
+            return f'{role}/{window}: refused before the reservation, no effect, reopened minute delivered once'
 
         if window == 'worker':
             batch, states = minutes, ['completed', 'started', 'not_started']
@@ -182,8 +215,11 @@ if __name__ == '__main__':
         raise SystemExit('Enable assertions')
     if not BIN.is_file():
         raise SystemExit(f'Build first or set PIPELARK_BIN. Missing {BIN}')
+    # Optional window names, such as "rules", select part of the cases.
+    if unknown := set(sys.argv[1:]) - {w for _, w in CASES}:
+        raise SystemExit(f'Unknown cases: {", ".join(sorted(unknown))}')
     began = time.monotonic()
     with ThreadPoolExecutor() as pool:
-        for line in pool.map(scenario, [(r, w) for r in ('combined', 'web') for w in ('worker', 'reserved')]):
+        for line in pool.map(scenario, [c for c in CASES if not sys.argv[1:] or c[1] in sys.argv]):
             print('PASS', line)
     print(f'Finished in {time.monotonic() - began:.1f}s')

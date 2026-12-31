@@ -113,11 +113,11 @@ only on the command line. Keep secrets out of parameters and settings.
 | `blocks.show <id>` | `{"input":{"block":"orders"}}` |
 | `edges.get <id>` | Read local dependencies and their version |
 | `edges.set <id>` | Supply `version` and `upstream` as in [Edit inputs](edges.md) |
-| `backfills.get <id>` | Inspect batch history |
+| `backfills.get <id>` | None. Returns [batch history](backfill.md), including `stop_requested`. |
 | `backfills.run <id>` | [Preview a range before confirming](backfill.md) |
 | `backfills.stop <id>` | `{"input":{"batch":"<batch ID>"}}` prevents the [remaining minutes](backfill.md#stop-the-remaining-minutes). The current run continues. |
 | `blocks.edit <id>` | `input` with `block` and `edit`, as shown below |
-| `schedules.get <id>` | None |
+| `schedules.get <id>` | None. Returns `settings` and `queue`, including `preflight_error` and `retry_at`. |
 | `schedules.set <id>` | Pass the [schedule](teams.md#manage-a-local-schedule) `settings` object as `input`, retaining its numeric `revision`. For a held run, follow the [review procedure](teams.md#queue-limits-and-recovery). |
 | `connections.list` | None. Lists controller aliases and drivers. |
 | `connections.check` | `{"alias":"warehouse"}` for a [fixed connectivity check](connections.md#check-connectivity-from-studio) |
@@ -127,6 +127,16 @@ only on the command line. Keep secrets out of parameters and settings.
 | `ssh.generate` | `{"input":{"name":"sales-controller"}}` |
 | `ssh.register` | `input` with `name`, `key`, `host`, `user`, numeric `port`, `project` and the [verified host public key](ssh-keys.md#register-a-worker) in `host_key` |
 | `git.sync` | None. Updates the configured checkout. |
+
+Use these response fields to check waiting work:
+
+- `queue.preflight_error` in `schedules.get` is `null` or explains why the
+  last scheduled start failed before running. The minute stays queued for up
+  to 24 hours.
+- `queue.retry_at` in `schedules.get` is `null` or the earliest automatic
+  retry, in Unix seconds.
+- `stop_requested` on each batch in `backfills.get` is `true` while a running
+  batch waits to stop after its current run. Do not send `backfills.stop` again.
 
 For `blocks.edit`, copy the exact `original` and `revision` from `blocks.show`
 and supply the full replacement `code`. Replace the placeholders in this

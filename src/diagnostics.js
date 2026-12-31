@@ -45,6 +45,43 @@ function historyQualityFailure(event) {
   return section;
 }
 
+// Known remote check messages, shared by failed runs and scheduled starts.
+function remoteFailures(logs) {
+  return [
+    ['Remote project differs', 'The executor has different files for this pipeline.',
+      'Sync the remote project to the same source as the controller.'],
+    ['Remote quality settings differ', 'PIPELARK_QUALITY is not identical on the controller and the executor, or only one of them sets it.',
+      'Use the same JSON text on both sides. Key order and internal whitespace count.'],
+    ['Remote worker unavailable', 'The executor did not return a valid project check. SSH, Pipelark or the project may be unavailable there.',
+      'Check SSH access, the Pipelark installation and the project path on the executor. ' + logs]
+  ];
+}
+
+// Takes the schedule queue. Returns a section, or null when no scheduled start is blocked.
+// Matches known messages, but never displays the received text.
+function preflightDiagnostic(queue) {
+  const message = queue?.preflight_error;
+  if (!message) return null;
+  const logs = 'Find “Scheduled minute still pending” in the service log of the scheduler.';
+  const known = remoteFailures(logs).find(([text]) => message.includes(text));
+  const retry = queue.retry_at;
+  const next = !Number.isFinite(retry) ? 'The next check runs with the next queued start.'
+    : retry * 1000 > Date.now() ? 'Next automatic check: ' + new Date(retry * 1000).toLocaleString() + '.'
+    : 'The next automatic check is due.';
+  const section = element('section');
+  section.append(
+    element('p', '', 'The last scheduled start failed its checks before any block ran. ' + next),
+    ...diagnosisLists(
+      [known?.[1] ?? 'Git sync, the pipeline plan or the executor settings could not be prepared.'],
+      [
+        known?.[2] ?? 'Check Git sync, the pipeline plan and the executor settings. ' + logs,
+        'Keep the schedule active while you fix this. Pausing it or changing its times, recurrence or parameters cancels queued starts.',
+        'Queued starts expire after 24 hours. Review expired minutes with Backfill.'
+      ]
+    ));
+  return section;
+}
+
 // Matches known runtime messages, but never displays them or run variables.
 function diagnoseBlock(block) {
   const uuid = block.uuid, language = block.language || 'python';
@@ -152,12 +189,7 @@ function diagnoseBlock(block) {
       // Combined messages from earlier versions. Keep first: one also contains "Remote project differs".
       ['or worker unavailable', 'The remote project or quality settings differ, or the executor did not answer correctly.',
         'Check SSH access, sync the remote project to the same source and compare PIPELARK_QUALITY on both sides.'],
-      ['Remote project differs', 'The executor has different files for this pipeline.',
-        'Sync the remote project to the same source as the controller.'],
-      ['Remote quality settings differ', 'PIPELARK_QUALITY is not identical on the controller and the executor, or only one of them sets it.',
-        'Use the same JSON text on both sides. Key order and internal whitespace count.'],
-      ['Remote worker unavailable', 'The executor did not return a valid project check. SSH, Pipelark or the project may be unavailable there.',
-        'Check SSH access, the Pipelark installation and the project path on the executor. ' + logs],
+      ...remoteFailures(logs),
       ['Remote executor lacks heartbeat support', 'The remote Pipelark version is too old for this controller.', 'Upgrade Pipelark on the executor.'],
       ['Could not start the selected worker', 'The worker command could not be started.', 'Check the PIPELARK_PYTHON path' + (remote ? ' and that ssh is installed on the controller' : '') + '.'],
       ['Cannot confirm start in history', 'Run history could not record the start, so no worker was launched.', 'Check history storage and its permissions.']

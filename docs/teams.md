@@ -389,7 +389,8 @@ tracks the last matching minute, even when the queue was full.
 | Queue fields | Meaning |
 | --- | --- |
 | `depth`, `pending`, `checked_through` | Count, waiting Unix minutes and last minute scanned. |
-| `last_attempt_at`, `last_status` | Most recent dispatch time in Unix **seconds** and HTTP response code. A missing response leaves the code null. |
+| `last_attempt_at`, `last_status` | Most recent dispatch attempt in Unix **seconds**, including failed worker checks. The HTTP status is null when there was no response. |
+| `preflight_error`, `retry_at` | Reason the worker check failed and next eligible attempt in Unix seconds. Retry delays double from 30 seconds to 15 minutes. The first failure opens an incident and triggers configured alerts. |
 | `last_accepted`, `last_rejected` | Most recent scheduled Unix minute for each outcome, or null. A `202` confirms admission only. |
 | `last_uncertain`, `review_minute` | The outstanding minute and the minute requiring operator review. During execution only the first is set. |
 | `dropped`, `cancelled` | Cumulative expired or overflowed starts, and starts cleared by a pause or edit. Minutes outside the recovery window are never scanned or counted. |

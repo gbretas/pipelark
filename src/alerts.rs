@@ -184,6 +184,13 @@ pub fn send(
     }
 }
 
+/// Queues one notice that a scheduled minute is waiting after a failed preflight check.
+/// Callers deduplicate per incident.
+pub fn preflight(p: &Project, id: &str) {
+    // No run exists yet, so the partition is a fixed label.
+    send(p, id, "not_started", "preflight", None, false);
+}
+
 fn target(config: &Config) -> String {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(&(&config.smtp, &config.sms)).unwrap();

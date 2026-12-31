@@ -31,10 +31,10 @@ build from source on the target system.
 
 These steps apply once you have a Beta 14 build. The commands above install Beta 13.
 
-1. Pause schedules, let active runs and [backfills](backfill.md) finish and
-   reconcile uncertain writes. Back up the project revision, history and the
-   entire schedule directory, including hidden files. Keep the prior binaries
-   or images available.
+1. Let any [backfills](backfill.md) finish and record pending minutes. Pausing
+   cancels both. Pause schedules, let active runs finish and reconcile uncertain
+   writes. Back up the project revision, history and the entire schedule
+   directory, including hidden files. Keep the prior binaries or images available.
 2. Leave `PIPELARK_QUALITY` unset while replacing binaries. Upgrade remote
    workers first, then every controller and scheduler. Confirm the versions.
 3. To enable [quality rules](quality.md), keep schedules paused and set the
@@ -46,12 +46,23 @@ These steps apply once you have a Beta 14 build. The commands above install Beta
 
 A remote run stops before its first block if only one side has rules or the
 maps differ. This includes a worker with rules and a controller without them.
-The refused start can still use up its scheduled minute, so do not rely on
-this check to coordinate a rollout. Repeat steps 1, 3 and 4 when changing rules.
+For scheduled starts and backfills, the controller checks this before reserving
+the minute, so a mismatch does not use it up. A scheduled minute stays pending
+for up to 24 hours, then leaves the queue. A backfill stops with its remaining
+minutes still open.
+
+Do not rely on this check to coordinate a rollout. It compares the maps but does
+not validate them. An invalid map that matches on both sides, or a connection
+lost after the check, can still use up the minute. Repeat steps 1, 3 and 4 when
+changing rules. After resuming, preview a [backfill](backfill.md) for the
+minutes missed during the pause.
 
 To roll back:
 
-1. Pause schedules, drain runs and backfills, and reconcile uncertain writes.
+1. Record pending minutes, pause schedules, drain runs and backfills, and
+   reconcile uncertain writes. Confirm the saved queues no longer contain
+   `preflight_error` or `retry_at` before switching back. Beta 13 rejects
+   those fields. Use Beta 14 to pause affected schedules before rollback.
 2. Turn off `PIPELARK_MCP_OPERATE`, `PIPELARK_MCP_WRITE` and
    `PIPELARK_MCP_ADMIN` if you rely on [approval](approval.md). Beta 13 ignores
    `PIPELARK_MCP_APPROVAL` and would run those changes without review.

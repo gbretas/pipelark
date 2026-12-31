@@ -757,7 +757,7 @@ pipelark dev --cwd sales-demo</textarea>
           <div class="row spread"><strong>Schedule</strong><span class="status" id="scheduleState"></span></div>
           <small id="scheduleSummary"></small>
           <details id="forecast" class="calendar" hidden><summary></summary><div></div></details>
-          <small id="queueSummary" hidden></small>
+          <div id="queueSummary" hidden></div>
           <details id="queueTimes" hidden>
             <summary>Pending starts <span class="mono">UTC</span></summary>
             <ol id="pendingTimes" aria-label="Pending starts in UTC" tabindex="0"></ol>
@@ -2793,6 +2793,8 @@ async function loadSchedule(p, refresh = false) {
       if (queue.cancelled) parts.push(queue.cancelled + ' cancelled');
       if (parts.length) line.append(element('span', '', parts.join(' · ')));
       if (queue.last_uncertain != null && review == null) line.append(element('span', '', 'Scheduled run in progress'));
+      const issue = preflightDiagnostic(queue);
+      if (issue) line.append(issue);
       if (queue.last_rejected != null) line.append(element('span', 'warning', 'Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString()));
     }
     $('scheduleEdit').hidden = $('ackSchedule').hidden = recovering();

@@ -29,6 +29,10 @@ const MAX_SPAN: i64 = 366 * 24 * 60;
 const MAX_SLOTS: usize = 200;
 const RECENT_BATCHES: usize = 20;
 const RETRY: Duration = Duration::from_secs(5);
+// Seconds to wait after each failed connection for the same minute.
+const REMOTE_RETRIES: [u64; 6] = [5, 15, 30, 60, 120, 240];
+// The message check_worker() gives when the worker does not answer.
+const UNAVAILABLE: &str = "Remote worker unavailable";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +91,7 @@ impl Slot {
 struct Plan {
     revision: Revision,
     context: String,
+    schedule_revision: Value,
     current_data_blocks: Vec<String>,
     slots: Vec<Slot>,
     queue: Value,
@@ -130,7 +135,8 @@ fn update(dir: &FilePath, id: &str, change: impl FnOnce(&mut Ledger)) -> Result<
     Ok(())
 }
 
-fn batch_lock(dir: &FilePath, id: &str) -> Result<Option<File>> {
+// A batch holds the exclusive lock. Readers share it, so they never look like a batch.
+fn batch_lock(dir: &FilePath, id: &str, shared: bool) -> Result<Option<File>> {
     let mut options = File::options();
     #[cfg(unix)]
     {
@@ -140,9 +146,15 @@ fn batch_lock(dir: &FilePath, id: &str) -> Result<Option<File>> {
     let file = options
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(dir.join(format!(".pipelark-backfill-{id}.lock")))?;
-    match file.try_lock() {
+    let locked = if shared {
+        file.try_lock_shared()
+    } else {
+        file.try_lock()
+    };
+    match locked {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error.into()),
@@ -152,7 +164,7 @@ fn batch_lock(dir: &FilePath, id: &str) -> Result<Option<File>> {
 async fn start_lock(dir: &FilePath, id: &str) -> Result<File> {
     // Reading recent batches holds this lock for a moment.
     for _ in 0..20 {
-        if let Some(lock) = batch_lock(dir, id)? {
+        if let Some(lock) = batch_lock(dir, id, false)? {
             return Ok(lock);
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -297,6 +309,7 @@ async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -
         "{:x}",
         Sha256::digest(json!([id, source, settings]).to_string())
     );
+    let schedule_revision = settings["revision"].clone();
     // An active scheduler can still catch up on anything after its cursor.
     let cutoff = if settings["enabled"] == true {
         queue["checked_through"].as_i64().unwrap_or(now - 1)
@@ -383,6 +396,7 @@ async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -
     Ok(Plan {
         revision,
         context,
+        schedule_revision,
         current_data_blocks,
         slots: rows,
         queue,
@@ -460,14 +474,17 @@ impl Job {
         Ok(())
     }
 
-    // Returns the partition, or None while the pipeline or a run slot is busy.
-    async fn start(&self, minute: i64) -> Result<Option<String>> {
-        self.check_stop()?;
-        let (runs, id) = (&self.runs, &self.id);
-        if !runs.can_start(id) {
-            return Ok(None);
+    async fn stopped(&self) -> anyhow::Error {
+        loop {
+            if let Err(error) = self.check_stop() {
+                return error;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        let mut plan = inspect(&self.project, runs, id, minute, minute).await?;
+    }
+
+    async fn check(&self, minute: i64) -> Result<Plan> {
+        let plan = inspect(&self.project, &self.runs, &self.id, minute, minute).await?;
         ensure!(
             plan.revision.sha == self.revision,
             "Accepted Git revision changed from {} to {}. Preview the remaining minutes again",
@@ -486,11 +503,30 @@ impl Job {
             plan.queue["review_minute"].is_null(),
             "A scheduled start is awaiting review"
         );
+        Ok(plan)
+    }
+
+    // Returns the partition, or None while the pipeline or a run slot is busy.
+    async fn start(&self, minute: i64) -> Result<Option<String>> {
+        self.check_stop()?;
+        let (runs, id) = (&self.runs, &self.id);
+        if !runs.can_start(id) {
+            return Ok(None);
+        }
+        let mut plan = self.check(minute).await?;
         let store = runs.schedule.as_ref().context("Missing schedule")?;
+        // Connecting can take a while. Hold no run slot, and give up on a stop request.
+        plan.revision.session = tokio::select! {
+            session = plan.revision.project.prepare_remote(id) => session?,
+            error = self.stopped() => return Err(error),
+        };
+        if plan.revision.session.is_some() {
+            self.check(minute).await?;
+        }
         let Ok(permit) = runs.reserve() else {
             return Ok(None);
         };
-        plan.revision.session = plan.revision.project.prepare_remote(id).await?;
+        let guard = store.admission_guard().await;
         // admit() leaves this check to its caller when it receives a scheduled minute.
         let Ok(transaction) = store.transaction() else {
             return Ok(None);
@@ -499,6 +535,15 @@ impl Job {
             return Ok(None);
         }
         // Planning can take a while, so check again before reserving the minute.
+        ensure!(
+            store
+                .revision(id)
+                .is_some_and(|revision| Some(revision) == plan.schedule_revision.as_u64()),
+            "Schedule changed after confirmation"
+        );
+        if let Some(session) = &mut plan.revision.session {
+            ensure!(session.child.try_wait()?.is_none(), UNAVAILABLE);
+        }
         self.check_stop()?;
         // A crash after this write leaves the minute recorded, never open for another batch.
         self.record(minute, "reserved", None)?;
@@ -512,6 +557,7 @@ impl Job {
             Some(minute),
         );
         drop(transaction);
+        drop(guard);
         let status = response.status();
         let body = to_bytes(response.into_body(), 64 * 1024)
             .await
@@ -539,11 +585,21 @@ impl Job {
     }
 
     async fn deliver(&self, minute: i64) -> Result<()> {
+        let mut delays = REMOTE_RETRIES.into_iter();
         let partition = loop {
-            if let Some(partition) = self.start(minute).await? {
-                break partition;
+            let delay = match self.start(minute).await {
+                Ok(Some(partition)) => break partition,
+                Ok(None) => RETRY,
+                // Nothing was sent and the minute is still open.
+                Err(error) if error.to_string() == UNAVAILABLE => {
+                    Duration::from_secs(delays.next().ok_or(error)?)
+                }
+                Err(error) => return Err(error),
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => (),
+                error = self.stopped() => return Err(error),
             }
-            tokio::time::sleep(RETRY).await;
         };
         while self.runs.active(&self.id) {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -776,7 +832,9 @@ pub async fn stop(
     }
 }
 
-fn request_stop(id: &str, batch: &str) -> Result<()> {
+/// Checks that `batch` can still be stopped, without requesting it.
+pub(crate) fn validate_stop(id: &str, batch: &str) -> Result<()> {
+    crate::plan::validate_id(id)?;
     // The batch ID becomes part of a file name.
     ensure!(
         batch
@@ -785,22 +843,29 @@ fn request_stop(id: &str, batch: &str) -> Result<()> {
         "Invalid batch ID"
     );
     let dir = directory()?;
-    let marker = stop_path(&dir, id, batch);
-    // Mark before reading the state, so a batch that finishes meanwhile leaves no marker behind.
-    match File::options().write(true).create_new(true).open(&marker) {
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
-        result => drop(result?),
-    }
     let running = load(&dir, id)?
         .batches
         .iter()
         .any(|b| b.id == batch && b.state == "running");
     // A free lock means the controller running this batch has exited.
-    if !running || batch_lock(&dir, id)?.is_some() {
-        let _ = fs::remove_file(&marker);
-        bail!("Batch {batch} is not active");
-    }
+    ensure!(
+        running && batch_lock(&dir, id, true)?.is_none(),
+        "Batch {batch} is not active"
+    );
     Ok(())
+}
+
+fn request_stop(id: &str, batch: &str) -> Result<()> {
+    validate_stop(id, batch)?;
+    let marker = stop_path(&directory()?, id, batch);
+    match File::options().write(true).create_new(true).open(&marker) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+        result => drop(result?),
+    }
+    // Check again after marking, so a batch that finishes meanwhile leaves no marker behind.
+    validate_stop(id, batch).inspect_err(|_| {
+        let _ = fs::remove_file(&marker);
+    })
 }
 
 /// Returns the most recent batches from the durable record, newest first.
@@ -821,7 +886,7 @@ pub async fn history(
 fn recent(id: &str) -> Result<Value> {
     let dir = directory()?;
     // Hold the lock while reading, so a finishing batch is not reported as interrupted.
-    let lock = batch_lock(&dir, id)?;
+    let lock = batch_lock(&dir, id, true)?;
     let ledger = load(&dir, id)?;
     let batches: Vec<_> = ledger
         .batches
@@ -849,15 +914,18 @@ fn recent(id: &str) -> Result<Value> {
             } else {
                 batch.state.as_str()
             };
-            json!({
+            let stop_requested =
+                state == "running" && stop_path(&dir, id, &batch.id).try_exists()?;
+            Ok(json!({
                 "batch": batch.id, "state": state, "reason": batch.reason,
+                "stop_requested": stop_requested,
                 "revision": batch.revision,
                 "accept_current_data": batch.accept_current_data,
                 "current_data_blocks": batch.current_data_blocks,
                 "started_ms": batch.started_ms,
                 "finished_ms": batch.finished_ms, "minutes": minutes
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(json!({"pipeline": id, "active": lock.is_none(), "batches": batches}))
 }

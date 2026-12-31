@@ -269,9 +269,25 @@ and executor have different maps.
 ECS reads the secret only when a task starts. Changing its value does not
 update running tasks, and redeploying the stack with the same parameters does
 not replace them. If one task restarts alone, split mode has two different maps.
-A start refused for that reason can still be recorded as failed, and
-[backfill](backfill.md) never repeats a recorded minute. Stop every service
-before changing the secret. Expect downtime.
+Stop every service before changing the secret. Expect downtime.
+
+In split mode, what happens to a scheduled minute depends on when the
+problem occurs:
+
+- **Before the minute is reserved.** The controller connects to the executor
+  and compares the maps first. If they differ or the executor is unreachable,
+  no inputs are sent and the minute is not used up. A scheduled minute stays
+  pending for up to 24 hours, then leaves the queue. Different maps stop a
+  backfill batch, with its remaining minutes still open. A manual start has no
+  scheduled minute, but its refusal appears as a failed run.
+- **After the minute is reserved.** If the executor stops or the connection
+  drops, the minute stays recorded, even if no block ran. Blocks may already
+  have written data. The scheduler does not retry that minute and
+  [backfill](backfill.md#how-duplicates-are-prevented) never repeats it.
+  [Check the destination](reconciliation.md#before-replaying-a-write) first.
+
+The first check does not protect active runs or replace draining. Follow every
+step below.
 
 1. Stop the [autoscaler](autoscale.md) if you use it. Record each schedule's
    settings and pending minutes, then pause it. Pausing cancels its pending

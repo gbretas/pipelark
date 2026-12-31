@@ -94,16 +94,13 @@ separate accounts and controllers for projects that do not trust each other.
   A running controller picks `sales-a`, then `sales-b`, then `sales-a`.
   Each new CLI process starts at the first entry. Selection ignores
   worker load, health and capacity.
-- Unknown or empty pools and invalid targets fail before SSH starts. There
-  is no automatic failover or local fallback. A failed connection consumes
-  its turn.
-- Pipelark compares project metadata, pipeline metadata and block files
-  before sending run inputs. External block sources are unsupported. The
-  check excludes imported helpers, dependencies and data. Deploy those
-  separately and keep files stable during each run.
-- Worker initialization has a 60-second deadline after the optional remote
-  fingerprint check. Shutdown has a separate 30-second deadline. A shutdown
-  failure can occur after all blocks completed.
+- Unknown or empty pools and invalid targets fail before SSH starts. A failed
+  connection still advances the rotation. Pipelark never tries another target
+  within the same attempt or falls back to a local worker. A later attempt
+  picks the next target, which can be a different worker.
+- Every remote start begins with a [preflight check](#preflight-check).
+  Worker initialization then has a 60-second deadline. Shutdown has a separate
+  30-second deadline. A shutdown failure can occur after all blocks completed.
 - With matching supervisor builds, **Stop run** sends an explicit stop
   request over the existing SSH connection. On Unix the executor signals
   the private process group and waits for the Python process to exit.
@@ -113,6 +110,61 @@ separate accounts and controllers for projects that do not trust each other.
 - A disconnect or timeout may leave work running. Detached processes, remote
   queries and committed writes can survive a stop. Stopping a process does
   not roll back a transaction that already committed.
+
+### Preflight check
+
+Before sending inputs, the controller connects to the selected worker and
+waits up to 30 seconds for a fingerprint, including connection time and any
+Git checkout there. It compares:
+
+- Project metadata, pipeline metadata and block files. External block sources
+  are unsupported.
+- The [`PIPELARK_QUALITY`](quality.md) text, including whether it is set.
+
+The check excludes imported helpers, dependencies, data, connections and
+secrets. Deploy those separately and keep files stable during each run.
+
+If the check fails, no inputs are sent and no block runs. What happens next
+depends on the start:
+
+| Start | After a failed check |
+| --- | --- |
+| Scheduled | The minute is not reserved. It stays pending and the scheduler tries again later. History shows no run. |
+| [Backfill](backfill.md#how-duplicates-are-prevented) | The minute is not recorded. If the batch stops, that minute and the later ones stay open for a new preview. |
+| Manual or CLI | The run has already started, so it is recorded as failed. It is not retried. |
+
+A pending minute expires 24 hours after its **scheduled time**, not after the
+first failure. The scheduler then drops it without a run and adds it to
+`queue.dropped`. Later minutes of the same pipeline wait behind it, within the
+[queue limits](teams.md#queue-limits-and-recovery). To recover expired minutes,
+preview a [backfill](backfill.md).
+
+This protection ends when the minute is reserved. A connection lost after that
+uses up the minute, even if no block ran. The scheduler does not retry it.
+
+#### Diagnose a failed check
+
+1. Read the reason. For a scheduled start, look for
+   `Scheduled minute still pending` in the log of the controller that runs the
+   scheduler. SSH and worker errors go to the same log. For a backfill, read
+   `reason` in `backfills.get`. For a manual run, open the failed run.
+2. Fix the cause.
+
+   | Message | Check |
+   | --- | --- |
+   | `Remote worker unavailable` | SSH alias, key and `known_hosts`, `pipelark` on the non-interactive `PATH`, the project path, the pipeline plan and any Git objects on the worker. A slow connection or checkout can also exceed 30 seconds. |
+   | `Remote project differs` | Deploy the same project revision to every worker in the pool. Also check that login scripts print nothing to stdout. |
+   | `Remote quality settings differ` | Use the same JSON text on both sides, or leave it unset on both. This is only compared once the project files match. |
+
+3. To test access alone, run `ssh -T -oBatchMode=yes sales-a pipelark --version`
+   as the controller account. The bundled executor image refuses this command
+   with `Expected a Pipelark worker request`, which still confirms that SSH works.
+4. Leave the schedule active while you fix the worker. Pausing or editing it can
+   clear the pending starts. Then check that `queue.pending` in `schedules.get`
+   shrinks and that History shows the run.
+
+If only some attempts fail, compare every target in the pool. The rotation can
+alternate between a healthy worker and a broken one.
 
 ### Lost controller connection
 
@@ -155,7 +207,8 @@ run concurrently. The default is one, with a supported range of 1 to 64.
 Each pipeline can have one live run per controller. File edits are locked
 until all runs finish. When all slots are busy the controller returns a
 conflict for manual runs. [Local schedules](teams.md#queue-limits-and-recovery)
-keep starts pending until capacity returns or the queue window expires.
+keep starts pending until capacity returns or they expire 24 hours after
+their scheduled time.
 The controller does not reserve one slot per SSH host.
 Use independent pipelines with disjoint output paths and database writes.
 
@@ -226,8 +279,8 @@ Only web fetches. The scheduler reads the accepted revision from
 `refs/pipelark-ready/<branch>`. The SSH worker needs read access to the
 same Git objects, including the repository metadata. Run matching builds.
 Each worker checks out the requested commit into a temporary directory.
-Missing objects fail the run. A newer accepted revision does not change
-helper modules in flight. Use `git revert` and push the correction for
+Missing objects fail the [preflight check](#preflight-check). A newer accepted
+revision does not change helper modules in flight. Use `git revert` and push the correction for
 subsequent runs. Reconcile any output already written separately.
 
 Use worker-side secret references instead of `PIPELARK_LOCAL_FILES`.

@@ -374,6 +374,19 @@ impl Project {
         self.read_revision(Some(id)).await
     }
 
+    /// Call on the original project, not on `revision.project`, whose root is a snapshot.
+    pub(crate) async fn verify_revision(&self, revision: &Revision) -> Result<()> {
+        let Some(sha) = &revision.sha else {
+            return Ok(());
+        };
+        let branch = env::var("PIPELARK_GIT_BRANCH").context("Git sync is no longer configured")?;
+        ensure!(
+            accepted(&self.root, &branch).await? == *sha,
+            "The accepted revision changed before the run started"
+        );
+        Ok(())
+    }
+
     async fn read_revision(&self, plan_id: Option<&str>) -> Result<Revision> {
         let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") else {
             return Ok(Revision {

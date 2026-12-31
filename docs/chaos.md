@@ -39,16 +39,20 @@ Every case then checks that:
 ## Lose the controller during a backfill
 
 [stress_backfill_loss.py](../tests/stress_backfill_loss.py) uses the same
-block and isolation for a [backfill](backfill.md) of three minutes. Its four
-cases run in parallel and take about 15 seconds.
+block and isolation for a [backfill](backfill.md) of three minutes. Its cases
+run in parallel and take about 15 seconds.
 
 ```sh
 python3 -B -S tests/stress_backfill_loss.py
 ```
 
+The separate `web/rules` case uses different quality maps on the controller
+and worker. It checks that the refusal leaves all three minutes open without
+writes and that a corrected configuration delivers the first minute once.
+
 `SIGKILL` reaches the controller in one of two windows. Each runs in the
-`combined` role with a local worker, and in the `web` role with the relay and
-an active scheduler.
+`combined` role with a local worker, and in the `web` role with the relay. In
+the `web` role only the web process dies, and a separate scheduler stays active.
 
 | Case | Moment of the kill | Batch after the restart |
 | --- | --- | --- |
@@ -64,8 +68,9 @@ releasing the lock.
 
 After a restart, each case checks that:
 
-1. No block process remains. Nothing is written during a full scheduling
-   pass, which also outlasts the block's pause.
+1. The interrupted block process stops. In the `reserved` case no block had
+   started. Nothing is written during a full scheduling pass, which also
+   outlasts the block's pause.
 2. The batch is `interrupted`, with the minutes in the table. It does not
    resume by itself.
 3. The old confirmation returns `409`. Selecting the started minute returns
@@ -80,7 +85,8 @@ After a restart, each case checks that:
 Each case has its own temporary directory, removed at the end. Processes get
 a new environment with separate controller and executor `HOME` directories,
 private state and an ephemeral loopback port. `PATH` contains only the relay,
-so the real `ssh` client and its configuration are out of reach. Only
+or nothing in the `combined` role, so the real `ssh` client and its
+configuration are out of reach. Only
 processes started by the exercise receive signals.
 
 ## Limits
@@ -91,10 +97,12 @@ processes started by the exercise receive signals.
   [queue recovery](teams.md#queue-limits-and-recovery).
 - The relay closes its pipes when killed. A silent network partition, a
   frozen host and real SSH need the Docker exercise in
-  [split service recovery](../tests/README.md#split-service-recovery).
+  [split service recovery](../tests/README.md#split-service-recovery). That
+  exercise covers scheduled minutes, not backfills.
 - All processes share one machine and local file locks. This says nothing
-  about locks on network storage, PostgreSQL history, or runs without
-  `hold_on_failure`, where the queue continues after a recorded failure.
+  about locks on network storage, PostgreSQL history, or scheduled runs without
+  `hold_on_failure`. There the queue continues after a recorded failure, but a
+  lost scheduler still holds the minute because no outcome was recorded.
 - A backfill minute recorded as `started` is never replayed, even when its
   worker did not start. Check the destination. It can hold a partial write or
   nothing at all, so correct it by hand.
@@ -102,3 +110,15 @@ processes started by the exercise receive signals.
   `started`. The shorter step between those two states has no point where the
   exercise can hold it, so it is not covered. Both states block a repeat
   through the same check.
+
+### Recovery windows not covered
+
+Neither exercise reaches these windows. The last column describes what the code
+is designed to do, not a tested result.
+
+| Window | Designed outcome |
+| --- | --- |
+| The worker is unreachable, or the controller dies, before the minute is reserved | The minute stays open. No inputs are sent and history has no event. |
+| The scheduler dies after taking the minute from the queue, before its `running` event | The minute is held for review with no event in history. |
+| The executor or its connection is lost during a backfill | The minute is recorded as `failed` and the batch is `stopped`. Later minutes stay open and the schedule is not held. |
+| A controller restarts with a queued minute older than one already backfilled | The scheduler holds the queued minute for review. |

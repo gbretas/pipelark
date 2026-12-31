@@ -129,14 +129,21 @@ fn authorize(action: &str, args: &Value, access: Option<&Access>) -> Result<bool
         action != "backfills.run" || selected_minutes(args).is_some_and(|m| !m.is_empty()),
         "Set input.minutes to the selected minutes from the preview, so the operator can review them"
     );
-    ensure!(
-        action != "backfills.stop"
-            || args["input"]["batch"]
-                .as_str()
-                .is_some_and(|batch| !batch.is_empty()),
-        "Set input.batch to a batch ID from backfills.get"
-    );
     Ok(true)
+}
+
+/// Returns the pipeline and batch. Refuses extra fields, which would fail only after the approval is spent.
+fn stop_target(args: &Value) -> Result<(&str, &str)> {
+    let id = args["pipeline"].as_str().context("Expected pipeline")?;
+    let batch = args["input"]["batch"]
+        .as_str()
+        .filter(|batch| !batch.is_empty())
+        .context("Set input.batch to a batch ID from backfills.get")?;
+    ensure!(
+        *args == json!({"action": "backfills.stop", "pipeline": id, "input": {"batch": batch}}),
+        "Use only action, pipeline and input.batch to stop a backfill"
+    );
+    Ok((id, batch))
 }
 
 fn selected_minutes(args: &Value) -> Option<BTreeSet<i64>> {
@@ -195,6 +202,10 @@ pub async fn gate(
         .remove("approval");
     let payload = args.to_string();
     ensure!(payload.len() <= MAX_BYTES, "Proposal exceeds 1 MB");
+    if action == "backfills.stop" {
+        let (id, batch) = stop_target(args)?;
+        crate::backfill::validate_stop(id, batch)?;
+    }
     let (risk_blocks, revision) = if action == "backfills.run" {
         let id = args["pipeline"].as_str().context("Expected pipeline")?;
         let (blocks, sha) =

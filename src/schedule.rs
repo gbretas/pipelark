@@ -13,12 +13,12 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     env, fs,
     io::Write,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
 
@@ -28,13 +28,31 @@ mod leader;
 const WINDOW_MINUTES: i64 = 24 * 60;
 const PER_PIPELINE: usize = 24;
 const MAX_PENDING: usize = 1024;
-const MAX_ATTEMPTS_PER_TICK: usize = 64;
+const TICK: Duration = Duration::from_secs(5);
+// A slow worker delays the next pipeline by this long, never by the whole SSH timeout.
+const HEDGE: Duration = Duration::from_secs(2);
+const MAX_PREFLIGHTS: usize = 8;
+const MIN_BACKOFF: i64 = 30;
+const MAX_BACKOFF: i64 = 15 * 60;
 
 fn now_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
+}
+
+// Raw errors can carry hosts and paths. Only these texts may reach clients.
+fn preflight_reason(error: &anyhow::Error) -> &'static str {
+    let text = error.to_string();
+    [
+        "Remote worker unavailable",
+        "Remote project differs",
+        "Remote quality settings differ",
+    ]
+    .into_iter()
+    .find(|known| *known == text)
+    .unwrap_or("Cannot prepare this start. Check Git sync, the pipeline plan and executor settings")
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -49,6 +67,11 @@ struct Queue {
     last_uncertain: Option<i64>,
     dropped: u64,
     cancelled: u64,
+    // Omitted when empty, so a rollback can still read a healthy queue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preflight_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_at: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -415,6 +438,19 @@ impl Store {
         eprintln!("Cannot clear scheduled start for {id} at minute {minute}. Check History");
     }
 
+    pub(crate) async fn admission_guard(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.dispatch.lock().await
+    }
+
+    pub(crate) fn revision(&self, id: &str) -> Option<u64> {
+        self.state
+            .lock()
+            .unwrap()
+            .entries
+            .get(id)
+            .map(|s| s.revision)
+    }
+
     pub fn defaults(&self, id: &str) -> (Map<String, Value>, bool, Option<String>) {
         self.state
             .lock()
@@ -431,9 +467,15 @@ impl Store {
             .unwrap_or_default()
     }
     #[cfg(unix)]
-    fn ready(&self, runs: &Runs) -> Result<Vec<String>> {
+    fn next(
+        &self,
+        runs: &Runs,
+        tried: &HashMap<String, Instant>,
+        yielded: &[String],
+    ) -> Result<Option<(String, u64)>> {
         let _transaction = self.transaction()?;
-        let now = now_seconds() / 60;
+        let seconds = now_seconds();
+        let now = seconds / 60;
         let mut state = self.state.lock().unwrap();
         let mut available = MAX_PENDING;
         let mut changed = state.unsaved;
@@ -448,6 +490,9 @@ impl Store {
                 q.dropped += 1;
                 changed = true;
             }
+            if q.pending.is_empty() && q.retry_at.take().is_some() {
+                changed = true;
+            }
             available -= q.pending.len();
         }
         let mut ready = Vec::new();
@@ -459,73 +504,148 @@ impl Store {
                 s.scan(now, &mut available)?;
                 changed = true;
             }
+            // Ignore a retry time left in the far future by a clock change.
             if s.queue.last_uncertain.is_none()
+                && s.queue
+                    .retry_at
+                    .is_none_or(|at| at <= seconds || at > seconds + MAX_BACKOFF)
+                && !tried.contains_key(id)
                 && let Some(&minute) = s.queue.pending.front()
                 && minute <= now
             {
-                ready.push((s.queue.last_attempt_at, minute, id.clone()));
+                ready.push((
+                    !yielded.contains(id),
+                    s.queue.last_attempt_at,
+                    minute,
+                    id.clone(),
+                    s.revision,
+                ));
             }
         }
         if changed {
             self.save(&mut state)?;
         }
         ready.sort_unstable();
+        // Another process may hold the run lock. Skip it before opening SSH.
         Ok(ready
             .into_iter()
-            .filter(|(_, _, id)| runs.can_start(id))
-            .take(MAX_ATTEMPTS_PER_TICK)
-            .map(|(_, _, id)| id)
-            .collect())
+            .find(|(_, _, _, id, _)| runs.can_start(id) && self.run_lock(id).is_ok())
+            .map(|(_, _, _, id, revision)| (id, revision)))
     }
 
+    // The other controller holds the transaction briefly. Do not waste a preflight on that.
+    #[cfg(unix)]
+    async fn wait_transaction(&self) -> Result<Option<fs::File>> {
+        for _ in 0..20 {
+            if let Ok(guard) = self.transaction() {
+                return Ok(guard);
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        self.transaction()
+    }
+
+    #[cfg(unix)]
+    async fn preflight(project: Project, id: String) -> Result<crate::source::Revision> {
+        let mut revision = project.revision().await?;
+        // admit() rejects an invalid plan with 422, before the durable claim.
+        if crate::plan::load(&revision.project.root, &id).is_ok() {
+            revision.session = revision.project.prepare_remote(&id).await?;
+        }
+        Ok(revision)
+    }
+
+    // Returns true when this failure opens a new incident.
+    #[cfg(unix)]
+    async fn postpone(&self, id: &str, expected: u64, reason: &str) -> Result<bool> {
+        let _guard = self.dispatch.lock().await;
+        let _transaction = self.wait_transaction().await?;
+        let mut state = self.state.lock().unwrap();
+        let Some(s) = state
+            .entries
+            .get_mut(id)
+            .filter(|s| s.revision == expected && !s.queue.pending.is_empty())
+        else {
+            return Ok(false);
+        };
+        let q = &mut s.queue;
+        let before = q.clone();
+        let waited = q
+            .retry_at
+            .zip(q.last_attempt_at)
+            .map_or(0, |(retry, last)| retry.saturating_sub(last));
+        let now = now_seconds();
+        q.last_attempt_at = Some(now);
+        q.last_status = None;
+        q.retry_at = Some(now + waited.saturating_mul(2).clamp(MIN_BACKOFF, MAX_BACKOFF));
+        q.preflight_error = Some(reason.to_owned());
+        let opened = before.preflight_error.is_none();
+        if let Err(error) = self.save(&mut state) {
+            state.entries.get_mut(id).unwrap().queue = before;
+            return Err(error);
+        }
+        Ok(opened)
+    }
+
+    // Returns false when every run slot was taken during the preflight.
     #[cfg(unix)]
     async fn dispatch_one(
         &self,
         project: &Project,
         runs: &Runs,
         id: &str,
+        expected: u64,
+        mut revision: crate::source::Revision,
         previous: &crate::storage::LatestMinutes,
-    ) -> Result<()> {
-        if !runs.can_start(id) {
-            return Ok(());
+    ) -> Result<bool> {
+        if runs.active(id) {
+            return Ok(true);
         }
         let Ok(permit) = runs.reserve() else {
-            return Ok(());
+            return Ok(false);
         };
-        // Snapshot before consuming the slot. A missing accepted revision leaves it pending.
-        let mut revision = project.revision().await?;
-        match revision.project.prepare_remote(id).await {
-            Ok(session) => revision.session = session,
-            Err(e) => {
-                eprintln!("Scheduled minute still pending for {id}: {e}");
-                return Ok(());
-            }
-        }
         self.check_leader()?;
         // Serialize edits with admission. admit() reads defaults under the state lock.
         let _guard = self.dispatch.lock().await;
-        let _transaction = self.transaction()?;
+        project.verify_revision(&revision).await?;
+        let _transaction = self.wait_transaction().await?;
+        if let Some(session) = revision.session.as_mut()
+            && !matches!(session.child.try_wait(), Ok(None))
+        {
+            drop(_transaction);
+            drop(_guard);
+            drop(permit);
+            if self
+                .postpone(id, expected, "Remote worker unavailable")
+                .await?
+            {
+                crate::alerts::preflight(project, id);
+            }
+            return Ok(true);
+        }
         let minute = {
             let mut state = self.state.lock().unwrap();
             let Some(s) = state.entries.get_mut(id) else {
-                return Ok(());
+                return Ok(true);
             };
             let q = &mut s.queue;
             let Some(&minute) = q
                 .pending
                 .front()
-                .filter(|_| s.enabled && q.last_uncertain.is_none())
+                .filter(|_| s.enabled && s.revision == expected && q.last_uncertain.is_none())
             else {
-                return Ok(());
+                return Ok(true);
             };
             let now = now_seconds();
             if minute <= now / 60 - WINDOW_MINUTES || minute > now / 60 {
-                return Ok(());
+                return Ok(true);
             }
             let before = q.clone();
             q.pending.pop_front();
             q.last_attempt_at = Some(now);
             q.last_status = None;
+            q.preflight_error = None;
+            q.retry_at = None;
             // A crash after this write cannot safely distinguish a start from a rejection.
             q.last_uncertain = Some(minute);
             if let Err(error) = self.save(&mut state) {
@@ -542,7 +662,7 @@ impl Store {
                 eprintln!(
                     "Restored minute {minute} for {id} is at or before the review cutoff {latest}. Review the destination before releasing the queue."
                 );
-                return Ok(());
+                return Ok(true);
             }
             minute
         };
@@ -561,7 +681,7 @@ impl Store {
         let q = &mut state.entries.get_mut(id).unwrap().queue;
         if status == StatusCode::PRECONDITION_FAILED {
             // Keep the hold persisted before admission, including on a storage error.
-            return Ok(());
+            return Ok(true);
         }
         if status != StatusCode::ACCEPTED {
             q.last_uncertain = None;
@@ -575,7 +695,8 @@ impl Store {
                 eprintln!("Schedule rejected for {id} at minute {minute} ({status})");
             }
         }
-        self.save(&mut state)
+        self.save(&mut state)?;
+        Ok(true)
     }
 
     #[cfg(unix)]
@@ -603,23 +724,63 @@ impl Store {
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         };
+        // Dropping the set on return also kills its SSH sessions.
+        let mut preflights = tokio::task::JoinSet::new();
+        let mut active: HashMap<tokio::task::Id, (String, u64)> = HashMap::new();
+        let mut tried: HashMap<String, Instant> = HashMap::new();
+        // Ready pipelines that lost the slot go first and alone, so faster ones cannot starve them.
+        let mut yielded: Vec<String> = Vec::new();
         while self.check_leader().is_ok() {
-            match self.ready(&runs) {
-                Ok(ids) => {
-                    for id in ids {
-                        if let Err(error) = self.dispatch_one(&project, &runs, &id, &previous).await
-                        {
-                            eprintln!("Cannot dispatch scheduled start for {id}: {error}");
-                            break;
-                        }
-                    }
+            tried.retain(|id, at| at.elapsed() < TICK || active.values().any(|(a, _)| a == id));
+            let mut pause = TICK;
+            match self.next(&runs, &tried, &yielded) {
+                Ok(Some((id, revision)))
+                    if active.len() < MAX_PREFLIGHTS
+                        && !active.values().any(|(a, _)| yielded.contains(a)) =>
+                {
+                    let task = preflights.spawn(Self::preflight(project.clone(), id.clone()));
+                    tried.insert(id.clone(), Instant::now());
+                    active.insert(task.id(), (id, revision));
+                    pause = HEDGE;
                 }
+                Ok(_) => {}
                 Err(error) => eprintln!("Cannot update schedule queue: {error}"),
             }
-            if self.leader.lost() {
-                return;
+            let finished = tokio::select! {
+                Some(finished) = preflights.join_next_with_id() => finished,
+                _ = tokio::time::sleep(pause) => continue,
+            };
+            let (task, result) = match finished {
+                Ok(done) => done,
+                Err(error) => (error.id(), Err(error.into())),
+            };
+            let Some((id, expected)) = active.remove(&task) else {
+                continue;
+            };
+            yielded.retain(|y| *y != id);
+            let revision = match result {
+                Ok(revision) => revision,
+                Err(error) => {
+                    eprintln!("Scheduled minute still pending for {id}: {error}");
+                    match self.postpone(&id, expected, preflight_reason(&error)).await {
+                        Ok(true) => {
+                            crate::alerts::preflight(&project, &id);
+                            eprintln!("Preflight incident opened for {id}. Retrying with backoff");
+                        }
+                        Ok(false) => {}
+                        Err(error) => eprintln!("Cannot record preflight for {id}: {error}"),
+                    }
+                    continue;
+                }
+            };
+            match self
+                .dispatch_one(&project, &runs, &id, expected, revision, &previous)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => yielded.push(id),
+                Err(error) => eprintln!("Cannot dispatch scheduled start for {id}: {error}"),
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     }
 }
@@ -794,6 +955,8 @@ pub async fn settings(
         if reset {
             s.queue.cancelled += s.queue.pending.len() as u64;
             s.queue.pending.clear();
+            s.queue.preflight_error = None;
+            s.queue.retry_at = None;
             // Recover from a clock that ran far ahead. Smaller steps keep the replay guard.
             if s.last.is_some_and(|m| m > now + WINDOW_MINUTES) {
                 s.last = Some(now);
@@ -843,6 +1006,8 @@ pub async fn settings(
     queue["review_minute"] = json!(review);
     queue["depth"] = json!(current.queue.pending.len());
     queue["unsaved"] = json!(state.unsaved);
+    queue["preflight_error"] = json!(current.queue.preflight_error);
+    queue["retry_at"] = json!(current.queue.retry_at);
     Json(json!({
         "settings": settings,
         "server_date": clock.as_ref().map(|c| &c.0),
