@@ -96,5 +96,6 @@ The [validator](.githooks/commit-msg) accepts `build`, `chore`, `ci`, `docs`,
 locally, run `git config --local core.hooksPath .githooks`. This replaces
 the hooks directory for this clone.
 
-Respond to review comments on the same PR. Only @gbretas merges into
-`main`, using squash after the required [checks](docs/ci.md) pass.
+Respond to review comments on the same PR. The maintainers authorized to merge
+into `main` are @gbretas, @tlmagno and @LucioAretakis. They use squash merge
+after the required [checks](docs/ci.md) pass and review threads are resolved.
