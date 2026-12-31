@@ -23,11 +23,21 @@ scheduled runs for review before later starts can proceed.
 [Webhooks](docs/webhooks.md) · [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) · [AWS Fargate](docs/ecs.md) ·
 [Coming from Mage](#coming-from-mage)
 
-> **Beta candidate** · Start with the included demo or a disposable project.
+> **Beta 13** · Start with the included demo or a disposable project.
 > Native [schedules](docs/teams.md#manage-a-local-schedule) require one scheduler
 > per workspace. This candidate queues busy starts for up to 24 hours.
 > The published preview skips missed starts. Keep production schedules on
 > their existing runner while validating migrations.
+
+## Before you change a pipeline
+
+Open **Lineage** to trace a block or a declared column to the tables it feeds.
+Use **Inspect runs** to see which stages slowed down, then **Costs** to estimate
+the time and money spent on failed runs. Your MCP client can request the
+same reports with read access.
+
+- [Declare lineage](docs/lineage.md) · [Estimate costs](docs/costs.md) · [Diagnose regressions](docs/inspector.md)
+- [Compare exported partitions offline](docs/reconciliation.md#batch-parity) · [Resume from a checkpoint](docs/checkpoints.md) · [Pool SQL connections](docs/connections.md)
 
 ## From a failed run to the line of code
 
@@ -211,9 +221,9 @@ before starting the first remote block. Beta 8 binaries lack this protection.
 
 ## Quickstart
 
-**[Download the Beta 10 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.10)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 13 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.13)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
-Building the Beta 11 candidate from source? Read the [upgrade and rollback notes](docs/install.md#upgrading-to-beta-11) before resuming schedules.
+Upgrading to Beta 13? Read the [upgrade and rollback notes](docs/install.md#upgrading-to-beta-13) before resuming schedules.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
 To build from source on macOS or Linux, use Git, stable Rust, a C compiler and Python 3.11.

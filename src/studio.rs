@@ -563,7 +563,15 @@ fn page() -> String {
             "<script type=\"module\">",
             &format!("{panel}<script type=\"module\">"),
         )
-        .replacen("</script>", script, 1)
+        .replacen(
+            "</script>",
+            &format!(
+                "{}\n{}\n{script}",
+                include_str!("lineage.js"),
+                include_str!("costs.js")
+            ),
+            1,
+        )
 }
 
 pub async fn serve(project: Project) -> Result<()> {

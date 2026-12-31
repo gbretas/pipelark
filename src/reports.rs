@@ -26,8 +26,8 @@ pub async fn read(
     ensure!(
         options
             .hourly_rate
-            .is_none_or(|n| report == "inspector" && n.is_finite() && n >= 0.),
-        "Expected a non-negative hourly rate for inspector"
+            .is_none_or(|n| matches!(report, "inspector" | "costs") && n.is_finite() && n >= 0.),
+        "Expected a non-negative hourly rate for inspector or costs"
     );
     ensure!(
         report == "snapshot" || (options.block.is_none() && options.at.is_none()),
@@ -38,10 +38,17 @@ pub async fn read(
             let revision = project.plan_revision(id).await?;
             crate::dry_run::simulate(&revision.project, id)
         }
-        "inspector" => {
+        "lineage" => {
+            let revision = project.plan_revision(id).await?;
+            crate::lineage::analyze(&revision.project, id)
+        }
+        "inspector" | "costs" => {
             let mut history = crate::storage::recent(&project.root).await?;
             if let Some(a) = access {
                 crate::studio::scope(&mut history, a);
+            }
+            if report == "costs" {
+                return Ok(crate::costs::analyze(&history, id, options.hourly_rate));
             }
             Ok(crate::inspector::analyze(&history, id, options.hourly_rate))
         }

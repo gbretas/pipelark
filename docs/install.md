@@ -3,13 +3,13 @@
 ## Prebuilt binaries
 
 For Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon Macs, download
-the [Beta 10 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.10/install-binary.sh)
+the [Beta 13 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.13/install-binary.sh)
 and review it before running. It needs curl, tar and sha256sum or shasum.
 It checks the pinned SHA-256 and version, then replaces the executable
 in `~/.local/bin` or `PIPELARK_BIN_DIR`. No Rust build is required.
 
 ```sh
-curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.10/install-binary.sh
+curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.13/install-binary.sh
 sh install-binary.sh
 "$HOME/.local/bin/pipelark" --version
 "$HOME/.local/bin/pipelark" local
@@ -26,6 +26,20 @@ your distribution provides. For example, the Ubuntu ARM64 build of Beta 8
 required GLIBC_2.39 and could not run on Debian Bookworm. Use the
 [project Dockerfile](../Dockerfile) to build the Debian-based images or
 build from source on the target system.
+
+## Upgrading to Beta 13
+
+1. Preserve the project revision, identity store, schedule queue, claims and
+   history. Drain active work and keep the prior image available.
+2. Upgrade controllers and workers together before opting into
+   [checkpoints](checkpoints.md). Leave the setting off for workflows that
+   cannot safely restore their intermediate state.
+3. Review [lineage declarations](lineage.md) and [cost assumptions](costs.md).
+   Gate migrations with [offline parity](reconciliation.md#batch-parity).
+   Keep a single writer for each destination during cutover.
+4. To revert, stop new starts, reconcile any interrupted writes and remove
+   checkpoint configuration before restoring the prior controller and workers.
+   Older workers can ignore checkpoint settings and start at the first block.
 
 ## Upgrading to Beta 11
 

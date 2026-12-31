@@ -11,6 +11,12 @@
 src/**
 !src/*.rs
 !src/editor.js
+!src/lineage.js
+!src/costs.js
+!scripts/
+scripts/**
+!scripts/reconcile.py
+!scripts/parity.py
 !requirements.txt
 !LICENSE
 !NOTICE

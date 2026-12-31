@@ -19,6 +19,9 @@ Pipelines and runs
   pipelines check        Check native plans and block sources offline
   pipelines dry-run <id>  Preview execution and write risks
   pipelines inspector <id>  Analyze measured run history
+  parity <manifest.json>  Compare exported datasets offline
+  pipelines lineage <id>  Trace block and dataset dependencies
+  pipelines costs <id>  Estimate costs from recorded runs
   pipelines revisions <id>  List Git changes
   pipelines snapshot <id> <block> <sha>  Read historical source
   pipelines restore <id> <block> <sha> <expected_sha>  Publish a new commit
@@ -49,7 +52,7 @@ const PIPELINES: &str = "Usage: pipelark pipelines <command> [--cwd <directory>]
 
   check [--json]   Check native plans and sources without running blocks
   list [--json]    Inspect pipeline IDs and planning support
-  dry-run | inspector | revisions <id>  Preview, analyze or review history
+  dry-run | inspector | revisions | lineage | costs <id>  Preview, analyze or review history
   snapshot <id> <block> <sha>  Compare source
   restore <id> <block> <sha> <expected_sha>  Publish a restoration
   plan <id> [--json] Show dependencies without running blocks
@@ -124,8 +127,8 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
         }
         [
             "pipelines",
-            cmd
-            @ ("show" | "edit" | "inspector" | "dry-run" | "revisions" | "snapshot" | "restore"),
+            cmd @ ("show" | "edit" | "inspector" | "lineage" | "costs" | "dry-run" | "revisions"
+            | "snapshot" | "restore"),
             rest @ ..,
         ] => (*cmd, rest),
         ["pipelines", "check", rest @ ..] => ("check", rest),
@@ -146,6 +149,8 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
     let supports_json = matches!(
         command,
         "dry-run"
+            | "lineage"
+            | "costs"
             | "inspector"
             | "revisions"
             | "snapshot"
@@ -246,6 +251,12 @@ fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> 
         "dry-run" => (
             " <id>",
             "Preview dependencies and write risks without running blocks.",
+            " daily_sales",
+        ),
+        "lineage" => (" <id>", "Trace pipeline dependencies.", " daily_sales"),
+        "costs" => (
+            " <id>",
+            "Analyze visible run costs. Set PIPELARK_HOURLY_RATE for estimates.",
             " daily_sales",
         ),
         "inspector" => (" <id>", "Analyze terminal run history.", " daily_sales"),
