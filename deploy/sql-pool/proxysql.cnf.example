@@ -1,0 +1,36 @@
+datadir = "/var/lib/proxysql"
+
+admin_variables = {
+    mysql_ifaces = "127.0.0.1:6032"
+    admin_credentials = "<admin-user>:<admin-password>"
+    stats_credentials = "<stats-user>:<stats-password>"
+}
+
+mysql_variables = {
+    interfaces = "0.0.0.0:6033"
+    monitor_enabled = false
+    max_connections = 64
+    multiplexing = true
+    free_connections_pct = 50
+    query_retries_on_failure = 0
+}
+
+mysql_servers = (
+    {
+        address = "orders.internal"
+        port = 3306
+        hostgroup = 0
+        max_connections = 8
+        use_ssl = 1
+    }
+)
+
+mysql_users = (
+    {
+        username = "<mysql-user>"
+        password = "<mysql-password>"
+        default_hostgroup = 0
+        default_schema = "orders"
+        transaction_persistent = 1
+    }
+)
