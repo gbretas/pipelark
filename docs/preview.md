@@ -11,6 +11,22 @@ The project must be the root of a Git repository with `metadata.yaml` and
 `pipelines/`. The revision must already exist locally because the command
 never fetches. Uncommitted changes are not included.
 
+To preview a local branch, pass its exact name with `--branch`. You don't need
+to switch to it.
+
+```sh
+pipelark preview ./sales-demo --branch feat/daily-sales
+```
+
+Run `git branch` to list the names. `--branch` never matches a tag, a remote
+branch or an expression such as `main~1`. Use it when a tag and a branch share
+a name, because a plain revision selects the tag. For a remote branch you
+already fetched, pass it as a revision, such as `origin/feat/daily-sales`.
+
+The branch resolves to a full commit ID once, and the terminal prints both.
+Later commits do not change an open preview. Stop it and start again to see
+them.
+
 1. Open the `http://127.0.0.1:<port>` address printed in the terminal. Each
    preview picks a free port, so it can run beside your usual Studio.
 2. Browse pipelines, edit blocks or create a pipeline. Saving writes only to

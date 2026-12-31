@@ -11,10 +11,14 @@ MCP can still [read dependencies](#read-with-git-sync).
 
 ## Change inputs
 
-- **Drag.** Drag a block onto the block that should receive its output.
+- **Drag.** Drag a block onto the block that should receive its output. Over a
+  valid block, the line snaps to it in teal and the text below the graph names
+  the input that will be added. A dashed red line means the input will be
+  refused, and the text gives the reason. Release outside a block to cancel.
 - **Keyboard.** Move to the receiving block with Tab and press Enter. Choose a
   block under **New input**, then select **Add input**. Use **Remove** beside
-  an input to disconnect it.
+  an input to disconnect it. Use these controls too when the receiving block is
+  scrolled out of view, because dragging does not scroll the graph.
 
 New connections are teal and removed ones are dashed red. Every change is also
 listed as text before you save. Closing the dialog with unsaved changes asks

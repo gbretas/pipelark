@@ -20,6 +20,7 @@ scripts/**
 !scripts/autoscale.py
 !scripts/migration_gate.py
 !scripts/recovery.py
+!scripts/timeline.py
 !requirements.txt
 !LICENSE
 !NOTICE

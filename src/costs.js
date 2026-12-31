@@ -34,6 +34,7 @@ function renderCosts(container, result) {
     'Mean run time':time(measured.duration.mean_ms),
     'Failed-run time':time(measured.failed_ms) + percent(measured.failed_pct, 'run time'),
     'Cancelled-run time':time(measured.cancelled_ms),
+    'Outside blocks':time(measured.outside_blocks_ms),
     'Extra block attempts':measured.extra_attempts ? 'At least ' + measured.extra_attempts : null,
     'Worker CPU':usage.cpu.total_ms == null ? null : time(usage.cpu.total_ms) + ' · ' + usage.cpu.samples + '/' + result.runs + ' runs',
     'CPU / run time':measured.cpu_pct == null ? null : measured.cpu_pct.toFixed(1) + '% · ' + measured.cpu_pct_runs + ' runs',
@@ -51,6 +52,7 @@ function renderCosts(container, result) {
       'Mean run, any result':money(estimated.mean_run),
       'Failed runs':money(estimated.failed_runs),
       'Cancelled runs':money(estimated.cancelled_runs),
+      'Outside blocks':money(estimated.outside_blocks),
       '30 days at this pace':projection ? money(projection.cost, 2) + ' · about ' +
         plural(Math.round(projection.runs), 'run') + ', projected from ' + projection.sample_runs +
         ' over ' + plural(Number(projection.span_days.toFixed(1)), 'day')
@@ -63,7 +65,7 @@ function renderCosts(container, result) {
   }
 
   const key = 'pipelark.costBudget.' + result.pipeline;
-  const label = element('label', '', '30-day budget, in the currency of your hourly rate');
+  const caption = element('label', '', '30-day budget, in the currency of your hourly rate');
   const budget = element('input');
   const status = element('output');
   budget.type = 'number';
@@ -93,8 +95,8 @@ function renderCosts(container, result) {
     } catch {}
   };
   compare();
-  label.append(budget);
-  container.append(label, status);
+  caption.append(budget);
+  container.append(caption, status);
   lines('Suggestions', result.suggestions);
 
   if (result.stages.length) {
@@ -105,9 +107,31 @@ function renderCosts(container, result) {
       list.append(element('dt', '', (index + 1) + '. ' + stage.block),
         element('dd', '', (time(stage.total_ms) ?? '—') + percent(stage.share_pct, 'stage time') + (cost ? ' · ' + cost : '') +
           ' · ' + plural(stage.samples, 'sample') + (stage.mean_ms == null ? '' : ', mean ' + time(stage.mean_ms)) +
+          (stage.cost_per_execution == null ? '' : ' · ' + money(stage.cost_per_execution) + ' per execution') +
           (stage.failed_runs ? ' · last block in ' + plural(stage.failed_runs, 'failed run') : '')));
     }
     container.append(list);
+  }
+
+  const runs = result.recent_runs;
+  if (runs.length) {
+    title(runs.length < measured.duration.samples ? 'Latest ' + runs.length + ' runs' : 'Runs');
+    container.append(element('p', 'muted', 'Each run total already includes its blocks, retries and time outside blocks.'));
+    for (const run of runs) {
+      const priced = (ms, value) => time(ms) + (value == null ? '' : ' · ' + money(value));
+      const entry = element('details');
+      const list = element('dl');
+      for (const stage of run.blocks) {
+        list.append(element('dt', '', stage.block), element('dd', '', priced(stage.duration_ms, stage.estimated_cost)));
+      }
+      if (run.outside_blocks_ms != null) {
+        list.append(element('dt', '', 'Outside blocks'), element('dd', '', priced(run.outside_blocks_ms, run.outside_blocks_cost)));
+      }
+      list.append(element('dt', '', 'Run total'), element('dd', '', priced(run.duration_ms, run.estimated_cost)));
+      entry.append(element('summary', '', (run.started_ms == null ? 'Unknown start' : new Date(run.started_ms).toLocaleString()) +
+        ' · ' + label(run.state) + ' · ' + priced(run.duration_ms, run.estimated_cost)), list);
+      container.append(entry);
+    }
   }
   lines('Limitations', result.limitations);
 }

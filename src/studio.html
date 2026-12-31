@@ -805,6 +805,12 @@ pipelark dev --cwd sales-demo</textarea>
     <div id="migrationStats"></div>
     <section id="migrationSetup">
       <p>Assess the saved workspace on a copy of your Mage project. The assistant reads metadata without running blocks, moving credentials or changing triggers.</p>
+      <details>
+        <summary>Shadow Mode · compare saved exports</summary>
+        <p>Run <code>pipelark shadow checks.json day1 day2 &gt; report.json</code> locally. Select the report to inspect differences here. No files are uploaded.</p>
+        <input type="file" accept=".json" id="shadowFile" aria-label="Select a shadow report">
+        <div id="shadowResult" role="status"></div>
+      </details>
       <p id="migrationScope"></p>
       <label id="sourceChoice"><input id="migrationCheck" type="checkbox" checked>Check saved block files, Python compilation and SQL aliases.</label>
     </section>
@@ -1544,7 +1550,32 @@ function prepareReport() {
   reportURL = URL.createObjectURL(new Blob([content],{type:'application/json'}));
   $('migrationReport').href = reportURL;
 }
+$('shadowFile').onchange = async event => {
+  const input = event.target, file = input.files[0], output = $('shadowResult');
+  output.replaceChildren();
+  if (!file) return;
+  try {
+    if (file.size > 8 * 1024 * 1024) throw Error();
+    const report = JSON.parse(await file.text());
+    if (input.files[0] !== file) return;
+    if (report.format !== 'pipelark-shadow-v1' || !Array.isArray(report.partitions) ||
+        !report.partitions.length || report.partitions.length > 10000) throw Error();
+    const rows = document.createDocumentFragment();
+    let matches = 0;
+    for (const [i, part] of report.partitions.entries()) {
+      if (!Array.isArray(part.checks) || !part.checks.length || part.partition !== i+1 ||
+          !part.checks.every(c => ['match','different','error'].includes(c.status))) throw Error();
+      const issue = part.checks.findIndex(c => c.status !== 'match');
+      if (issue < 0) { matches++; continue; }
+      const check = part.checks[issue];
+      rows.append(element('p', '', 'Partition ' + (i+1) + ' · first issue at check ' + (issue+1) + ' · ' + check.status));
+    }
+    output.replaceChildren(element('p', '', matches + ' of ' + report.partitions.length + ' partitions matched. Confirm coverage before cutover.'), rows);
+  } catch { output.textContent = 'Choose a valid Shadow Mode report up to 8 MiB.'; }
+};
 $('openMigration').onclick = () => {
+  $('shadowFile').value = '';
+  $('shadowResult').replaceChildren();
   $('sourceChoice').hidden = !inventory.can_check;
   $('migrationCheck').checked = !!inventory.can_check;
   $('migrationScope').textContent = label(inventory.runtime) + ' runtime · Only visible pipelines are included. ' +
@@ -1707,7 +1738,12 @@ function setupReports() {
           for (const item of anomalies?.blocks || []) {
             line(item.block + ' · ' + item.slow + ' unusually slow, ' + item.fast + ' unusually fast · median ' + item.median_ms + ' ms across ' + item.samples + ' runs');
           }
-          result.suggestions.forEach(line);
+          const doctor = result.doctor;
+          if (doctor) {
+            line('Pipeline Doctor · ' + doctor.status);
+            for (const f of doctor.findings) line(f.priority + ' · ' + f.diagnosis + ' ' + f.action);
+            if (doctor.omitted) line(doctor.omitted + ' more findings in the inspector report.');
+          } else result.suggestions.forEach(line);
         }
         result.limitations.forEach(line);
       } catch { if (seq === latest) output.textContent = 'Report unavailable. Refresh the plan and check your access.'; }
@@ -3070,12 +3106,7 @@ function renderCalendar(panel, {days, times, calendar, enabled}) {
     body.replaceChildren();
     return;
   }
-  function matches(date) {
-    if (interval) return date >= anchor && (date - anchor) % (calendar.every*dayMs) === 0;
-    if (calendar?.kind === 'monthly') return date.getUTCDate() === calendar.day;
-    if (calendar?.kind === 'last_day') return new Date(+date + dayMs).getUTCDate() === 1;
-    return days.includes(date.getUTCDay());
-  }
+  const matches = date => scheduleMatches(date, {days, calendar});
   const upcoming = [];
   const step = interval ? calendar.every*dayMs : dayMs;
   const first = interval ? anchor + Math.max(0, Math.ceil((today-anchor)/step))*step : today;

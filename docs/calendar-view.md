@@ -22,6 +22,27 @@ rule. Open **Run → Set schedule** or **Edit schedule**. You need the same
 **Every 2 weeks** starts on the date already in **Starting on**, or today in
 the scheduler's time zone. Change that date to move the cycle.
 
+## Simulate from a date
+
+Check a rule against a date that matters, such as a month end, a leap day or
+a clock change, before you save it.
+
+1. In the schedule form, open **Simulate from a date**.
+2. Pick a **Reference date**. It defaults to today in the scheduler's time
+   zone and can be in the past or the future.
+3. Read the next ten starts from 00:00 on that date, in scheduler time and
+   UTC. The list follows the form as you edit the rule or times.
+
+The simulation reads the draft in the form, including a paused one. It sends
+no request, saves nothing and starts nothing. Editing the reference date does
+not change the schedule. An **Every N days** rule has no starts before its
+**Starting on** date.
+
+With a named time zone, a start time that a clock change skips is left out
+and named above the list. A time that occurs twice is listed twice, because
+the scheduler starts it twice. A past date shows what the rule matches, not
+what ran. Use [backfill](backfill.md) to find missed starts.
+
 ## Read upcoming starts
 
 Expand the schedule preview in the **Run** panel. Days with starts are
@@ -47,7 +68,10 @@ for confirmation first when any are pending.
 ## Limits
 
 - Rules use the scheduler's local calendar. A clock change can skip or repeat
-  a time, and the preview does not show this.
+  a time. Only the simulation shows this, and only with a named time zone.
+- The simulation uses the browser's time zone data, which can differ from the
+  scheduler's after a recent change in local rules. It ignores queued starts,
+  holds, maintenance and time spent waiting for a worker.
 - A pipeline has one rule. Combinations such as "Mondays and the last day of
   the month", the second Tuesday, holidays and cron expressions are not
   supported.

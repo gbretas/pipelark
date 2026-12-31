@@ -4,13 +4,19 @@ use std::{env, fs, path::Path, process::Stdio, time::Duration};
 use tokio::process::Command;
 
 const HELP: &str = "Usage: pipelark preview <project> <revision>
+       pipelark preview <project> --branch <name>
 
 Open Pipe Studio on a private, disposable copy of a local Git revision.
 Edits stay in the copy and are deleted when the preview stops.
 Only block code and pipeline metadata are kept. Data and config files are left out.
 Runs, schedules, Git publishing and configured credentials are unavailable.
 
-Example: pipelark preview ./sales-demo HEAD~1";
+--branch accepts only the exact name of a local branch, never a tag,
+remote branch or expression.
+
+Examples:
+  pipelark preview ./sales-demo HEAD~1
+  pipelark preview ./sales-demo --branch feat/daily-sales";
 
 pub async fn run(args: &[String]) -> Result<()> {
     if args
@@ -20,8 +26,10 @@ pub async fn run(args: &[String]) -> Result<()> {
         println!("{HELP}");
         return Ok(());
     }
-    let [project, revision] = args else {
-        anyhow::bail!("{HELP}");
+    let (project, revision, branch) = match args {
+        [project, flag, name] if flag == "--branch" => (project, name, true),
+        [project, revision] if revision != "--branch" => (project, revision, false),
+        _ => anyhow::bail!("{HELP}"),
     };
     let work = tempfile::tempdir()?;
     // Keep the Git snapshot in here too, so one removal covers every file.
@@ -31,7 +39,7 @@ pub async fn run(args: &[String]) -> Result<()> {
     let result = tokio::select! {
         biased;
         result = stopped() => result,
-        result = serve(Path::new(project), revision, work.path()) => result,
+        result = serve(Path::new(project), revision, branch, work.path()) => result,
     };
     discard(work.path()).await.and(result)
 }
@@ -145,7 +153,38 @@ async fn leave_out(repo: &Path, sha: &str, copy: &Path) -> Result<usize> {
     Ok(removed)
 }
 
-async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
+async fn resolve(root: &Path, revision: &str, branch: bool) -> Result<String> {
+    if branch {
+        // show-ref takes a literal ref name, so tags and expressions such as main~1 never match.
+        return output(
+            file_git(root)
+                .args(["show-ref", "--verify", "--hash", "--"])
+                .arg(format!("refs/heads/{revision}")),
+            "branch lookup",
+        )
+        .await
+        .with_context(|| {
+            format!("Cannot find local branch {revision:?}. Run git branch to list local names")
+        });
+    }
+    ensure!(
+        !revision.is_empty() && !revision.starts_with('-'),
+        "Expected a Git revision"
+    );
+    output(
+        file_git(root)
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args(["rev-parse", "--verify", "--quiet"])
+            .arg(format!("{revision}^{{commit}}")),
+        "revision lookup",
+    )
+    .await
+    .with_context(|| {
+        format!("Cannot find commit {revision:?} locally. Check the name or run git fetch first")
+    })
+}
+
+async fn serve(project: &Path, revision: &str, branch: bool, work: &Path) -> Result<()> {
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -157,10 +196,6 @@ async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
     ] {
         ensure!(env::var_os(name).is_none(), "Unset {name} before a preview");
     }
-    ensure!(
-        !revision.is_empty() && !revision.starts_with('-'),
-        "Expected a Git revision"
-    );
     let root = project
         .canonicalize()
         .context("Cannot open the project directory")?;
@@ -171,17 +206,8 @@ async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
         libc::umask(0o077);
     }
 
-    let sha = output(
-        file_git(&root)
-            .env("GIT_NO_LAZY_FETCH", "1")
-            .args(["rev-parse", "--verify", "--quiet"])
-            .arg(format!("{revision}^{{commit}}")),
-        "revision lookup",
-    )
-    .await
-    .with_context(|| {
-        format!("Cannot find commit {revision:?} locally. Check the name or run git fetch first")
-    })?;
+    // Everything below uses this commit, even if the branch moves.
+    let sha = resolve(&root, revision, branch).await?;
     let repo = work.join("repo").join(name);
     isolate(&root, &repo).await?;
     let (_snapshot, path) = source::checkout(&repo, &sha).await?;
@@ -214,7 +240,11 @@ async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
             cmd.env(key, value);
         }
     }
-    eprintln!("Previewing {sha}");
+    if branch {
+        eprintln!("Previewing local branch {revision} at {sha}");
+    } else {
+        eprintln!("Previewing {sha}");
+    }
     eprintln!("Temporary copy: {}", path.display());
     if removed > 0 {
         eprintln!("Left out {removed} tracked files that are not block code or pipeline metadata.");

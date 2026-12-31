@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 
 const HOUR_MS: f64 = 3_600_000.0;
 const DAY_MS: f64 = 86_400_000.0;
+const MAX_RECENT_RUNS: usize = 20;
 
 /// The caller authorizes the pipeline and supplies its visible history window, newest first.
 pub fn analyze(history: &Value, id: &str, hourly_rate: Option<f64>) -> Value {
@@ -13,6 +14,13 @@ pub fn analyze(history: &Value, id: &str, hourly_rate: Option<f64>) -> Value {
     let mut stopped_at = BTreeMap::<&str, u64>::new();
     let mut starts = Vec::new();
     let (mut cpu_ms, mut cpu_run_ms, mut cpu_runs) = (0_u64, 0_u64, 0_u64);
+    let mut executions = BTreeMap::<&str, u64>::new();
+    let mut outside_blocks_ms = None::<u64>;
+    let mut recent_runs = Vec::new();
+
+    // The inspector returns a cost only for a valid rate and a measured total.
+    let rate = report["cost"]["hourly_rate"].as_f64();
+    let price = |ms: f64| rate.map(|rate| ms / HOUR_MS * rate);
 
     // Select the same runs as the inspector: the newest terminal event of each partition.
     for event in events.into_iter().flatten() {
@@ -37,9 +45,44 @@ pub fn analyze(history: &Value, id: &str, hourly_rate: Option<f64>) -> Value {
         {
             *stopped_at.entry(block).or_default() += 1;
         }
+        let planned = event["blocks"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut blocks = Vec::new();
+        let mut inside_ms = 0_u64;
+        for (block, time) in planned
+            .iter()
+            .zip(event["stage_ms"].as_array().into_iter().flatten())
+        {
+            let (Some(block), Some(time)) =
+                (block.as_str().filter(|id| !id.is_empty()), time.as_u64())
+            else {
+                continue;
+            };
+            inside_ms = inside_ms.saturating_add(time);
+            // Restored blocks are recorded as zero and did not run.
+            if time > 0 {
+                *executions.entry(block).or_default() += 1;
+            }
+            blocks.push(json!({
+                "block": block, "duration_ms": time, "estimated_cost": price(time as f64)
+            }));
+        }
         let Some(ms) = event["duration_ms"].as_u64() else {
             continue;
         };
+        // Blocks run one at a time inside the run, so the remainder is startup and other overhead.
+        let outside_ms = ms.checked_sub(inside_ms).filter(|_| !planned.is_empty());
+        if let Some(outside) = outside_ms {
+            outside_blocks_ms = Some(outside_blocks_ms.unwrap_or(0).saturating_add(outside));
+        }
+        if recent_runs.len() < MAX_RECENT_RUNS {
+            recent_runs.push(json!({
+                "partition": event["partition"], "revision": event["revision"], "state": state,
+                "started_ms": event["started_ms"], "duration_ms": ms,
+                "estimated_cost": price(ms as f64), "blocks": blocks,
+                "outside_blocks_ms": outside_ms,
+                "outside_blocks_cost": outside_ms.and_then(|ms| price(ms as f64))
+            }));
+        }
         if let Some(at) = event["started_ms"]
             .as_u64()
             .or_else(|| event["timestamp_ms"].as_u64())
@@ -62,9 +105,6 @@ pub fn analyze(history: &Value, id: &str, hourly_rate: Option<f64>) -> Value {
         }
     }
 
-    // The inspector returns a cost only for a valid rate and a measured total.
-    let rate = report["cost"]["hourly_rate"].as_f64();
-    let price = |ms: f64| rate.map(|rate| ms / HOUR_MS * rate);
     let percent = |part: u64, whole: u64| (whole > 0).then(|| 100.0 * part as f64 / whole as f64);
     let total_ms = report["duration"]["total_ms"].as_u64();
     let mean_ms = report["duration"]["mean_ms"].as_f64();
@@ -126,7 +166,7 @@ pub fn analyze(history: &Value, id: &str, hourly_rate: Option<f64>) -> Value {
     }
     if rate.is_some() {
         limitations.push(
-            "Stage estimates exclude worker startup and other time between stages, so they can add up to less than the run estimate."
+            "Block and outside-block estimates are parts of the run estimate. Do not add them to it."
                 .into(),
         );
         limitations.push(if runs_30d.is_some() {
@@ -142,11 +182,14 @@ pub fn analyze(history: &Value, id: &str, hourly_rate: Option<f64>) -> Value {
         .flatten()
         .map(|stage| {
             let block = stage["block"].as_str().unwrap_or_default();
+            let cost = stage["total_ms"].as_f64().and_then(price);
+            let executions = executions.get(block).copied().unwrap_or(0);
             json!({
                 "block": block, "samples": stage["samples"], "total_ms": stage["total_ms"],
                 "mean_ms": stage["mean_ms"], "share_pct": stage["share_pct"],
                 "failed_runs": stopped_at.get(block).copied().unwrap_or(0),
-                "estimated_cost": stage["total_ms"].as_f64().and_then(price)
+                "estimated_cost": cost, "executions": executions,
+                "cost_per_execution": cost.filter(|_| executions > 0).map(|cost| cost / executions as f64)
             })
         })
         .collect();
@@ -157,6 +200,7 @@ pub fn analyze(history: &Value, id: &str, hourly_rate: Option<f64>) -> Value {
             "mean_run": mean_ms.and_then(price),
             "failed_runs": price(failed_ms as f64),
             "cancelled_runs": price(cancelled_ms as f64),
+            "outside_blocks": outside_blocks_ms.and_then(|ms| price(ms as f64)),
             "projection_30d": runs_30d.map(|runs| json!({
                 "runs": runs, "cost": mean_ms.and_then(price).map(|cost| cost * runs),
                 "sample_runs": starts.len(), "span_days": span_days
@@ -170,11 +214,11 @@ pub fn analyze(history: &Value, id: &str, hourly_rate: Option<f64>) -> Value {
         "measured": {
             "duration": report["duration"],
             "failed_ms": failed_ms, "failed_pct": failed_pct, "cancelled_ms": cancelled_ms,
-            "extra_attempts": extra_attempts,
+            "outside_blocks_ms": outside_blocks_ms, "extra_attempts": extra_attempts,
             "worker_usage": report["worker_usage"],
             "cpu_pct": cpu_pct, "cpu_pct_runs": cpu_runs
         },
-        "estimated": estimated, "stages": stages,
+        "estimated": estimated, "stages": stages, "recent_runs": recent_runs,
         "suggestions": suggestions, "limitations": limitations
     })
 }

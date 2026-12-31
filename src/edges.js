@@ -37,6 +37,10 @@ function setupEdges() {
     Object.assign(scroller.style, {overflow:'auto', maxHeight:'380px', margin:'12px 0', padding:'6px'});
     scroller.append(canvas);
 
+    // Fixed height keeps drop targets still while the text changes.
+    const hint = element('div', 'clip');
+    hint.style.height = '1.5em';
+
     const title = element('h3');
     const inputs = element('ol');
     const label = element('label', '', 'New input');
@@ -55,7 +59,7 @@ function setupEdges() {
     actions.append(save);
     body.append(
       element('p', '', 'Drag a block onto the block that should receive its output. With a keyboard, select the receiving block and use the controls below the graph.'),
-      scroller, title, inputs, adding, omitted, review,
+      scroller, hint, title, inputs, adding, omitted, review,
       element('p', 'muted', 'Blocks receive inputs in this order. Update the block code when its arguments change.'),
       actions);
     dialog.append(header, message, body);
@@ -68,10 +72,15 @@ function setupEdges() {
       for (const id of ancestors) for (const parent of draft.get(id)) ancestors.add(parent);
       return ancestors.has(target);
     }
+    function refusal(source, target) {
+      if (draft.get(target).includes(source)) return target + ' already receives ' + source + '.';
+      if (loops(source, target)) return source + ' already depends on ' + target + '. This input would create a loop.';
+      return '';
+    }
     function connect(source, target) {
       if (source === target) return;
-      if (draft.get(target).includes(source)) return say(target + ' already receives ' + source + '.');
-      if (loops(source, target)) return say(source + ' already depends on ' + target + '. This input would create a loop.');
+      const reason = refusal(source, target);
+      if (reason) return say(reason);
       draft.get(target).push(source);
       selected = target;
       say('Added ' + source + ' to ' + target + '. Not saved yet.');
@@ -168,17 +177,23 @@ function setupEdges() {
           if (!dragged && Math.hypot(move.clientX - x, move.clientY - y) < 5) return;
           dragged = true;
           const box = canvas.getBoundingClientRect();
-          line?.remove();
-          line = wire(node.x + width, node.y + height / 2, move.clientX - box.left, move.clientY - box.top, 'var(--teal)');
           if (over) nodes.get(over).button.style.outline = '';
           const hit = document.elementFromPoint(move.clientX, move.clientY)?.closest('button');
           over = [...nodes].find(([other, target]) => other !== id && target.button === hit)?.[0];
-          if (over) nodes.get(over).button.style.outline = '2px solid var(' + (loops(id, over) ? '--red' : '--teal') + ')';
+          const target = nodes.get(over), reason = over ? refusal(id, over) : '';
+          const color = reason ? 'var(--red)' : 'var(--teal)';
+          line?.remove();
+          line = wire(node.x + width, node.y + height / 2,
+            target ? target.x : move.clientX - box.left,
+            target ? target.y + height / 2 : move.clientY - box.top, color, Boolean(reason));
+          if (target) target.button.style.outline = '2px solid ' + color;
+          hint.textContent = reason || (over ? 'Release to add ' + id + ' to ' + over + '.' : '');
         };
         button.onpointerup = () => { drop = over; };
         button.onlostpointercapture = () => {
           button.onpointermove = button.onpointerup = button.onlostpointercapture = null;
           line?.remove();
+          hint.textContent = '';
           if (over) nodes.get(over).button.style.outline = '';
           if (drop) connect(id, drop);
         };

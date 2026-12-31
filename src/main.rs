@@ -32,6 +32,7 @@ mod publish;
 mod reports;
 mod runs;
 mod schedule;
+mod setup;
 mod source;
 mod storage;
 mod studio;
@@ -428,6 +429,13 @@ impl Project {
             );
             serde_json::to_string(&(overrides, inputs))?
         };
+        let checkpointed = env::var("PIPELARK_CHECKPOINTS").is_ok_and(|raw| {
+            serde_json::from_str::<serde_json::Value>(&raw).is_ok_and(|map| !map[id].is_null())
+        });
+        ensure!(
+            !checkpointed || (native && remote.is_none()),
+            "Checkpoints require a local native worker"
+        );
         let mut worker = if let Some(session) = input.session {
             ensure!(
                 remote.as_ref() == Some(&session.alias)
@@ -810,6 +818,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     if let [cmd, rest @ ..] = args.as_slice() {
         match cmd.as_str() {
             "preview" => return preview::run(rest).await,
+            "setup" => return setup::run(rest),
             "audit" => {
                 ensure!(rest.len() <= 1, "Usage: pipelark audit [limit]");
                 let limit = rest
@@ -821,13 +830,39 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                 println!("{:#}", audit::recent(limit)?);
                 return Ok(());
             }
-            "recovery" | "checkpoint" | "migration-gate" | "autoscale" => {
+            #[cfg(unix)]
+            "retry" => {
+                use std::os::unix::process::CommandExt;
+                let [_, id, directory, batch] = rest else {
+                    bail!("Usage: pipelark retry <project> <pipeline> <directory> <batch>");
+                };
+                ensure!(
+                    !rest[0].starts_with('-') && !id.starts_with('-'),
+                    "Use a project path and a pipeline ID, not options"
+                );
+                let spec = serde_json::json!({(id.as_str()): {"directory": directory, "batch": batch, "resume": "auto"}});
+                return Err(std::process::Command::new(env::current_exe()?)
+                    .arg("run")
+                    .args(&rest[..2])
+                    .env("PIPELARK_CHECKPOINTS", spec.to_string())
+                    .exec()
+                    .into());
+            }
+            "timeline" | "recovery" | "checkpoint" | "migration-gate" | "autoscale" => {
                 let mut child = Command::new(
                     env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()),
                 );
                 child.args(["-I", "-B", "-c"]);
                 if cmd == "recovery" {
                     child.arg(include_str!("../scripts/recovery.py"));
+                } else if cmd == "timeline" {
+                    child.arg(concat!(
+                        "__name__ = 'timeline'\n",
+                        include_str!("../native.py"),
+                        "\n",
+                        include_str!("../scripts/timeline.py"),
+                        "\ntimeline(*sys.argv[1:])"
+                    ));
                 } else if cmd == "checkpoint" {
                     ensure!(
                         rest.len() == 3,
@@ -863,7 +898,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         return studio_client::run(&args[1..]).await;
     }
     if let [cmd, rest @ ..] = args.as_slice()
-        && cmd == "parity"
+        && matches!(cmd.as_str(), "parity" | "shadow")
     {
         let status =
             Command::new(env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()))
@@ -873,9 +908,10 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     "-c",
                     concat!(
                         include_str!("../scripts/reconcile.py"),
-                        "\n",
+                        "\nSHADOW_MODE = sys.argv.pop(1) == 'shadow'\n",
                         include_str!("../scripts/parity.py")
                     ),
+                    cmd.as_str(),
                 ])
                 .args(rest)
                 .status()
