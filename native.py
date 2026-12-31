@@ -707,10 +707,14 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
             or not isinstance(spec.get('directory'), str) or not isinstance(batch, str)
             or not re.fullmatch(r'[\w-]{1,80}', batch) or not re.fullmatch(r'[\w-]+', pipeline)
             or ('resume' in spec and (not isinstance(resume, str) or not resume or resume == partition))
-            or ('retry_after_review' in spec and (not resume or not isinstance(retry, str) or not retry))):
+            or ('retry_after_review' in spec
+                and (not resume or resume == 'auto' or not isinstance(retry, str) or not retry))):
         raise ValueError('Check PIPELARK_CHECKPOINTS directory, batch, resume and retry_after_review')
     if 'PIPELARK_GIT_BRANCH' in os.environ and not revision:
         raise ValueError('Git checkpoints require a controller that sends the run revision')
+    if resume == 'auto' and not revision:
+        # Without a revision, nobody has confirmed that imported project files are unchanged.
+        raise ValueError('Smart Retry requires Git mode. Review the batch and resume from its partition')
 
     directory = Path(spec['directory'])
     if not directory.is_absolute() or directory.is_symlink():
@@ -801,6 +805,9 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
         completed, context = 0, variables.get('context', {})
         if resume:
             state = load_checkpoint(path, (version,))
+            if resume == 'auto':
+                # The exclusive lock keeps this position current. A pending block still fails below.
+                resume = state['partition']
             if state['identity'] != identity or state['partition'] != resume:
                 raise ValueError('Checkpoint revision, inputs or previous partition changed')
             completed, pending = state['completed'], state['pending']

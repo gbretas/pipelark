@@ -6,12 +6,15 @@ const HELP: &str = "Pipelark — manage pipelines and run history
 Usage: pipelark <command> [options]
 
 Projects
+  setup [directory]      Create a project with guided questions
+  timeline --help        Inspect saved Parquet outputs offline
+  retry <project> <pipeline> <directory> <batch>  Resume a confirmed Git checkpoint
   init <directory> [--empty]  Create a project with the demo or start empty
   studio <action>        Operate a running Studio (studio --help)
   dev                    Start Pipe Studio at http://127.0.0.1:7788
                          Set PIPELARK_ROLE=recovery to inspect a stopped backup without starts or sync
   local                  Start Pipe Studio in its own persistent workspace
-  preview <project> <revision>  Open a private Studio snapshot
+  preview <project> <revision | --branch name>  Open a private Studio snapshot
   approvals | approve <id> | reject <id>  Review MCP proposals
   audit [limit]          Read the local audit trail
   migration-gate <project> <manifest>  Check offline migration evidence
@@ -28,6 +31,7 @@ Pipelines and runs
   pipelines check        Check native plans and block sources offline
   pipelines dry-run <id>  Preview execution and write risks
   pipelines inspector <id>  Analyze measured run history
+  shadow <manifest> <directory>...  Compare captured partitions offline
   parity <manifest.json>  Compare exported datasets offline
   pipelines lineage <id>  Trace block and dataset dependencies
   pipelines costs <id>  Estimate costs from recorded runs
@@ -328,7 +332,7 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
     Ok(Some(argv))
 }
 
-fn next_steps(root: &Path, empty: bool) -> String {
+pub(crate) fn next_steps(root: &Path, empty: bool) -> String {
     // Absolute and shell-quoted, so each line also works from a second terminal.
     let cwd = format!(
         "--cwd '{}'",

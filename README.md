@@ -38,7 +38,17 @@ Your MCP client can read these reports with read-only access.
 
 - [Compare exported partitions offline](docs/reconciliation.md#batch-parity) · [Resume from a checkpoint](docs/checkpoints.md) · [Pool SQL connections](docs/connections.md)
 
-## Beta 15 candidate · build from source
+## Beta 16 candidate · build from source
+
+Start with [guided setup](docs/setup.md) or open a [temporary branch preview](docs/preview.md).
+[Shadow Mode](docs/shadow.md) compares captured Mage and Pipelark outputs across partitions.
+Open the report in **Migrate from Mage** to see where results first diverge.
+
+- **Design** · [Drag dependencies](docs/edges.md) and [simulate upcoming starts](docs/calendar-view.md) before saving.
+- **Diagnose** · [Pipeline Doctor](docs/inspector.md) ranks findings from run history. [Costs](docs/costs.md) breaks down recent runs by block.
+- **Recover** · [Inspect retained Parquet outputs](docs/time-travel.md) and use [Smart Retry](docs/checkpoints.md#smart-retry) between confirmed blocks. Uncertain writes still require review.
+
+## Beta 15 features
 
 - **Before a change**, check [downstream impact](docs/impact.md) and [push a review branch](docs/branches.md) without updating the running revision.
 - **During maintenance**, [hold new starts](docs/maintenance.md), let active runs finish and [rehearse a restore](docs/recovery.md) offline. Queue limits still apply.

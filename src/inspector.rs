@@ -148,6 +148,18 @@ struct FailurePattern<'a> {
     completed_since: usize,
 }
 
+/// Failed runs without a usable Python cause, grouped by the last recorded block.
+#[derive(Serialize)]
+struct OtherFailure<'a> {
+    block: Option<&'a str>,
+    quality_failed: bool,
+    runs: usize,
+    latest_partition: &'a Value,
+    latest_revision: &'a Value,
+    latest_timestamp_ms: &'a Value,
+    completed_since: usize,
+}
+
 /// Maps each fixed label from FAILURE_KINDS in native.py to a first check. Other labels are ignored.
 fn first_check(kind: &str) -> Option<&'static str> {
     Some(match kind {
@@ -172,6 +184,154 @@ fn failure_cause(event: &Value) -> Option<(&str, &str, u64)> {
     (1..=u64::from(u32::MAX))
         .contains(&line)
         .then_some((block, kind, line))
+}
+
+fn since(completed: u64) -> String {
+    match completed {
+        0 => "No run has completed since.".to_owned(),
+        1 => "1 run has completed since.".to_owned(),
+        n => format!("{n} runs have completed since."),
+    }
+}
+
+const MAX_FINDINGS: usize = 5;
+
+/// Ranks findings using only the measurements already in the report.
+fn doctor(report: &Value) -> Value {
+    let items = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let run = |source: &Value, prefix: &str| {
+        let field = |name: &str| source[format!("{prefix}{name}")].clone();
+        json!({
+            "partition": field("partition"), "revision": field("revision"),
+            "timestamp_ms": field("timestamp_ms")
+        })
+    };
+    let (mut high, mut medium, mut low) = (Vec::new(), Vec::new(), Vec::new());
+
+    let mut failures = items(&report["failure_patterns"]);
+    failures.extend(items(&report["other_failures"]));
+    failures.sort_by_key(|f| std::cmp::Reverse(f["latest_timestamp_ms"].as_u64()));
+    for failure in &failures {
+        let runs = failure["runs"].as_u64().unwrap_or_default();
+        let completed_since = failure["completed_since"].as_u64().unwrap_or_default();
+        let count = format!("{runs} of {} failed runs", report["failed"]);
+        let (code, diagnosis, action) = match (
+            failure["block"].as_str(),
+            failure["error_kind"].as_str(),
+        ) {
+            (Some(block), Some(kind)) => (
+                "python_error",
+                format!(
+                    "{block} raised a Python {kind} error in {count}, most recently at line {}.",
+                    failure["lines"][0]
+                ),
+                first_check(kind).unwrap_or_default(),
+            ),
+            (Some(block), None) if failure["quality_failed"] == true => (
+                "quality_check",
+                format!("The output of {block} failed a quality check in {count}."),
+                "Find the failed rule in the worker log, then correct the data or the block",
+            ),
+            (Some(block), None) => (
+                "unknown_failure",
+                format!("No cause was captured in {count}. The last recorded block was {block}."),
+                "Read the worker log, then check the block time limit and whether the worker was lost",
+            ),
+            (None, _) => (
+                "startup_failure",
+                format!("No block was recorded in {count}."),
+                "Check worker startup, executor access and project settings in the controller log",
+            ),
+        };
+        let (priority, group) = match (completed_since, runs) {
+            (0, _) => ("high", &mut high),
+            (_, 2..) => ("medium", &mut medium),
+            _ => ("low", &mut low),
+        };
+        group.push(json!({
+            "code": code, "priority": priority, "block": failure["block"],
+            "line": failure["lines"][0], "runs": runs, "run": run(failure, "latest_"),
+            "diagnosis": format!("{diagnosis} {}", since(completed_since)),
+            "action": format!("{action}. Confirm that the worker stopped and check the destination before retrying.")
+        }));
+    }
+
+    let regressions = &report["stage_regressions"];
+    let slower = items(&regressions["slower"]);
+    for stage in &slower {
+        medium.push(json!({
+            "code": "slower_block", "priority": "medium", "block": stage["block"],
+            "line": null, "runs": 1, "run": run(regressions, ""),
+            "diagnosis": format!(
+                "{} took {} ms on the latest completed run against an earlier median of {} ms.",
+                stage["block"].as_str().unwrap_or_default(),
+                stage["latest_ms"],
+                stage["baseline"]["p50_ms"]
+            ),
+            "action": "Compare revision, parameters, input volume, retries and destination load with an earlier run."
+        }));
+    }
+    for item in items(&report["duration_anomalies"]["blocks"]) {
+        // One slow run is weak evidence, and a regression already covers the latest one.
+        if item["slow"].as_u64() < Some(2) || slower.iter().any(|s| s["block"] == item["block"]) {
+            continue;
+        }
+        let example = items(&item["runs"])
+            .iter()
+            .find(|r| r["direction"] == "slow")
+            .map(|r| run(r, ""));
+        low.push(json!({
+            "code": "slow_runs", "priority": "low", "block": item["block"],
+            "line": null, "runs": item["slow"], "run": example,
+            "diagnosis": format!(
+                "{} exceeded its expected maximum of {} ms in {} of {} completed runs.",
+                item["block"].as_str().unwrap_or_default(),
+                item["upper_ms"],
+                item["slow"],
+                item["samples"]
+            ),
+            "action": "Compare input volume, retries and destination load in a slow run and a typical run."
+        }));
+    }
+    if let Some(delayed) = report["delayed_runs"].as_u64().filter(|&n| n > 0) {
+        let unit = if delayed == 1 { "run" } else { "runs" };
+        low.push(json!({
+            "code": "start_delay", "priority": "low", "block": null,
+            "line": null, "runs": delayed, "run": null,
+            "diagnosis": format!("Start delay exceeded run time in {delayed} scheduled {unit}."),
+            "action": "Check scheduler downtime and available capacity."
+        }));
+    }
+    let stage = &report["bottlenecks"][0];
+    if report["bottlenecks"][1].is_object()
+        && stage["samples"].as_u64() >= Some(MIN_BASELINE as u64)
+        && stage["mean_ms"].as_f64() >= Some(1_000.0)
+        && let Some(share) = stage["share_pct"].as_f64().filter(|&share| share >= 50.0)
+    {
+        low.push(json!({
+            "code": "bottleneck", "priority": "low", "block": stage["block"],
+            "line": null, "runs": stage["samples"], "run": null,
+            "diagnosis": format!(
+                "{} accounts for {share:.1}% of recorded stage time.",
+                stage["block"].as_str().unwrap_or_default()
+            ),
+            "action": "Profile input handling and computation in this block."
+        }));
+    }
+
+    let mut findings = [high, medium, low].concat();
+    let omitted = findings.len().saturating_sub(MAX_FINDINGS);
+    findings.truncate(MAX_FINDINGS);
+    let status = if report["history_available"] != true {
+        "unavailable"
+    } else if report["runs"] == 0 {
+        "no_runs"
+    } else if findings.is_empty() {
+        "clear"
+    } else {
+        "findings"
+    };
+    json!({"status": status, "findings": findings, "omitted": omitted})
 }
 
 fn estimate_cost(rate: Option<f64>, total_ms: Option<u64>, limitations: &mut Vec<&str>) -> Value {
@@ -211,6 +371,7 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
     let mut peak_rss_bytes = None;
     let mut before_samples = 0_usize;
     let mut failure_patterns = Vec::<FailurePattern>::new();
+    let mut other_failures = Vec::<OtherFailure>::new();
     let mut failures_without_cause = 0_usize;
 
     for event in events.into_iter().flatten() {
@@ -254,6 +415,24 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
                 }
             } else {
                 failures_without_cause += 1;
+                let block = event["block"].as_str().filter(|id| !id.is_empty());
+                let quality_failed = event["quality_failed"] == true;
+                if let Some(group) = other_failures
+                    .iter_mut()
+                    .find(|f| f.block == block && f.quality_failed == quality_failed)
+                {
+                    group.runs += 1;
+                } else {
+                    other_failures.push(OtherFailure {
+                        block,
+                        quality_failed,
+                        runs: 1,
+                        latest_partition: &event["partition"],
+                        latest_revision: &event["revision"],
+                        latest_timestamp_ms: &event["timestamp_ms"],
+                        completed_since: completed,
+                    });
+                }
             }
         }
         if let Some(ms) = event["duration_ms"].as_u64() {
@@ -355,11 +534,7 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
         );
     }
     for pattern in failure_patterns.iter().filter(|p| p.runs > 1).take(3) {
-        let since = match pattern.completed_since {
-            0 => "No run has completed since.".to_owned(),
-            1 => "1 run has completed since.".to_owned(),
-            n => format!("{n} runs have completed since."),
-        };
+        let since = since(pattern.completed_since as u64);
         suggestions.push(format!(
             "{} failed with a Python {} error in {} of {failed} failed runs, most recently at line {}. {since} {}.",
             pattern.block,
@@ -401,14 +576,18 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
     }
 
     let cost = estimate_cost(hourly_rate, duration.total_ms, &mut limitations);
-    json!({
+    let mut report = json!({
         "pipeline": pipeline, "history_available": events.is_some(),
         "runs": runs, "completed": completed, "failed": failed, "cancelled": cancelled,
         "duration": duration, "runs_with_stages": runs_with_stages, "bottlenecks": bottlenecks,
         "stage_regressions": stage_regressions,
         "duration_anomalies": duration_anomalies(timings),
         "failure_patterns": failure_patterns, "failures_without_cause": failures_without_cause,
+        "other_failures": other_failures, "delayed_runs": delayed,
         "worker_usage": {"cpu": summarize(cpu), "peak_rss_bytes": peak_rss_bytes, "before_samples": before_samples},
         "cost": cost, "suggestions": suggestions, "limitations": limitations
-    })
+    });
+    let doctor = doctor(&report);
+    report["doctor"] = doctor;
+    report
 }

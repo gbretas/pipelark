@@ -83,11 +83,15 @@ def check_pair(root, item, seen):
 def parity(path):
     seen = set()
     checks = read_manifest(path, seen)
+    return compare_checks(path.parent, checks, seen)
+
+
+def compare_checks(root, checks, seen):
     results = []
     summary = dict.fromkeys(EXIT_CODES, 0)
     for index, item in enumerate(checks, 1):
         try:
-            result = check_pair(path.parent, item, seen)
+            result = check_pair(root, item, seen)
         except InputError as error:
             result = error.report
         except UnicodeError:
@@ -100,18 +104,40 @@ def parity(path):
     return {"status": status, "total": len(checks), "summary": summary, "checks": results}
 
 
-def parity_main():
+def shadow(manifest, partitions):
+    seen = set()
+    checks = read_manifest(manifest, seen)
+    if len(checks) * len(partitions) > 10000:
+        raise InputError("too_many_checks")
+    windows = []
+    streak = 0
+    for index, root in enumerate(partitions, 1):
+        result = compare_checks(root, checks, seen)
+        first = next((row["index"] for row in result["checks"] if row["status"] != "match"), None)
+        streak = streak + 1 if first is None else 0
+        windows.append({"partition": index, "first_issue": first, **result})
+    return {
+        "status": max((w["status"] for w in windows), key=EXIT_CODES.get),
+        "consecutive_matches": streak, "partitions": windows,
+    }
+
+
+def parity_main(shadow_mode=False):
     parser = Parser(
-        prog="parity", description="Compare local Mage and Pipelark exports.", allow_abbrev=False,
+        prog="pipelark shadow" if shadow_mode else "parity", description="Compare local Mage and Pipelark exports.", allow_abbrev=False,
     )
     parser.add_argument("manifest", type=Path)
+    if shadow_mode:
+        parser.add_argument("partitions", type=Path, nargs="+",
+                            help="isolated export directories in chronological order")
     try:
-        report = parity(parser.parse_args().manifest)
+        args = parser.parse_args()
+        report = shadow(args.manifest, args.partitions) if shadow_mode else parity(args.manifest)
     except InputError as error:
         report = error.report
-    print(json.dumps({"format": FORMAT, **report}))
+    print(json.dumps({"format": "pipelark-shadow-v1" if shadow_mode else FORMAT, **report}))
     return EXIT_CODES[report["status"]]
 
 
 if __name__ == "__main__":
-    raise SystemExit(parity_main())
+    raise SystemExit(parity_main(globals().get("SHADOW_MODE", False)))

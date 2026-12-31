@@ -4,6 +4,7 @@ Use a checkpoint for a manual run that can continue from its last completed
 block. A new worker restores the outputs still needed by later blocks and
 the shared `context`. It skips the completed blocks, including their module
 code and `@test` checks. Recovery always requires a separate invocation.
+[Smart Retry](#smart-retry) can pick the partition when nothing needs review.
 
 ## Start a batch
 
@@ -170,6 +171,45 @@ The previous authorization then expires. Only after the block, checks and
 output handling succeed does the worker persist the next position, clear
 `pending` and acknowledge completion. There is no option to mark an
 unconfirmed block successful.
+
+## Smart Retry
+
+On Unix, with the same Git branch and variables as the initial run, use
+`pipelark retry /srv/pipelines daily_sales /var/lib/pipelark/checkpoints sales-20261230`.
+This sets the checkpoint option for a single local native run.
+
+Alternatively, set `resume` to `auto` to continue a batch without copying its partition. The
+worker reads the position under the batch lock and continues only from a
+confirmed block. Smart Retry is off unless you request it for that command.
+
+```sh
+PIPELARK_GIT_BRANCH=main \
+PIPELARK_VARIABLES='{"snapshot":"sales-20261230"}' \
+PIPELARK_CHECKPOINTS='{"daily_sales":{"directory":"/var/lib/pipelark/checkpoints","batch":"sales-20261230","resume":"auto"}}' \
+pipelark run /srv/pipelines daily_sales
+```
+
+| Batch | Smart Retry |
+| --- | --- |
+| Last block confirmed, same revision and inputs | Continues with the next block |
+| A block is pending | Stops. It never accepts `retry_after_review`. Follow the [manual steps](#resume-after-a-failure) |
+| Another worker holds the lock | Stops |
+| Missing, damaged, changed or complete | Stops. It never starts a new batch |
+| Scheduled or backfill start | Stops, like any checkpointed run |
+| No Git revision | Stops, because imported project files could have changed unnoticed. Start the batch in Git mode too |
+
+A block that raises an error stays pending, so most block failures still need
+review. Smart Retry helps when the run stopped between blocks, for example
+because the controller exited.
+
+It skips the comparison with run history, so do not use it after restoring or
+rolling back checkpoint storage. It cannot see a write that continues after
+its block returns, or changes to installed packages, external data and worker
+settings. Resume manually when any of these could apply. Do not store the
+setting in a service. Any manual, webhook or agent start could then continue
+the batch.
+
+Use a local native worker. The controller refuses checkpointed dispatch to Mage or SSH workers. Upgrade older controllers before retrying, as they can ignore the option and replay the whole pipeline.
 
 ## What a checkpoint covers
 
