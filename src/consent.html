@@ -14,7 +14,8 @@ section{background:#131c23;border:1px solid #2a3943;border-radius:12px;padding:c
 h1{font-size:26px;letter-spacing:-.04em;margin:0}
 p{color:#c4d2da;font-size:15px;margin:8px 0 18px;overflow-wrap:anywhere}
 strong{color:#63e8c5;font-weight:550}
-aside{border-block:1px solid #2a3943;padding:18px 0 1px}
+h2{color:#63e8c5;font-size:16px;font-weight:550;margin:0}
+.scope{border-block:1px solid #2a3943;padding:18px 0 1px}
 small{color:#a9bdc8;display:block;margin:18px 0}
 form{display:flex;gap:12px}
 button{padding:11px;border-radius:6px;border:1px solid #41535e;font:600 15px system-ui;color:inherit;background:transparent;cursor:pointer;flex:1}
@@ -26,18 +27,18 @@ button:focus-visible{outline:3px solid #90c7ff;outline-offset:3px}
 <body>
 <main>
 <header><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 24V5h12a6 6 0 0 1 0 12H6m0-6h12"/></svg>Pipelark</header>
-<section>
-<h1>Connect Claude?</h1>
-<p>Signed in as <strong>{{email}}</strong></p>
-<aside>
-<strong>Read-only access</strong>
-<p>Claude can read pipeline details, run history and workspace status through MCP. It cannot edit, publish or run pipelines.</p>
-</aside>
-<small>Allow access for up to 30 days. You can revoke access in Settings. Only continue if you started this connection in Claude.</small>
+<section aria-labelledby="title">
+<h1 id="title">Connect Claude?</h1>
+<p>Signed in as <strong>{{email}}</strong>. Not you? Cancel, then sign out in Pipe Studio under Settings → API keys &amp; MCP.</p>
+<div class="scope" id="scope">
+<h2>Read-only access</h2>
+<p>For pipelines you can view, Claude can read plans, run history and reports. It can also read workspace status. It cannot edit, publish, schedule or run pipelines.</p>
+</div>
+<small id="terms">Only allow this if you started the connection in Claude. Access lasts up to 30 days. Revoke it any time in Settings → API keys &amp; MCP. This request expires in 5 minutes. If it does, start again in Claude.</small>
 <form method="post" action="/oauth/authorize">
 <input type="hidden" name="nonce" value="{{nonce}}">
 <button name="decision" value="deny">Cancel</button>
-<button name="decision" value="allow">Allow read access</button>
+<button name="decision" value="allow" aria-describedby="scope terms">Allow read access</button>
 </form>
 </section>
 </main>

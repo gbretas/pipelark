@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use std::path::Path;
 
 const HELP: &str = "Pipelark — manage pipelines and run history
 
@@ -141,6 +142,9 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
         ["pipelines", "plan", rest @ ..] => ("plan", rest),
         ["pipelines", "run", rest @ ..] => ("run", rest),
         ["runs", "list", rest @ ..] => ("history", rest),
+        ["pipelines", "create", ..] => bail!(
+            "Create pipelines through a running Pipe Studio.\nStart it with pipelark dev, then run pipelark studio pipelines.create <id>"
+        ),
         [group @ ("pipelines" | "runs"), sub, ..] => {
             bail!("Unknown command '{group} {sub}'. Try pipelark {group} --help")
         }
@@ -209,11 +213,47 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
             argv.push(cwd.unwrap_or(".").to_owned());
         }
     }
-    argv.extend(params.iter().map(|s| s.to_string()));
-    if empty {
-        argv.push("--empty".to_owned());
+    if command == "init" {
+        let dir = params[0];
+        crate::studio::init(Path::new(dir), empty).with_context(|| {
+            format!("Cannot create a project at '{dir}'. Choose a new directory inside an existing folder")
+        })?;
+        eprintln!("{}", next_steps(&std::path::absolute(dir)?, empty));
+        return Ok(None);
     }
+    argv.extend(params.iter().map(|s| s.to_string()));
     Ok(Some(argv))
+}
+
+fn next_steps(root: &Path, empty: bool) -> String {
+    // Absolute and shell-quoted, so each line also works from a second terminal.
+    let cwd = format!(
+        "--cwd '{}'",
+        root.display().to_string().replace('\'', r"'\''")
+    );
+    if empty {
+        format!(
+            "
+Next steps
+  1. Start Pipe Studio and keep it running:
+     pipelark dev {cwd}
+  2. Create a starter pipeline from a second terminal, or at http://127.0.0.1:7788:
+     pipelark studio pipelines.create orders
+  3. Review its block order without running it:
+     pipelark pipelines plan orders {cwd}"
+        )
+    } else {
+        format!(
+            "
+Next steps
+  1. Review the block order without running it:
+     pipelark pipelines plan daily_sales {cwd}
+  2. Run the demo with fictional data:
+     pipelark pipelines run daily_sales {cwd}
+  3. Open the project in Pipe Studio at http://127.0.0.1:7788:
+     pipelark dev {cwd}"
+        )
+    }
 }
 
 fn details(command: &str) -> Result<(&'static str, &'static str, &'static str)> {

@@ -111,6 +111,32 @@ and no approval is spent. If the batch ends between the second check and the
 stop request, the call is refused and the approval is spent.
 See [Stop the remaining minutes](backfill.md#stop-the-remaining-minutes).
 
+## Change a schedule
+
+Read `schedules.get` immediately before `schedules.set` and keep its `revision`.
+When the change clears waiting starts or releases a held one, also send
+`expected_pending` with the exact `queue.pending` array.
+
+Pipelark checks these values when creating the proposal and again before
+consuming the approval:
+
+| Field in `input` | Refused when |
+| --- | --- |
+| `revision` | The schedule was saved after it was read. |
+| `expected_pending` | The waiting starts differ and the change would clear them or release a held start. |
+| `acknowledge_minute` | It is not the current `queue.review_minute`. |
+
+Unknown fields, wrong types and callers without the `view`, `run` and
+`schedule` grants are refused at the same point. No proposal is created and no
+approval is spent. Read the schedule and propose the change again. The old
+proposal cannot be corrected, because an approval covers exact arguments.
+
+Saving repeats the checks under the schedule lock. It can still be refused
+after the approval is spent, for example if a start becomes due at that moment,
+the times are invalid or the pipeline plan no longer loads. Omitting
+`expected_pending` skips the queue check, so waiting starts can be cancelled
+without a comparison.
+
 ## What an approval covers
 
 - **Exact arguments.** Any difference is refused and leaves the proposal intact.

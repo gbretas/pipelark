@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{env, path::Path, process::Stdio, time::Duration};
 
@@ -56,28 +56,38 @@ pub fn record(root: &Path, event: Value) -> Result<()> {
         let max_events = event_limit("PIPELARK_HISTORY_MAX_EVENTS")?.unwrap_or(1000);
         return tokio::task::block_in_place(|| crate::history::record(root, event, max_events));
     }
-    let mut sql = String::from(
-        "INSERT INTO public.pipelark_events(project,event) VALUES (:'project',:'event'::jsonb);",
-    );
-    if let Some(max_events) = event_limit("PIPELARK_PG_HISTORY_MAX_EVENTS")? {
-        // Commit the event first. Serialize cleanup per project so concurrent writers see it.
-        sql.push_str(&format!(
-            "
-            BEGIN;
-            SELECT pg_advisory_xact_lock(hashtextextended(:'project', 0));
-            DELETE FROM public.pipelark_events
-            WHERE project=:'project' AND id <= (
-                SELECT id FROM public.pipelark_events
-                WHERE project=:'project' ORDER BY id DESC LIMIT 1 OFFSET {max_events}
-            );
-            COMMIT;"
-        ));
-    }
+    let max_events = event_limit("PIPELARK_PG_HISTORY_MAX_EVENTS")?;
     // Trace also records the terminal event synchronously from Drop.
     tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(query(root, &sql, Some(&event), None))
+        tokio::runtime::Handle::current().block_on(async {
+            let insert = "INSERT INTO public.pipelark_events(project,event) VALUES (:'project',:'event'::jsonb);";
+            query(root, insert, Some(&event), None).await?;
+            // The event is committed. A cleanup failure must not report it as unconfirmed.
+            if let Some(max_events) = max_events
+                && let Err(error) = prune(root, max_events).await
+            {
+                eprintln!("Run event recorded. Older PostgreSQL history was not pruned: {error}");
+            }
+            Ok(())
+        })
     })
-    .map(|_| ())
+}
+
+async fn prune(root: &Path, max_events: usize) -> Result<()> {
+    // Serialize cleanup per project so concurrent writers see each other's events.
+    let sql = format!(
+        "BEGIN;
+        SELECT pg_advisory_xact_lock(hashtextextended(:'project', 0));
+        DELETE FROM public.pipelark_events
+        WHERE project=:'project' AND id <= (
+            SELECT id FROM public.pipelark_events
+            WHERE project=:'project' ORDER BY id DESC LIMIT 1 OFFSET {max_events}
+        );
+        COMMIT;
+        SELECT 'null'::jsonb;"
+    );
+    query(root, &sql, None, None).await?;
+    Ok(())
 }
 
 pub type LatestMinutes = std::collections::HashMap<String, i64>;
@@ -196,10 +206,17 @@ async fn query_postgres(
         .write_all(sql.as_bytes())
         .await?;
     let output = child.wait_with_output().await?;
-    ensure!(
-        output.status.success(),
-        "Check PostgreSQL service, schema and permissions"
-    );
+    // psql stderr can name private hosts, so report only its documented exit codes.
+    match output.status.code() {
+        Some(0) => {}
+        Some(2) => bail!(
+            "PostgreSQL connection failed or was lost. Check the libpq service, password file and network"
+        ),
+        Some(3) => bail!(
+            "PostgreSQL rejected the history operation. Check events.sql, grants, locks and whether the server is read-only"
+        ),
+        _ => bail!("psql stopped unexpectedly. Check the PostgreSQL client and service"),
+    }
     if event.is_some() {
         Ok(Value::Null)
     } else {

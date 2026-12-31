@@ -11,12 +11,33 @@ run variables, block output, exception text and logs.
 | `cancelled` | Optional. Verify any writes made before the stop was confirmed. |
 | `stalled` | No block progress was reported for the configured interval. A long block can still be healthy. Check the worker before stopping it. |
 | `unknown` | Studio shows this in the dashboard when a controller disconnects. Check the worker and destination before retrying. |
+| `preflight` | A scheduled run is waiting because a check failed before start. Review `preflight_error` in the [schedule queue](teams.md). One notice per incident. |
+| `expired` | A scheduled run waited 24 hours and left the queue without starting. See below. |
+| `backfill_stopped` | A backfill stopped before confirming its next run. Check the batch reason under **Backfill** before starting the remaining minutes. |
+
+The last three have no run to open, so their partition is `not_started`.
+They never include the error, host or scheduled minutes.
 
 The controller sends one stall warning per block and a separate alert if
 the run fails. A disconnected controller cannot send its own warning.
 An alert does not cancel or retry a run. These destinations apply across
 the workspace, independently of [team notifications](teams.md#route-run-notifications).
 Choose recipients authorized to see identifiers from every pipeline.
+
+### Expired scheduled runs
+
+During a long worker outage, a frequent schedule can lose a run every
+minute. Each controller process queues at most one `expired` notice per
+pipeline every six hours, so one message can stand for many runs. A
+controller restart resets that interval. If the notice cannot be queued,
+the next expiry tries again.
+
+1. Compare `queue.dropped` in `schedules.get` with its earlier value. It is
+   cumulative and also counts starts rejected by a full queue.
+2. Fix the cause shown in `queue.preflight_error`. It can be empty when the
+   queue has cleared or the runs were waiting for a free slot.
+3. Preview a [backfill](backfill.md) for the missed interval. Expired runs
+   do not start on their own.
 
 ### Cancellation notices
 
@@ -30,6 +51,8 @@ remote stop that ends as failed uses the failure path instead.
 Before rolling back to a build without this setting, drain pending
 cancellation notices and remove the `notify_cancelled` key from the file.
 Older controllers reject unknown keys, even when the value is false.
+Drain `preflight`, `expired` and `backfill_stopped` notices too. Beta 13
+cannot deliver them and marks them exhausted after five attempts.
 
 During migration, compare each Mage callback with the actual action you
 need. These notices do not run callback code, capture custom snapshots
@@ -111,7 +134,7 @@ identities where workloads must be isolated.
 
 ## Delivery and recovery
 
-Studio queues failed and stalled alerts in a private `*.alerts.json` file
+Studio queues alerts in a private `*.alerts.json` file
 under the [history directory](history.md), even with PostgreSQL history.
 Mount persistent state on every sender. Split processes sharing the same
 queue need working file locks, atomic replacement, the same canonical

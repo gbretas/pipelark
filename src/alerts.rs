@@ -9,12 +9,17 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 use tokio::io::AsyncWriteExt;
+
+// A schedule can expire every minute. Keep that from flooding SMS and the shared queue.
+const EXPIRED_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +163,7 @@ pub async fn save(State((p, _)): State<(Project, Runs)>, Json(update): Json<Upda
     }
 }
 
+/// Returns true once the alert is saved in the delivery queue.
 pub fn send(
     p: &Project,
     id: &str,
@@ -165,23 +171,25 @@ pub fn send(
     state: &str,
     block: Option<&str>,
     quality_failed: bool,
-) {
+) -> bool {
     let config = match file(&p.workspace) {
         Ok(Some((_, c))) if c.smtp.is_some() || c.sms.is_some() => c,
         Err(_) => {
             eprintln!("Invalid alert configuration. Check PIPELARK_ALERTS_FILE.");
-            return;
+            return false;
         }
-        _ => return,
+        _ => return false,
     };
     if state == "cancelled" && !config.notify_cancelled {
-        return;
+        return false;
     }
     let event = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"quality_failed":quality_failed,"stall_seconds":config.stall_seconds});
     let channels = u8::from(config.smtp.is_some()) | (u8::from(config.sms.is_some()) << 1);
-    if crate::outbox::enqueue(p, event, target(&config), channels).is_err() {
+    let queued = crate::outbox::enqueue(p, event, target(&config), channels).is_ok();
+    if !queued {
         eprintln!("Alert was not queued. Check storage, permissions and the 1000 alert limit.");
     }
+    queued
 }
 
 /// Queues one notice that a scheduled minute is waiting after a failed preflight check.
@@ -189,6 +197,29 @@ pub fn send(
 pub fn preflight(p: &Project, id: &str) {
     // No run exists yet, so the partition is a fixed label.
     send(p, id, "not_started", "preflight", None, false);
+}
+
+/// Queues a notice that scheduled minutes left the queue without starting.
+/// Call after saving the schedule state. Repeats per pipeline are limited here.
+pub fn expired(p: &Project, id: &str) {
+    static SENT: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    let mut sent = SENT.lock().unwrap();
+    if sent
+        .get(id)
+        .is_some_and(|at| at.elapsed() < EXPIRED_INTERVAL)
+    {
+        return;
+    }
+    // A notice that was not queued must not silence the next one.
+    if send(p, id, "not_started", "expired", None, false) {
+        sent.insert(id.to_owned(), Instant::now());
+    }
+}
+
+/// Queues a notice that a backfill stopped before confirming its next run.
+/// Callers skip requested stops and runs that already started, which alert on their own.
+pub fn backfill_stopped(p: &Project, id: &str) {
+    send(p, id, "not_started", "backfill_stopped", None, false);
 }
 
 fn target(config: &Config) -> String {

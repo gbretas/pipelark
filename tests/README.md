@@ -188,3 +188,11 @@ revert and rejection of a missing commit. All remotes are local.
 docker run --rm --network none -i --entrypoint python pipelark:executor -B - "$(cat deploy/ecs/studio.yaml)" --git < tests/stress_roles.py
 python3 -I -B -S tests/stress_alerts.py
 ```
+
+## Scheduler outage
+
+Run `cargo build --locked` then `python3 -B -S tests/stress_schedule_outage.py`.
+A local relay stalls one executor while a healthy pipeline shares the only slot.
+Both the combined and split controllers must keep the healthy pipeline moving,
+respect retry delays and recover the blocked minute without duplicate effects.
+The relay does not use real SSH credentials or contact external hosts.

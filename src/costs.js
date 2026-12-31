@@ -1,9 +1,12 @@
 // Runs inside the Studio module and uses its element, details and duration helpers.
 function renderCosts(container, result) {
   const { measured, estimated } = result;
-  const time = ms => ms == null ? null : duration(Math.round(ms));
-  const money = value => value == null ? null : '≈ ' + value.toLocaleString(undefined, { maximumSignificantDigits:5 });
-  const percent = value => value == null ? '' : ' · ' + value.toFixed(1) + '%';
+  const time = ms => ms == null ? null : ms < 3600000 ? duration(Math.round(ms))
+    : Math.floor(ms / 3600000) + 'h ' + Math.floor(ms % 3600000 / 60000) + 'm';
+  const money = (value, digits = 3) => value == null ? null
+    : '≈ ' + value.toLocaleString(undefined, { maximumSignificantDigits:digits });
+  const percent = (value, whole) => value == null ? '' : ' · ' + value.toFixed(1) + '% of ' + whole;
+  const plural = (count, unit) => count.toLocaleString() + ' ' + unit + (count === 1 ? '' : 's');
   const title = text => container.append(element('h3', 'eyebrow', text));
   const fields = values => {
     const list = element('dl');
@@ -26,9 +29,10 @@ function renderCosts(container, result) {
   const usage = measured.worker_usage;
   title('Measured');
   fields({
-    'Total run time':time(measured.duration.total_ms),
+    'Total run time':measured.duration.total_ms == null ? null : time(measured.duration.total_ms) + ' · ' +
+      measured.duration.samples + '/' + result.runs + ' runs measured',
     'Mean run time':time(measured.duration.mean_ms),
-    'Failed-run time':time(measured.failed_ms) + percent(measured.failed_pct),
+    'Failed-run time':time(measured.failed_ms) + percent(measured.failed_pct, 'run time'),
     'Cancelled-run time':time(measured.cancelled_ms),
     'Extra block attempts':measured.extra_attempts ? 'At least ' + measured.extra_attempts : null,
     'Worker CPU':usage.cpu.total_ms == null ? null : time(usage.cpu.total_ms) + ' · ' + usage.cpu.samples + '/' + result.runs + ' runs',
@@ -39,13 +43,21 @@ function renderCosts(container, result) {
   title('Estimated');
   const projection = estimated?.projection_30d;
   if (estimated) {
+    container.append(element('p', 'muted', 'Run time × your rate of ' +
+      estimated.hourly_rate.toLocaleString(undefined, { maximumSignificantDigits:15 }) +
+      ' per hour, in the same currency. This is not a bill.'));
     fields({
-      'Visible runs':money(estimated.total),
-      'Mean run':money(estimated.mean_run),
+      'All measured runs':money(estimated.total),
+      'Mean run, any result':money(estimated.mean_run),
       'Failed runs':money(estimated.failed_runs),
       'Cancelled runs':money(estimated.cancelled_runs),
-      '30 days at this pace':money(projection?.cost)
+      '30 days at this pace':projection ? money(projection.cost, 2) + ' · about ' +
+        plural(Math.round(projection.runs), 'run') + ', projected from ' + projection.sample_runs +
+        ' over ' + plural(Number(projection.span_days.toFixed(1)), 'day')
+        : 'Needs three measured runs spanning one day'
     });
+  } else if (!measured.duration.samples) {
+    container.append(element('p', 'muted', 'These runs have no recorded duration, so their cost cannot be estimated.'));
   } else {
     container.append(element('p', 'muted', 'Enter an hourly rate and run the report again to estimate cost.'));
   }
@@ -61,12 +73,16 @@ function renderCosts(container, result) {
   const compare = () => {
     const limit = budget.valueAsNumber;
     const valid = Number.isFinite(limit) && limit >= 0;
-    const over = valid && projection?.cost != null && projection.cost > limit;
-    status.className = over ? 'notice warn' : 'muted';
+    const cost = projection?.cost;
+    const over = valid && cost != null && cost > limit;
+    // The projection is too rough to call a gap under 5%.
+    const near = valid && cost != null && Math.abs(cost - limit) < limit * .05;
+    status.className = over || near ? 'notice warn' : 'muted';
     status.textContent = !valid ? ''
-      : projection?.cost == null ? 'Comparison needs an hourly rate and three measured runs spanning one day.'
-        : over ? 'Projected over budget by ' + money(projection.cost - limit)
-          : 'Projected within budget · ' + money(limit - projection.cost) + ' left';
+      : cost == null ? 'Comparison needs an hourly rate and three measured runs spanning one day.'
+        : near ? 'Projected close to budget. The difference is under 5%, too small to call.'
+          : over ? 'Projected over budget by ' + money(cost - limit, 2)
+            : 'Projected within budget · ' + money(limit - cost, 2) + ' left';
     return valid;
   };
   budget.oninput = () => {
@@ -79,6 +95,7 @@ function renderCosts(container, result) {
   compare();
   label.append(budget);
   container.append(label, status);
+  lines('Suggestions', result.suggestions);
 
   if (result.stages.length) {
     title('Stages by recorded time');
@@ -86,10 +103,11 @@ function renderCosts(container, result) {
     for (const [index, stage] of result.stages.entries()) {
       const cost = money(stage.estimated_cost);
       list.append(element('dt', '', (index + 1) + '. ' + stage.block),
-        element('dd', '', (time(stage.total_ms) ?? '—') + percent(stage.share_pct) + (cost ? ' · ' + cost : '')));
+        element('dd', '', (time(stage.total_ms) ?? '—') + percent(stage.share_pct, 'stage time') + (cost ? ' · ' + cost : '') +
+          ' · ' + plural(stage.samples, 'sample') + (stage.mean_ms == null ? '' : ', mean ' + time(stage.mean_ms)) +
+          (stage.failed_runs ? ' · last block in ' + plural(stage.failed_runs, 'failed run') : '')));
     }
     container.append(list);
   }
-  lines('Suggestions', result.suggestions);
   lines('Limitations', result.limitations);
 }

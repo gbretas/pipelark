@@ -18,9 +18,24 @@ cd my-pipelines
 pipelark dev
 ```
 
-Open [Pipe Studio](http://127.0.0.1:7788) to create the first pipeline
-when ready. Without `--empty`, the CLI creates the demo below. Both forms
-require a new directory and leave existing projects untouched.
+Without `--empty`, the CLI creates the demo below. Both forms require a new
+directory inside an existing folder and leave existing projects untouched.
+After either form, the CLI prints the next commands with the full project
+path, so you can paste them into any terminal.
+
+Leave Studio running and create the first pipeline from a second terminal,
+or choose **Create pipeline** in [Pipe Studio](http://127.0.0.1:7788):
+
+```sh
+cd my-pipelines
+pipelark studio pipelines.create orders
+pipelark pipelines plan orders
+```
+
+This adds `pipelines/orders/metadata.yaml` and a Python starter block in
+`data_loaders/load_orders.py`. It does not run or schedule anything.
+`pipelines.create` works on local projects only. With `PIPELARK_GIT_BRANCH`
+set, [create the pipeline in Studio](git-create.md) instead.
 
 The empty project contains `metadata.yaml`, a root `.gitignore` and a
 comment-only `pipelines/.gitignore`. Commit all three so Git preserves the

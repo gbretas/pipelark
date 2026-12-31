@@ -234,8 +234,30 @@ function setupBackfill() {
       }
     });
 
-    function showBatch(batch) {
+    const retryDue = batch => batch.retry_at * 1000 <= Date.now();
+    const explain = text => remoteFailures('').find(([known]) => text.includes(known));
+
+    // Selects only the gaps this batch left. Other gaps and unverified minutes stay a manual choice.
+    const previewRemaining = async minutes => {
+      await work('Checking the remaining minutes…', async () => {
+        results.hidden = true;
+        const range = {from:Math.min(...minutes), to:Math.max(...minutes)};
+        from.value = iso(range.from).slice(0, 16);
+        to.value = iso(range.to).slice(0, 16);
+        const found = await send(range);
+        const open = found.selected.filter(minute => minutes.includes(minute));
+        show(open.length === found.selected.length ? found : await send({...range, minutes:open}));
+        say(open.length + ' of ' + minutes.length + ' remaining minutes selected. No run was started.' +
+          (open.length < minutes.length ? ' Check the status of the others below.' : ''));
+      });
+      // The message and the preview are above the batch list.
+      heading.focus();
+    };
+
+    function showBatch(batch, _, all) {
       const id = batch.batch, running = batch.state === 'running';
+      const stopped = batch.stop_requested || stopping.has(id);
+      const retrying = running && !stopped && Number.isFinite(batch.retry_at);
       const item = element('details'), line = element('summary'), state = element('span', 'status');
       item.dataset.batch = id;
       item.open = expanded.get(id) ?? running;
@@ -243,10 +265,18 @@ function setupBackfill() {
       badge(state, batch.state);
       const done = batch.minutes.filter(minute => minute.state === 'completed').length;
       line.append(state, ' · ' + done + ' of ' + batch.minutes.length + ' completed · started ' +
-        iso(Math.floor(batch.started_ms / 60000)));
+        iso(Math.floor(batch.started_ms / 60000)) + (retrying ? ' · waiting to retry' : ''));
       item.append(line);
+      if (!retrying && running && !stopped && batch.retry_reason) {
+        item.append(element('p', 'notice', readable(batch.retry_reason)));
+      } else if (retrying) {
+        const reason = batch.retry_reason || '', known = explain(reason);
+        const next = retryDue(batch) ? 'The next try is due.'
+          : 'Next try at ' + new Date(batch.retry_at * 1000).toLocaleTimeString([], {timeZoneName:'short'}) + '.';
+        item.append(element('p', 'notice warn',
+          [known?.[1] ?? readable(reason), next, known?.[2]].filter(Boolean).join(' ')));
+      }
       if (running) {
-        const stopped = batch.stop_requested || stopping.has(id);
         const stop = element('button', 'danger', stopped ? 'Stop requested' : 'Stop batch');
         stop.type = 'button';
         stop.disabled = stopped;
@@ -257,7 +287,24 @@ function setupBackfill() {
       if (batch.accept_current_data && batch.current_data_blocks?.length) {
         item.append(element('p', 'notice warn', 'Current data risk accepted for ' + batch.current_data_blocks.join(', ')));
       }
-      if (batch.reason) item.append(element('p', '', readable(batch.reason)));
+      if (batch.reason) {
+        item.append(element('p', '', readable(batch.reason)));
+        const known = explain(batch.reason);
+        if (known) item.append(element('p', 'muted', known[2]));
+      }
+      if (!running) {
+        // A later batch may already have started some of them.
+        const tried = new Set(all.flatMap(other => other.minutes)
+          .filter(minute => minute.state !== 'not_started').map(minute => minute.scheduled_minute));
+        const left = batch.minutes.map(minute => minute.scheduled_minute).filter(minute => !tried.has(minute));
+        if (left.length) {
+          const resume = element('button', '', 'Preview ' + left.length + ' remaining');
+          resume.type = 'button';
+          resume.title = 'Check which minutes are still open. This starts nothing.';
+          resume.onclick = () => previewRemaining(left);
+          item.append(resume);
+        }
+      }
       const list = element('ul');
       list.append(...batch.minutes.map(minute => element('li', 'mono',
         [iso(minute.scheduled_minute), minute.state.replaceAll('_', ' '), minute.partition].filter(Boolean).join(' · '))));
@@ -274,7 +321,7 @@ function setupBackfill() {
       try {
         const result = await api('/api/backfill/' + segment(pipeline));
         active = result.active;
-        const next = JSON.stringify([result.batches, [...stopping]]);
+        const next = JSON.stringify([result.batches, result.batches.map(retryDue), [...stopping]]);
         if (next === shown) return;
         const focused = batches.contains(document.activeElement) && document.activeElement;
         const id = focused && focused.closest('details')?.dataset.batch;

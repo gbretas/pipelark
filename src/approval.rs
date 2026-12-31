@@ -146,6 +146,62 @@ fn stop_target(args: &Value) -> Result<(&str, &str)> {
     Ok((id, batch))
 }
 
+/// Refuses settings that `schedules.set` would reject as stale, using the same read as `schedules.get`.
+async fn check_schedule(
+    project: &Project,
+    runs: &crate::runs::Runs,
+    access: Option<&Access>,
+    args: &Value,
+) -> Result<()> {
+    let id = args["pipeline"].as_str().context("Expected pipeline")?;
+    let input = &args["input"];
+    ensure!(
+        *args == json!({"action": "schedules.set", "pipeline": id, "input": input}),
+        "Use only action, pipeline and input to change a schedule"
+    );
+    let parsed: crate::schedule::Schedule = serde_json::from_value(input.clone())
+        .map_err(|e| anyhow::anyhow!("Invalid schedule settings: {e}"))?;
+    let wanted = json!(parsed);
+    let report = operations::call(
+        (project.clone(), runs.clone()),
+        access.cloned().map(axum::Extension),
+        json!({"action": "schedules.get", "pipeline": id}),
+        true,
+    )
+    .await?;
+    let (current, queue) = (&report["settings"], &report["queue"]);
+    ensure!(
+        wanted["revision"] == current["revision"],
+        "Schedule revision is {}, not {}. If this change was already approved, check whether it ran. Otherwise read schedules.get and propose it again",
+        current["revision"],
+        wanted["revision"]
+    );
+    let release = &input["acknowledge_minute"];
+    ensure!(
+        release.is_null() || *release == queue["review_minute"],
+        "Minute {release} is not awaiting review. Read schedules.get and review the current scheduled start"
+    );
+    // Other edits keep the queue, so schedules.set ignores expected_pending for them.
+    let set = |value: &Value| -> BTreeSet<String> {
+        let items = value.as_array().into_iter().flatten();
+        items.map(Value::to_string).collect()
+    };
+    let clears = wanted["enabled"] != true
+        || current["enabled"] != true
+        || ["calendar", "parameters"]
+            .iter()
+            .any(|k| wanted[*k] != current[*k])
+        || ["times", "days"]
+            .iter()
+            .any(|k| set(&wanted[*k]) != set(&current[*k]));
+    let expected = &input["expected_pending"];
+    ensure!(
+        expected.is_null() || !(clears || !release.is_null()) || *expected == queue["pending"],
+        "Queued starts changed. Read schedules.get, review queue.pending and propose the change again"
+    );
+    Ok(())
+}
+
 fn selected_minutes(args: &Value) -> Option<BTreeSet<i64>> {
     let minutes = args["input"]["minutes"].as_array()?;
     minutes.iter().map(Value::as_i64).collect()
@@ -205,6 +261,9 @@ pub async fn gate(
     if action == "backfills.stop" {
         let (id, batch) = stop_target(args)?;
         crate::backfill::validate_stop(id, batch)?;
+    }
+    if action == "schedules.set" {
+        check_schedule(project, runs.context("Missing Studio")?, access, args).await?;
     }
     let (risk_blocks, revision) = if action == "backfills.run" {
         let id = args["pipeline"].as_str().context("Expected pipeline")?;

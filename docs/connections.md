@@ -317,6 +317,34 @@ in seconds up to 31,536,000. A read timeout can leave a query running on the
 server. For either driver, leave room in `PIPELARK_BLOCK_LIMIT` for DNS,
 connection setup, results and cleanup.
 
+## Diagnose a failed block
+
+SQLite, PostgreSQL and MySQL failures name the driver's error type and how
+far the block got. PostgreSQL and MySQL add the error code when the driver
+supplies one. Driver messages, SQL, values and hostnames stay out of the output.
+
+```text
+postgresql block failed (QueryCanceled). SQLSTATE 57014. Failed before the worker requested a commit. Check SQL, parameters and time limits.
+```
+
+| Output | What it means for a retry |
+| --- | --- |
+| `this block sent no SQL` | The session never opened. This block changed nothing. Earlier blocks may have committed. |
+| `Failed before the worker requested a commit` | A transactional write should roll back. DDL, nontransactional MySQL tables and SQL that commits by itself can still leave changes. |
+| `The commit outcome is unknown` | The write may have committed. Check the database first. |
+
+Common codes in long jobs:
+
+| PostgreSQL | MySQL | Next step |
+| --- | --- | --- |
+| `57014` | `3024` | The statement was canceled or hit a server time limit. Reduce the work per block or raise that limit. |
+| `55P03` | `1205` | A lock wait expired. Find the blocking transaction. |
+| `40P01` | `1213` | The database chose this transaction as a deadlock victim. |
+| `57P01`, `57P05` | `2006`, `2013`, `4031` | The session ended. With `reuse`, a long gap between blocks can exceed the server's idle timeout, so turn `reuse` off for that alias. `2013` can also mean that `read_timeout` expired while the statement keeps running on the server. |
+
+The worker never retries SQL, whatever the code. A PostgreSQL connection
+dropped by the network can have no SQLSTATE.
+
 ## Bind values
 
 In `pipelines/<pipeline>/metadata.yaml`, set the [block language](languages.md)

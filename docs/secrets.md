@@ -102,6 +102,10 @@ containing the encrypted JSON map of names to values.
    the same entry, the last successful write wins. Readers see a complete
    version without taking the lock. Use this writer for all updates since
    the lock is advisory.
+
+   Run `put` with the same UID as the runtime. Each update replaces the
+   vault with a mode `0600` file owned by the user who ran it, so rotating
+   as root leaves a worker with UID 1000 unable to read the vault.
 3. Pass both absolute paths to Pipelark and map the entry to a variable.
    Mount the key and vault read-only for the runtime.
 
@@ -130,6 +134,30 @@ containing the encrypted JSON map of names to values.
 - [Trusted code](../SECURITY.md) and subprocesses can read the environment.
   A process with the same file access or IAM role can also query the source.
   Isolate workloads with different access requirements.
+
+## Fix a reference that does not load
+
+A failed reference stops startup before any block runs. The error names the
+variable and, for the causes below, the reason. It never includes the path,
+secret identifier, value or provider message.
+
+| Reason after `Cannot load secret for NAME` | Fix |
+| --- | --- |
+| `file not found` | Use the path inside the worker or container and check the mount. For a vault entry, also check the key path. |
+| `the runtime user cannot read the file` | Grant read access to the user that runs the worker. Check vault ownership after a rotation. |
+| `the file must contain non-empty UTF-8 text` | Rewrite the file. Replace it atomically when rotating so a new run cannot read a partial value. |
+| `AWS secret not found` | Check the name or ARN, `region` and account. Use the complete ARN across accounts. |
+| `AWS denied access` | Grant `secretsmanager:GetSecretValue`, plus `kms:Decrypt` for a customer-managed key. |
+| `json_key is not a field` | Match the top-level field name exactly, including after a rotation that changes the JSON. |
+| `entry not found in the vault` | Add the entry with `put` or correct its name in the map. |
+
+`NAME is already set` means the process already has that variable. Remove
+one of the two sources. An error with no reason is an unrecognized failure.
+For AWS, test the same identity with the AWS CLI. For the vault, check that
+the key file is the one that encrypted it.
+
+To rotate, update the source first, start a new run and confirm it succeeds,
+then revoke the old credential. Runs already in progress keep the old value.
 
 ## Reproduce the offline stress rounds
 

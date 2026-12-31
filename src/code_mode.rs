@@ -100,7 +100,7 @@ fn actions() -> Vec<&'static str> {
         "runs.status requires pipeline",
         "edges.get requires pipeline and returns dependencies, revision and version",
         "backfills.stop requires pipeline and input {batch}. Stops after the current run.",
-        "backfills.get requires pipeline and returns recent batches. stop_requested is true while a running batch waits to stop after its current run. Do not send backfills.stop again.",
+        "backfills.get requires pipeline and returns recent batches. retry_reason explains a wait. retry_at is Unix seconds or null when waiting for capacity. stop_requested is true while a running batch waits to stop after its current run. Do not send backfills.stop again.",
         "backfills.run requires pipeline and input {from,to,minutes?,confirm?,accept_current_data?}. Preview first. Confirmation can write externally.",
         "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
         "runs.stop requires pipeline and exact partition, does not undo writes",

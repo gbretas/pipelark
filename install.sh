@@ -15,10 +15,42 @@ for tool in cargo rustc cc; do
         fail "Missing $tool on PATH. See docs/install.md for prerequisites."
 done
 
+# File locking in std needs Rust 1.89. Ubuntu 24.04 packages 1.75.
+rust=$(rustc --version)
+minor=${rust#rustc 1.}
+minor=${minor%%.*}
+case "$minor" in
+    ""|*[!0-9]*) ;;
+    *) [ "$minor" -ge 89 ] ||
+        fail "Pipelark needs Rust 1.89 or later, found $rust. See docs/install.md for prerequisites." ;;
+esac
+
+binary=target/release/pipelark
+build() {
+    previous=
+    if [ -x "$binary" ]; then
+        version=$(sed -n '/^version = /{s/.*"\(.*\)".*/\1/p;q;}' Cargo.toml)
+        previous=$("$binary" --version 2>/dev/null </dev/null) || previous=
+        previous=${previous#pipelark }
+        case "$previous" in
+            ""|*[!0-9A-Za-z.-]*) previous=unknown ;;
+        esac
+        if [ "$previous" = "$version" ]; then
+            previous=
+        else
+            cp -p "$binary" "$binary-$previous"
+        fi
+    fi
+    cargo build --release --locked --target-dir target
+    if [ -n "$previous" ]; then
+        printf 'Kept the previous binary for rollback: %s/%s-%s\n' "$PWD" "$binary" "$previous"
+    fi
+}
+
 case "$*" in
     ""|--native)
-        cargo build --release --locked --target-dir target
-        printf 'Pipe Studio, CLI and MCP Code Mode: %s/target/release/pipelark\n' "$PWD"
+        build
+        printf 'Pipe Studio, CLI and MCP Code Mode: %s/%s\n' "$PWD" "$binary"
         exit 0
         ;;
     --compat) ;;
@@ -46,7 +78,7 @@ else
 fi
 uv pip install --no-config --python "$venv/bin/python" -r requirements.txt
 
-cargo build --release --locked --target-dir target
+build
 
 mkdir -p .local/bin
 cat > "$wrapper" <<'WRAPPER'

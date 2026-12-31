@@ -21,6 +21,10 @@ project dependencies, Git or the optional PostgreSQL client. The binaries
 are unsigned. For unattended installs, pin the reviewed installer in your
 image. The release page also provides individual archives and checksums.
 
+The installer replaces the existing executable without keeping a copy. Before
+an upgrade, save the current one under its version, for example
+`cp -p ~/.local/bin/pipelark ~/.local/bin/pipelark-0.1.0-beta.13`.
+
 Linux archives target Ubuntu 24.04. They may require a newer glibc than
 your distribution provides. For example, the Ubuntu ARM64 build of Beta 8
 required GLIBC_2.39 and could not run on Debian Bookworm. Use the
@@ -35,6 +39,7 @@ These steps apply once you have a Beta 14 build. The commands above install Beta
    cancels both. Pause schedules, let active runs finish and reconcile uncertain
    writes. Back up the project revision, history and the entire schedule
    directory, including hidden files. Keep the prior binaries or images available.
+   A source update [keeps the previous binary](#install-or-update).
 2. Leave `PIPELARK_QUALITY` unset while replacing binaries. Upgrade remote
    workers first, then every controller and scheduler. Confirm the versions.
 3. To enable [quality rules](quality.md), keep schedules paused and set the
@@ -63,15 +68,23 @@ To roll back:
    reconcile uncertain writes. Confirm the saved queues no longer contain
    `preflight_error` or `retry_at` before switching back. Beta 13 rejects
    those fields. Use Beta 14 to pause affected schedules before rollback.
-2. Turn off `PIPELARK_MCP_OPERATE`, `PIPELARK_MCP_WRITE` and
+2. If you use [alerts](alerts.md), keep Beta 14 running until the delivery queue
+   is empty. Beta 13 cannot send the scheduling and backfill notices added in
+   Beta 14. It spends their five attempts and leaves them in the queue, where
+   they count toward the 1,000 alert limit. Run `pipelark studio alerts.get`
+   and wait for `queue.pending` to reach 0. This can take about 25 minutes per
+   alert if the provider keeps failing. Then review `queue.exhausted` and either
+   retry each entry or [clear it](alerts.md#delivery-and-recovery). With team
+   access, inspect the private `*.alerts.json` file instead.
+3. Turn off `PIPELARK_MCP_OPERATE`, `PIPELARK_MCP_WRITE` and
    `PIPELARK_MCP_ADMIN` if you rely on [approval](approval.md). Beta 13 ignores
    `PIPELARK_MCP_APPROVAL` and would run those changes without review.
-3. Remove `PIPELARK_QUALITY` from both sides, then restore controllers before
+4. Remove `PIPELARK_QUALITY` from both sides, then restore controllers before
    workers. Beta 13 ignores these rules, so keep schedules that depend on them
    paused. It also stops writing the [audit trail](audit.md).
-4. Keep the `.pipelark-backfill-*` files. Beta 13 does not read them, but
+5. Keep the `.pipelark-backfill-*` files. Beta 13 does not read them, but
    Beta 14 needs them to avoid repeating minutes after a later upgrade.
-5. Do not resume [checkpoints with Parquet outputs](checkpoints.md) on Beta 13.
+6. Do not resume [checkpoints with Parquet outputs](checkpoints.md) on Beta 13.
    It rejects them. Verify the destination, then resume a single scheduler.
 
 ## Upgrading to Beta 13
@@ -175,11 +188,17 @@ policy path and Git branch require an operator restart.
 ## Build from source
 
 Use a trusted clone of Pipelark and keep your Mage project outside it. Install
-a stable Rust toolchain (`cargo` and `rustc`), a C toolchain (`cc`) and
+Rust 1.89 or later (`cargo` and `rustc`), a C toolchain (`cc`) and
 Python 3.11 with any packages imported by your blocks.
 On macOS, the Xcode Command Line Tools provide `cc`. On Linux, use your
 distribution's build tools. You also need Git to clone the repository or
 sync a project. The first install needs network access.
+
+On Ubuntu, `sudo apt-get install build-essential git` provides the C toolchain
+and Git. Ubuntu 24.04 packages Rust 1.75, which cannot build Pipelark, so
+install Rust with [rustup](https://rustup.rs) and open a new shell. Its
+`python3` is 3.12. Create a Python 3.11 environment for your blocks and set
+`PIPELARK_PYTHON` to its absolute path before starting Pipelark.
 
 ## Install or update
 
@@ -190,6 +209,17 @@ Run this command from the root of the Pipelark clone as your regular user.
 ```
 
 The script builds `target/release/pipelark` with `cargo build --release --locked`.
+
+To update, stop processes that use this binary, update the clone and run the
+script again. When the version changes, the script first copies the old binary
+to `target/release/pipelark-<version>` and prints its path. Rebuilding the same
+version keeps no copy, and `cargo clean` removes saved ones.
+
+To return to the saved version, complete the rollback steps for your release
+above, then start that file directly. Do not copy it over
+`target/release/pipelark`. Cargo can treat the replaced file as current and
+skip the next rebuild. For the compatibility installation, check out the prior
+release and run `./install.sh --compat` again so Python packages match.
 
 Run `target/release/pipelark local` to open Pipe Studio on
 [127.0.0.1:7788](http://127.0.0.1:7788). It creates a separate workspace

@@ -17,6 +17,23 @@ from urllib.parse import urlencode
 
 
 TIMEOUT = 5
+# States without a confirmed run: label and next step.
+NOT_STARTED = {
+    "preflight": (
+        "scheduled run waiting",
+        "Preflight check failed before start. Review the schedule queue in Pipe Studio.",
+    ),
+    "expired": (
+        "scheduled run expired",
+        "It left the queue without starting. More may have expired since."
+        " Fix the cause, then preview a backfill in Pipe Studio.",
+    ),
+    "backfill_stopped": (
+        "backfill stopped",
+        "The next run was not confirmed. Check the reason under Backfill in Pipe Studio"
+        " before starting the remaining minutes.",
+    ),
+}
 
 
 def secret(name):
@@ -98,20 +115,20 @@ def send_sms(config, _subject, body):
 
 def deliver(event):
     state, seconds = event["state"], event["stall_seconds"]
-    if state not in ("failed", "stalled", "unknown", "cancelled", "preflight"):
+    if state not in ("failed", "stalled", "unknown", "cancelled", *NOT_STARTED):
         raise ValueError
     if type(seconds) is not int or not 1 <= seconds <= 604800:
         raise ValueError
     pipeline, partition, block = event["pipeline"], event["partition"], event.get("block")
     if not re.fullmatch(r"[\w-]+", pipeline) or not re.fullmatch(r"[\w-]+", partition):
         raise ValueError
-    label = "scheduled run waiting" if state == "preflight" else state
+    label, next_step = NOT_STARTED.get(state, (state, None))
     subject = f"Pipelark {label} - {pipeline}"
     body = subject
     if state == "stalled":
         body += f" (no progress for {seconds}s)"
-    if state == "preflight":
-        body += " - Preflight check failed before start. Review the schedule queue in Pipe Studio."
+    if next_step:
+        body += f" - {next_step}"
     else:
         body += f" - run {partition}"
     if event.get('quality_failed') is True:

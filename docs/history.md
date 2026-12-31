@@ -119,5 +119,24 @@ Set the same `PIPELARK_PG_HISTORY_MAX_EVENTS` on each writer, for example `10000
 After each insert, Pipelark keeps the newest IDs for the current
 `PIPELARK_PROJECT_ID` (the canonical project path by default). The first
 write can permanently remove older rows, including those from other writers
-using that key. The insert commits before cleanup, so a timeout or a permission
-error can leave extra rows until a later write succeeds.
+using that key.
+
+Cleanup runs on a second connection after the insert commits, with its own
+seven-second deadline. If it fails, the event stays confirmed and scheduled
+runs continue. Stderr shows `Older PostgreSQL history was not pruned` and
+extra rows remain until a later cleanup succeeds. Check the `DELETE` grant
+first if the message repeats.
+
+## Diagnose PostgreSQL history errors
+
+Messages omit the `psql` output because it can name private hosts.
+
+| Message | Check |
+| --- | --- |
+| `PostgreSQL connection failed or was lost` | The libpq service, password file, network and server availability. |
+| `PostgreSQL rejected the history operation` | [events.sql](../deploy/events.sql), grants, locks, the three-second statement limit and whether the server is a read-only replica. |
+| `PostgreSQL history operation timed out after 7s` | Server load and network stalls. |
+
+After a lost connection or timeout on a write, the event may already be
+stored. Look for its partition in history before releasing a held minute.
+Pipelark never repeats the insert, which could duplicate the event.

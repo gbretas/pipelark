@@ -44,6 +44,26 @@ rejected value.
 Declarations describe the pipeline for this report only. They do not change
 execution or grant database access. Keep credentials out of names.
 
+## Decide whether to publish
+
+In Studio, open the block you are changing and select **Lineage**. The report
+starts from that block. To check a table or column instead, choose it from the
+list at the top.
+
+1. Read the count of blocks, tables and derived columns to review. A warning
+   names blocks on the path without declarations. Their tables are unknown,
+   so the count can be too low.
+2. Check why each item is listed, such as `After orders` or
+   `Reads raw.orders (id, amount)`. Each block also shows its kind. Check data
+   exporters first, since they usually write to external destinations. A
+   filter appears when there are more than eight items.
+3. Select an item to trace its own impact. Use **Back to** to return.
+4. Use **Open in editor** to read a traced block. Studio asks before it
+   discards unsaved changes.
+
+The report uses metadata from the active revision. It does not read the code
+in your editor, so it cannot tell whether your edit changes a column.
+
 ## Read the impact
 
 Each entry in `blocks`, `tables` and `columns` has an `impact` object. It

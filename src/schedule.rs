@@ -13,7 +13,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     env, fs,
     io::Write,
     path::PathBuf,
@@ -30,6 +30,7 @@ const PER_PIPELINE: usize = 24;
 const MAX_PENDING: usize = 1024;
 const TICK: Duration = Duration::from_secs(5);
 // A slow worker delays the next pipeline by this long, never by the whole SSH timeout.
+// After losing a slot, it may also use the time its last successful check took.
 const HEDGE: Duration = Duration::from_secs(2);
 const MAX_PREFLIGHTS: usize = 8;
 const MIN_BACKOFF: i64 = 30;
@@ -415,6 +416,38 @@ impl Store {
             .is_some_and(|s| s.queue.last_uncertain.is_some())
     }
 
+    /// True while a backfill of `id` should leave the next slot to a scheduled start.
+    /// Split roles must refresh the state with `transaction()` or `settings()` first.
+    /// Starts that cannot proceed never count: held, busy, failing their worker check,
+    /// or left behind by a scheduler that stopped scanning.
+    pub fn should_yield(&self, id: &str) -> bool {
+        let now = now_seconds() / 60;
+        let ready: Vec<String> = {
+            let state = self.state.lock().unwrap();
+            if state.unsaved {
+                return false;
+            }
+            state
+                .entries
+                .iter()
+                // Split roles have separate slots and only share the pipeline lock.
+                .filter(|(other, s)| {
+                    (!self.split || *other == id)
+                        && s.enabled
+                        && s.queue.last_uncertain.is_none()
+                        && s.queue.preflight_error.is_none()
+                        && s.queue.checked_through.is_some_and(|m| m >= now - 2)
+                        && s.queue
+                            .pending
+                            .front()
+                            .is_some_and(|&m| m <= now && m > now - WINDOW_MINUTES)
+                })
+                .map(|(other, _)| other.clone())
+                .collect()
+        };
+        ready.iter().any(|other| self.run_lock(other).is_ok())
+    }
+
     pub async fn finish(&self, id: &str, minute: i64) {
         let _guard = self.dispatch.lock().await;
         for _ in 0..20 {
@@ -471,7 +504,8 @@ impl Store {
         &self,
         runs: &Runs,
         tried: &HashMap<String, Instant>,
-        yielded: &[String],
+        yielded: &HashMap<String, Duration>,
+        expired: &mut BTreeSet<String>,
     ) -> Result<Option<(String, u64)>> {
         let _transaction = self.transaction()?;
         let seconds = now_seconds();
@@ -479,7 +513,7 @@ impl Store {
         let mut state = self.state.lock().unwrap();
         let mut available = MAX_PENDING;
         let mut changed = state.unsaved;
-        for s in state.entries.values_mut() {
+        for (id, s) in &mut state.entries {
             let q = &mut s.queue;
             while q
                 .pending
@@ -488,9 +522,12 @@ impl Store {
             {
                 q.pending.pop_front();
                 q.dropped += 1;
+                expired.insert(id.clone());
                 changed = true;
             }
-            if q.pending.is_empty() && q.retry_at.take().is_some() {
+            if q.pending.is_empty() && (q.retry_at.is_some() || q.preflight_error.is_some()) {
+                q.retry_at = None;
+                q.preflight_error = None;
                 changed = true;
             }
             available -= q.pending.len();
@@ -501,7 +538,11 @@ impl Store {
                 continue;
             }
             if s.queue.checked_through.is_none_or(|m| m < now) {
+                let dropped = s.queue.dropped;
                 s.scan(now, &mut available)?;
+                if s.queue.dropped > dropped {
+                    expired.insert(id.clone());
+                }
                 changed = true;
             }
             // Ignore a retry time left in the far future by a clock change.
@@ -514,11 +555,12 @@ impl Store {
                 && minute <= now
             {
                 ready.push((
-                    !yielded.contains(id),
+                    !yielded.contains_key(id),
                     s.queue.last_attempt_at,
                     minute,
                     id.clone(),
                     s.revision,
+                    s.queue.preflight_error.is_some(),
                 ));
             }
         }
@@ -527,10 +569,13 @@ impl Store {
         }
         ready.sort_unstable();
         // Another process may hold the run lock. Skip it before opening SSH.
+        // An open incident needs no slot to check whether its worker is back.
         Ok(ready
             .into_iter()
-            .find(|(_, _, _, id, _)| runs.can_start(id) && self.run_lock(id).is_ok())
-            .map(|(_, _, _, id, revision)| (id, revision)))
+            .find(|(_, _, _, id, _, incident)| {
+                (runs.can_start(id) || (*incident && !runs.active(id))) && self.run_lock(id).is_ok()
+            })
+            .map(|(_, _, _, id, revision, _)| (id, revision)))
     }
 
     // The other controller holds the transaction briefly. Do not waste a preflight on that.
@@ -585,6 +630,24 @@ impl Store {
             return Err(error);
         }
         Ok(opened)
+    }
+
+    // The worker answered but no slot was free. Close the incident so backfills yield to it.
+    #[cfg(unix)]
+    async fn recovered(&self, id: &str, expected: u64) -> Result<()> {
+        let _guard = self.dispatch.lock().await;
+        let _transaction = self.wait_transaction().await?;
+        let mut state = self.state.lock().unwrap();
+        let Some(s) = state
+            .entries
+            .get_mut(id)
+            .filter(|s| s.revision == expected && s.queue.preflight_error.is_some())
+        else {
+            return Ok(());
+        };
+        s.queue.preflight_error = None;
+        s.queue.retry_at = None;
+        self.save(&mut state)
     }
 
     // Returns false when every run slot was taken during the preflight.
@@ -726,21 +789,33 @@ impl Store {
         };
         // Dropping the set on return also kills its SSH sessions.
         let mut preflights = tokio::task::JoinSet::new();
-        let mut active: HashMap<tokio::task::Id, (String, u64)> = HashMap::new();
+        let mut active: HashMap<tokio::task::Id, (String, u64, Instant)> = HashMap::new();
         let mut tried: HashMap<String, Instant> = HashMap::new();
-        // Ready pipelines that lost the slot go first and alone, so faster ones cannot starve them.
-        let mut yielded: Vec<String> = Vec::new();
+        // Ready pipelines that lost the slot go first. Others wait for them, but only for as
+        // long as the last successful check took, in case the worker fails now.
+        let mut yielded: HashMap<String, Duration> = HashMap::new();
+        // Kept until the drop is on disk, even if a save fails in between.
+        let mut expired = BTreeSet::new();
         while self.check_leader().is_ok() {
-            tried.retain(|id, at| at.elapsed() < TICK || active.values().any(|(a, _)| a == id));
-            let mut pause = TICK;
-            match self.next(&runs, &tried, &yielded) {
+            tried.retain(|id, at| at.elapsed() < TICK || active.values().any(|(a, _, _)| a == id));
+            let turn = active
+                .values()
+                .any(|(a, _, since)| yielded.get(a).is_some_and(|limit| since.elapsed() < *limit));
+            let mut pause = if turn { HEDGE } else { TICK };
+            let next = self.next(&runs, &tried, &yielded, &mut expired);
+            if next.is_ok() {
+                for id in std::mem::take(&mut expired) {
+                    crate::alerts::expired(&project, &id);
+                    eprintln!("Scheduled starts dropped for {id}. Recover them with a backfill");
+                }
+            }
+            match next {
                 Ok(Some((id, revision)))
-                    if active.len() < MAX_PREFLIGHTS
-                        && !active.values().any(|(a, _)| yielded.contains(a)) =>
+                    if active.len() < MAX_PREFLIGHTS && (!turn || yielded.contains_key(&id)) =>
                 {
                     let task = preflights.spawn(Self::preflight(project.clone(), id.clone()));
                     tried.insert(id.clone(), Instant::now());
-                    active.insert(task.id(), (id, revision));
+                    active.insert(task.id(), (id, revision, Instant::now()));
                     pause = HEDGE;
                 }
                 Ok(_) => {}
@@ -754,10 +829,11 @@ impl Store {
                 Ok(done) => done,
                 Err(error) => (error.id(), Err(error.into())),
             };
-            let Some((id, expected)) = active.remove(&task) else {
+            let Some((id, expected, since)) = active.remove(&task) else {
                 continue;
             };
-            yielded.retain(|y| *y != id);
+            let limit = since.elapsed() + HEDGE;
+            yielded.remove(&id);
             let revision = match result {
                 Ok(revision) => revision,
                 Err(error) => {
@@ -778,7 +854,12 @@ impl Store {
                 .await
             {
                 Ok(true) => {}
-                Ok(false) => yielded.push(id),
+                Ok(false) => {
+                    if let Err(error) = self.recovered(&id, expected).await {
+                        eprintln!("Cannot record recovery for {id}: {error}");
+                    }
+                    yielded.insert(id, limit);
+                }
                 Err(error) => eprintln!("Cannot dispatch scheduled start for {id}: {error}"),
             }
         }
@@ -952,11 +1033,12 @@ pub async fn settings(
         s.hold_on_failure = s.hold_on_failure.or(current.hold_on_failure);
         s.last = current.last;
         s.queue = current.queue;
+        // Saving without changes is how an operator asks for a check right after a repair.
+        s.queue.retry_at = None;
         if reset {
             s.queue.cancelled += s.queue.pending.len() as u64;
             s.queue.pending.clear();
             s.queue.preflight_error = None;
-            s.queue.retry_at = None;
             // Recover from a clock that ran far ahead. Smaller steps keep the replay guard.
             if s.last.is_some_and(|m| m > now + WINDOW_MINUTES) {
                 s.last = Some(now);

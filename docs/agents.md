@@ -36,6 +36,27 @@ permissions on the Studio server. The bridge uses its project, history
 and access policy. It never starts a local project or retries an operation
 if Studio becomes unavailable. Check run state before submitting again.
 
+## Fix a connection
+
+Tool errors arrive as results with `isError`. Connection errors use the
+HTTP status or a JSON-RPC error. Start with the message the client shows.
+
+| Symptom | Fix |
+| --- | --- |
+| `Cannot connect to Pipe Studio` from the bridge | Start Studio, or set `PIPELARK_STUDIO_PORT` in the client environment. Nothing was sent. |
+| 401 | Supply a current access token. The bridge reads it from `PIPELARK_TOKEN_FILE`. |
+| 403 on the HTTP endpoint | Use the exact URL shown by **Connect agent · MCP**. `localhost` and other host names are refused. With team access, also ask the operator to check your grants. |
+| 405 on `GET /mcp` | Expected. The endpoint answers POST only and offers no event stream. |
+| 415 or 400 | Send `Content-Type: application/json` and a protocol version listed in the error. |
+| `Unknown tool` | Call `search` or `execute`. Pass an action name such as `runs.active` as `action` to `execute`. |
+| `Studio operations are disabled` | Ask the operator about [Studio actions](#studio-actions). Reconnect after the server restarts. |
+
+The bridge says `Nothing was sent`, `Nothing ran` or `The action was not started`
+when repeating a request is safe after the fix. If it says `The operation may
+have run`, check `runs.active` and `runs.history` first. For edits and settings,
+read the current value before sending the change again. The bridge reports the
+status of a failed response and omits its body.
+
 ## Optional stdio client
 
 Run `./install.sh --native` from the checkout. Set `PIPELARK_PYTHON` to

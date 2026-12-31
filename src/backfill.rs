@@ -33,6 +33,9 @@ const RETRY: Duration = Duration::from_secs(5);
 const REMOTE_RETRIES: [u64; 6] = [5, 15, 30, 60, 120, 240];
 // The message check_worker() gives when the worker does not answer.
 const UNAVAILABLE: &str = "Remote worker unavailable";
+const SLOTS_BUSY: &str = "Waiting for a free run slot";
+const PIPELINE_BUSY: &str = "Waiting for another run of this pipeline to finish";
+const SCHEDULE_BUSY: &str = "Waiting for access to the schedule";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -71,8 +74,26 @@ struct Batch {
     current_data_blocks: Option<Vec<String>>,
     state: String,
     reason: Option<String>,
+    // Unix seconds of the next connection. Short waits for a slot only set the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_reason: Option<String>,
     started_ms: u64,
     finished_ms: Option<u64>,
+}
+
+impl Batch {
+    fn clear_retry(&mut self) {
+        self.retry_at = None;
+        self.retry_reason = None;
+    }
+}
+
+enum Start {
+    Accepted(String),
+    // Clients see this text, so it never comes from an error.
+    Wait(&'static str),
 }
 
 struct Slot {
@@ -448,6 +469,9 @@ struct Job {
 impl Job {
     fn record(&self, minute: i64, state: &str, partition: Option<&str>) -> Result<()> {
         update(&self.dir, &self.id, |ledger| {
+            if let Some(batch) = ledger.batches.iter_mut().find(|b| b.id == self.batch) {
+                batch.clear_retry();
+            }
             ledger.attempts.insert(
                 minute,
                 Attempt {
@@ -464,6 +488,32 @@ impl Job {
         update(&self.dir, &self.id, |ledger| {
             ledger.attempts.remove(&minute);
         })
+    }
+
+    fn record_wait(&self, retry_at: Option<i64>, reason: &str) -> Result<()> {
+        // Polling repeats the same wait every few seconds. Write only changes.
+        if load(&self.dir, &self.id)?.batches.iter().any(|b| {
+            b.id == self.batch
+                && b.retry_at == retry_at
+                && b.retry_reason.as_deref() == Some(reason)
+        }) {
+            return Ok(());
+        }
+        update(&self.dir, &self.id, |ledger| {
+            if let Some(batch) = ledger.batches.iter_mut().find(|b| b.id == self.batch) {
+                batch.retry_at = retry_at;
+                batch.retry_reason = Some(reason.to_owned());
+            }
+        })
+    }
+
+    // Call after refreshing the store, through check() or transaction().
+    fn blocked(&self, store: &crate::schedule::Store) -> Option<&'static str> {
+        if store.should_yield(&self.id) {
+            return Some("Waiting for a scheduled start to go first");
+        }
+        // Another process can own the run.
+        (store.held(&self.id) || store.run_lock(&self.id).is_err()).then_some(PIPELINE_BUSY)
     }
 
     fn check_stop(&self) -> Result<()> {
@@ -506,15 +556,21 @@ impl Job {
         Ok(plan)
     }
 
-    // Returns the partition, or None while the pipeline or a run slot is busy.
-    async fn start(&self, minute: i64) -> Result<Option<String>> {
+    async fn start(&self, minute: i64) -> Result<Start> {
         self.check_stop()?;
         let (runs, id) = (&self.runs, &self.id);
+        if runs.active(id) {
+            return Ok(Start::Wait(PIPELINE_BUSY));
+        }
         if !runs.can_start(id) {
-            return Ok(None);
+            return Ok(Start::Wait(SLOTS_BUSY));
         }
         let mut plan = self.check(minute).await?;
         let store = runs.schedule.as_ref().context("Missing schedule")?;
+        // Do not open SSH for a start that cannot be admitted.
+        if let Some(reason) = self.blocked(store) {
+            return Ok(Start::Wait(reason));
+        }
         // Connecting can take a while. Hold no run slot, and give up on a stop request.
         plan.revision.session = tokio::select! {
             session = plan.revision.project.prepare_remote(id) => session?,
@@ -524,15 +580,16 @@ impl Job {
             self.check(minute).await?;
         }
         let Ok(permit) = runs.reserve() else {
-            return Ok(None);
+            return Ok(Start::Wait(SLOTS_BUSY));
         };
         let guard = store.admission_guard().await;
+        self.project.verify_revision(&plan.revision).await?;
         // admit() leaves this check to its caller when it receives a scheduled minute.
         let Ok(transaction) = store.transaction() else {
-            return Ok(None);
+            return Ok(Start::Wait(SCHEDULE_BUSY));
         };
-        if store.held(id) {
-            return Ok(None);
+        if let Some(reason) = self.blocked(store) {
+            return Ok(Start::Wait(reason));
         }
         // Planning can take a while, so check again before reserving the minute.
         ensure!(
@@ -569,12 +626,12 @@ impl Job {
                     .as_str()
                     .context("Missing partition")?;
                 self.record(minute, "started", Some(partition))?;
-                Ok(Some(partition.to_owned()))
+                Ok(Start::Accepted(partition.to_owned()))
             }
             // These responses all precede the durable claim and the worker.
             StatusCode::CONFLICT => {
                 self.release(minute)?;
-                Ok(None)
+                Ok(Start::Wait(PIPELINE_BUSY))
             }
             StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => {
                 self.release(minute)?;
@@ -584,23 +641,32 @@ impl Job {
         }
     }
 
-    async fn deliver(&self, minute: i64) -> Result<()> {
+    // Retries until the minute starts. An error means that no run was confirmed.
+    async fn launch(&self, minute: i64) -> Result<String> {
         let mut delays = REMOTE_RETRIES.into_iter();
-        let partition = loop {
-            let delay = match self.start(minute).await {
-                Ok(Some(partition)) => break partition,
-                Ok(None) => RETRY,
+        loop {
+            let (delay, retry_at, reason) = match self.start(minute).await {
+                Ok(Start::Accepted(partition)) => return Ok(partition),
+                Ok(Start::Wait(reason)) => (RETRY, None, reason),
                 // Nothing was sent and the minute is still open.
                 Err(error) if error.to_string() == UNAVAILABLE => {
-                    Duration::from_secs(delays.next().ok_or(error)?)
+                    let seconds = delays.next().ok_or(error)?;
+                    let at = (runs::now() / 1000 + seconds) as i64;
+                    (Duration::from_secs(seconds), Some(at), UNAVAILABLE)
                 }
                 Err(error) => return Err(error),
             };
+            if let Err(error) = self.record_wait(retry_at, reason) {
+                eprintln!("Cannot record the wait of {}: {error:#}", self.batch);
+            }
             tokio::select! {
                 _ = tokio::time::sleep(delay) => (),
                 error = self.stopped() => return Err(error),
             }
-        };
+        }
+    }
+
+    async fn finish(&self, minute: i64, partition: &str) -> Result<()> {
         while self.runs.active(&self.id) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -612,11 +678,11 @@ impl Job {
             .and_then(|history| history["events"].as_array())
             .into_iter()
             .flatten()
-            .filter(|event| event["partition"] == partition.as_str())
+            .filter(|event| event["partition"] == partition)
             .filter_map(|event| event["state"].as_str())
             .find(|state| *state != "running")
             .unwrap_or("unconfirmed");
-        self.record(minute, state, Some(&partition))?;
+        self.record(minute, state, Some(partition))?;
         ensure!(
             state == "completed",
             "Partition {partition} ended as {state}. Check the destination"
@@ -626,8 +692,16 @@ impl Job {
 
     async fn run(self, minutes: BTreeSet<i64>) {
         let mut reason = None;
+        let mut launched = true;
         for minute in minutes {
-            if let Err(error) = self.deliver(minute).await {
+            let result = match self.launch(minute).await {
+                Ok(partition) => self.finish(minute, &partition).await,
+                Err(error) => {
+                    launched = false;
+                    Err(error)
+                }
+            };
+            if let Err(error) = result {
                 reason = Some(format!("Stopped at minute {minute}. {error:#}"));
                 break;
             }
@@ -644,14 +718,24 @@ impl Job {
                 }
                 .into();
                 batch.reason = reason;
+                batch.clear_retry();
                 batch.finished_ms = Some(runs::now());
             }
         });
         if let Err(error) = saved {
             eprintln!("Cannot record backfill {}: {error:#}", self.batch);
         }
+        let marker = stop_path(&self.dir, &self.id, &self.batch);
+        // Run alerts cannot cover this stop, because no run was confirmed.
+        if !launched && !marker.exists() {
+            crate::alerts::backfill_stopped(&self.project, &self.id);
+            eprintln!(
+                "Backfill {} for {} needs review. It stopped before confirming its next run",
+                self.batch, self.id
+            );
+        }
         // Remove after saving the state. request_stop() relies on this order.
-        let _ = fs::remove_file(stop_path(&self.dir, &self.id, &self.batch));
+        let _ = fs::remove_file(marker);
     }
 }
 
@@ -742,6 +826,8 @@ async fn plan_or_start(
                 current_data_blocks: Some(plan.current_data_blocks),
                 state: "running".into(),
                 reason: None,
+                retry_at: None,
+                retry_reason: None,
                 started_ms: now,
                 finished_ms: None,
             });
@@ -914,10 +1000,14 @@ fn recent(id: &str) -> Result<Value> {
             } else {
                 batch.state.as_str()
             };
+            // A controller that exited while waiting leaves these fields behind.
+            let retry = (state == "running").then_some(batch);
             let stop_requested =
                 state == "running" && stop_path(&dir, id, &batch.id).try_exists()?;
             Ok(json!({
                 "batch": batch.id, "state": state, "reason": batch.reason,
+                "retry_at": retry.and_then(|b| b.retry_at),
+                "retry_reason": retry.and_then(|b| b.retry_reason.as_deref()),
                 "stop_requested": stop_requested,
                 "revision": batch.revision,
                 "accept_current_data": batch.accept_current_data,

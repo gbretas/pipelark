@@ -393,7 +393,7 @@ tracks the last matching minute, even when the queue was full.
 | `preflight_error`, `retry_at` | Reason the worker check failed and next eligible attempt in Unix seconds. Retry delays double from 30 seconds to 15 minutes. The first failure opens an incident and triggers configured alerts. |
 | `last_accepted`, `last_rejected` | Most recent scheduled Unix minute for each outcome, or null. A `202` confirms admission only. |
 | `last_uncertain`, `review_minute` | The outstanding minute and the minute requiring operator review. During execution only the first is set. |
-| `dropped`, `cancelled` | Cumulative expired or overflowed starts, and starts cleared by a pause or edit. Minutes outside the recovery window are never scanned or counted. |
+| `dropped`, `cancelled` | Cumulative expired or overflowed starts, and starts cleared by a pause or edit. Minutes outside the recovery window are never scanned or counted. Configured alerts report drops at most once every six hours per pipeline while the scheduler stays up. |
 | `unsaved` | The workspace has a pending storage write. Studio stops dispatching until a save succeeds. Check stderr, permissions and free space. |
 
 The file contains both configuration and live queue state. Back it up

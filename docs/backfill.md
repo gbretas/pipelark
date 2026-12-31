@@ -129,6 +129,11 @@ plus the accepted risk of each batch.
 
 ### Stop the remaining minutes
 
+A running batch can wait for a scheduled start or a free slot. Check
+`retry_reason` before intervening. A null `retry_at` means there is no fixed
+retry time. Otherwise it gives the next attempt in Unix seconds. Leave the
+batch running to resume automatically.
+
 Copy the `batch` ID from `backfills.get` and replace the example value.
 
 ```sh
