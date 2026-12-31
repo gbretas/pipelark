@@ -97,9 +97,77 @@ pub async fn restore(
     crate::studio::save(project, id, uuid, edit, access).await
 }
 
+/// Checks every pipeline that shares the block. `actions` are required on each of them.
+pub(crate) fn authorize(
+    project: &crate::Project,
+    id: &str,
+    uuid: &str,
+    path: &Path,
+    access: Option<&crate::access::Access>,
+    actions: &[&str],
+) -> Result<()> {
+    let Some(access) = access else {
+        return Ok(());
+    };
+    let permitted = |name: &str| actions.iter().all(|action| access.allows(name, action));
+    ensure!(permitted(id), "Access denied");
+    let inventory = crate::inventory::report(&project.root)?;
+    for row in inventory["pipelines"]
+        .as_array()
+        .context("Missing inventory")?
+    {
+        let other = row["uuid"].as_str().context("Missing pipeline ID")?;
+        if other == id || permitted(other) {
+            continue;
+        }
+        let blocks = crate::plan::load(&project.root, other)
+            .context("Cannot verify shared block permissions")?;
+        ensure!(
+            !blocks.iter().any(|b| b.uuid == uuid
+                && crate::studio::block_path(project, other, uuid).is_ok_and(|p| p == path)),
+            "Cannot edit a shared block without access to all its pipelines"
+        );
+    }
+    Ok(())
+}
+
 pub async fn push(
     project: &crate::Project,
     branch: &str,
+    base: &str,
+    relative: &Path,
+    original: &str,
+    code: &str,
+) -> Result<String> {
+    update(project, branch, None, base, relative, original, code).await
+}
+
+/// Pushes the edit to `new_branch`, which must not exist on origin. `branch` stays untouched.
+pub(crate) async fn propose(
+    project: &crate::Project,
+    branch: &str,
+    new_branch: &str,
+    base: &str,
+    relative: &Path,
+    original: &str,
+    code: &str,
+) -> Result<String> {
+    update(
+        project,
+        branch,
+        Some(new_branch),
+        base,
+        relative,
+        original,
+        code,
+    )
+    .await
+}
+
+async fn update(
+    project: &crate::Project,
+    branch: &str,
+    new_branch: Option<&str>,
     base: &str,
     relative: &Path,
     original: &str,
@@ -121,6 +189,7 @@ pub async fn push(
     publish(
         project,
         branch,
+        new_branch,
         base,
         &[(&mode, path, code)],
         "chore: update pipeline block",
@@ -162,6 +231,7 @@ pub async fn create(
     publish(
         project,
         branch,
+        None,
         base,
         &[("100644", &path, metadata), ("100644", loader, code)],
         "feat: create pipeline",
@@ -170,7 +240,8 @@ pub async fn create(
 }
 
 /// A failed push can still have reached origin. Read the branch before reporting a failure.
-async fn confirm_push(root: &Path, target: &str, base: &str, commit: &str) -> Result<()> {
+/// `base` is the tip before the push, or None for a new branch.
+async fn confirm_push(root: &Path, target: &str, base: Option<&str>, commit: &str) -> Result<()> {
     let short = &commit[..12];
     // Stay below the 90 second Studio client limit even after a push timeout.
     let refs = tokio::time::timeout(
@@ -188,10 +259,20 @@ async fn confirm_push(root: &Path, target: &str, base: &str, commit: &str) -> Re
     let tip = refs
         .lines()
         .filter_map(|line| line.split_once('\t'))
-        .find_map(|(sha, name)| (name == target).then_some(sha))
-        .context(
-            "The branch is missing on origin. Keep your draft and ask the repository owner to restore it.",
+        .find_map(|(sha, name)| (name == target).then_some(sha));
+    let Some(base) = base else {
+        let tip = tip.context(
+            "The new branch did not reach origin. Keep your draft, check write access, branch rules and Git hooks, then try again.",
         )?;
+        ensure!(
+            tip == commit,
+            "{target} already exists on origin, usually from an earlier attempt at the same edit. Keep your draft and review that branch before trying again."
+        );
+        return Ok(());
+    };
+    let tip = tip.context(
+        "The branch is missing on origin. Keep your draft and ask the repository owner to restore it.",
+    )?;
     ensure!(
         tip != base,
         "Origin still has the revision you edited. Keep your draft, check write access, branch protection and Git hooks, then sync and publish again."
@@ -206,6 +287,7 @@ async fn confirm_push(root: &Path, target: &str, base: &str, commit: &str) -> Re
 async fn publish(
     project: &crate::Project,
     branch: &str,
+    new_branch: Option<&str>,
     base: &str,
     files: &[(&str, &str, &str)],
     message: &str,
@@ -271,7 +353,12 @@ async fn publish(
     source::validate_candidate(project, &commit).await?;
     check_base(root, branch, base).await?;
     // The only parent is base. The explicit lease also rejects remote rewinds.
-    let target = format!("refs/heads/{branch}");
+    // An empty lease requires that the new branch does not exist on origin.
+    let target = format!("refs/heads/{}", new_branch.unwrap_or(branch));
+    let (lease, accepted) = match new_branch {
+        Some(_) => ("", "*\t"),
+        None => (base, " \t"),
+    };
     let pushed = output(
         staged().args([
             "-c",
@@ -281,15 +368,15 @@ async fn publish(
             "--no-follow-tags",
             "--no-recurse-submodules",
             "--no-signed",
-            &format!("--force-with-lease={target}:{base}"),
+            &format!("--force-with-lease={target}:{lease}"),
             "origin",
             &format!("{commit}:{target}"),
         ]),
         "push",
     )
     .await;
-    if !pushed.is_ok_and(|report| report.lines().any(|line| line.starts_with(" \t"))) {
-        confirm_push(root, &target, base, &commit).await?;
+    if !pushed.is_ok_and(|report| report.lines().any(|line| line.starts_with(accepted))) {
+        confirm_push(root, &target, new_branch.is_none().then_some(base), &commit).await?;
     }
     Ok(commit)
 }

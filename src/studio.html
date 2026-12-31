@@ -625,6 +625,7 @@ dialog.revision-review { width:min(1000px,94vw); max-height:90dvh; overflow:auto
       <svg><use id="sourceIcon" href="#folder"/></svg><span id="sourceLabel" class="clip">Local files</span><svg><use href="#down"/></svg>
     </button>
     <button id="jumpRun" class="status ghost" aria-controls="monitor" title="Show run status" hidden>Checking</button>
+    <span id="maintenanceNotice" role="status" hidden>Maintenance · new runs paused</span>
     <button id="start" class="primary" aria-label="Run pipeline" title="Run saved pipeline" disabled hidden>
       <svg viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l14-8Z"/></svg>Run <span>pipeline</span>
     </button>
@@ -715,6 +716,8 @@ pipelark dev --cwd sales-demo</textarea>
         <svg class="file"><use href="#fileIcon"/></svg><span id="filename" class="clip mono" tabindex="-1">Python</span>
         <span id="dirty" title="Unsaved changes" hidden></span>
         <button id="reloadCode" class="icon" title="Reload file" aria-label="Reload file" disabled><svg><use href="#refreshIcon"/></svg></button>
+        <button id="impactButton" hidden>Impact</button>
+        <button id="propose" title="Push a new branch for review" hidden>Propose</button>
         <button id="save" title="Save changes" disabled>Save <kbd id="shortcut">⌘ S</kbd></button>
         <button id="expand" class="icon" aria-pressed="false" title="Expand editor" aria-label="Expand editor"><svg><use href="#fitIcon"/></svg></button>
       </div>
@@ -785,6 +788,11 @@ pipelark dev --cwd sales-demo</textarea>
     </section>
   </div>
 </main>
+<dialog id="impactDialog" aria-labelledby="impactTitle">
+  <form method="dialog"><button style="float:right">Close</button></form>
+  <h2 id="impactTitle">Change impact</h2>
+  <section id="impactReport" aria-live="polite"></section>
+</dialog>
 <dialog id="migrationDialog" aria-labelledby="migrationTitle">
   <header class="row spread">
     <h2 id="migrationTitle">Migrate from Mage</h2>
@@ -1259,11 +1267,13 @@ const canLeave = () => !file?.saving && !submitting && !creating &&
 const recovering = () => inventory?.role === 'recovery';
 const canWrite = () => !recovering() && !!inventory && !gitMode() && !run?.editing_locked && !busy() && (!current || online);
 const canPublish = () => gitMode() && inventory?.git_write && current?.publish !== false && current?.edit !== false;
-const canEdit = () => canWrite() || (canPublish() && online && !busy() && !run?.editing_locked && plan?.revision && !changed());
+const canPropose = () => gitMode() && inventory?.git_propose && !recovering() && current?.publish !== false && current?.edit !== false;
+const canEdit = () => canWrite() || ((canPublish() || canPropose()) && online && !busy() && !run?.editing_locked && plan?.revision && !changed());
 function controls() {
   const locked = submitting || creating || file?.saving;
   const held = !$('scheduleBox').hidden && !$('scheduleReview').hidden;
-  const canRun = !inventory?.runs_disabled && !recovering() && !file?.pendingRevision && !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
+  $('maintenanceNotice').hidden = !run?.maintenance;
+  const canRun = !run?.maintenance && !inventory?.runs_disabled && !recovering() && !file?.pendingRevision && !held && current?.run !== false && plan && online && !busy() && !dirty() && !locked &&
     (!gitMode() || (run.sync.revision && !changed()));
   $('new').disabled = $('createFirst').disabled = !canCreate() || locked || inspecting;
   $('new').title = gitMode() ? inventory?.git_write ? (canCreate() ? 'Create and publish to ' + gitSource() : 'Check permissions and refresh after Git sync') : 'Create new pipelines in the source repository' : inventory?.can_create === false ? 'Creation is restricted by your team policy' : 'Create a pipeline';
@@ -1274,7 +1284,7 @@ function controls() {
   $('source').disabled = !inventory;
   $('start').hidden = !current || running();
   $('start').disabled = !canRun;
-  $('start').title = recovering() ? 'Recovery mode blocks runs' : current?.run === false ? 'Your team policy restricts execution'
+  $('start').title = run?.maintenance ? 'New starts are paused for maintenance' : recovering() ? 'Recovery mode blocks runs' : current?.run === false ? 'Your team policy restricts execution'
     : file?.pendingRevision ? 'Review the active revision before running'
     : held ? 'Review the interrupted schedule before running'
     : dirty() ? 'Save your changes before running' : busy() ? 'A run is active'
@@ -1293,14 +1303,18 @@ function controls() {
   const draftOnly = !recovering() && canPublish() && online && plan?.revision && (changed() || busy() || run?.editing_locked);
   code.readOnly = !!file?.pendingRevision || current?.edit === false || !file?.loaded || (!draftOnly && !canEdit()) || !!locked;
   $('save').disabled = code.readOnly || !canEdit() || !dirty();
+  $('impactButton').hidden = !file?.loaded;
+  $('propose').hidden = !canPropose();
+  $('propose').disabled = $('save').disabled;
   $('dirty').hidden = !dirty();
   $('fileState').textContent = file?.saving ? 'Saving…' : draftOnly && !code.readOnly && dirty() ? (changed() ? 'Local draft · compare before switching commits' : 'Local draft · publish after the run') : dirty() ? 'Unsaved changes'
     : file?.pendingRevision ? 'Published · review revision'
     : !file?.loaded ? '' : recovering() ? 'Read-only · recovery' : current?.edit === false ? 'Read-only · team policy'
     : !online ? 'Read-only · offline' : draftOnly && !code.readOnly ? 'Editing locally' : busy() || run?.editing_locked ? 'Read-only during run'
-    : changed() ? 'Read-only · review commit' : canPublish() ? 'Git · ' + gitBranch()
+    : changed() ? 'Read-only · review commit' : canPropose() && !canPublish() ? 'Branch review' : canPublish() ? 'Git · ' + gitBranch()
     : gitMode() ? 'Read-only · Git' : file.saved ? 'Saved' : 'Saved on disk';
   if ($('settingsDialog').open) renderSettings();
+  refreshHealth?.();
 }
 function navigation(open) {
   const wasOpen = document.body.classList.contains('nav-open');
@@ -1688,6 +1702,11 @@ function setupReports() {
           for (const stage of result.stage_regressions?.slower || []) {
             line(stage.block + ' · ' + stage.latest_ms + ' ms on the latest completed run · previous median ' + stage.baseline.p50_ms + ' ms');
           }
+          const anomalies = result.duration_anomalies;
+          if (anomalies && !anomalies.compared_blocks) line('Duration analysis needs ' + anomalies.min_samples + ' completed samples per block.');
+          for (const item of anomalies?.blocks || []) {
+            line(item.block + ' · ' + item.slow + ' unusually slow, ' + item.fast + ' unusually fast · median ' + item.median_ms + ' ms across ' + item.samples + ' runs');
+          }
           result.suggestions.forEach(line);
         }
         result.limitations.forEach(line);
@@ -1700,7 +1719,7 @@ function setupReports() {
 
 function setupGitReview(target) {
   const panel = $('gitPanel');
-  if (!plan.revision || !canPublish()) return;
+  if (!plan.revision || (!canPublish() && !canPropose())) return;
   const button = element('button', 'ghost', 'Compare revisions');
   panel.replaceChildren(button);
   panel.hidden = false;
@@ -1796,6 +1815,7 @@ async function loadPlan(expected, selected, carry) {
     plan = result;
     setupReports();
     setupEdges();
+    setupTransferAdvisor();
     $('planMessage').hidden = true;
     $('blocksLabel').textContent = countLabel(plan.blocks.length);
     $('showOrder').disabled = $('showGraph').disabled = false;
@@ -2182,9 +2202,30 @@ async function openBlock(uuid, carry) {
   controls();
 }
 $('reloadCode').onclick = () => { if (file && canLeave()) openBlock(file.uuid); };
-$('save').onclick = async () => {
+$('impactButton').onclick = async () => {
+  const target = file, output = $('impactReport');
+  $('impactTitle').textContent = 'Change impact · ' + target.uuid;
+  output.textContent = 'Checking visible pipelines…';
+  $('impactDialog').showModal();
+  try {
+    const data = await api('/api/impact/' + segment(current.uuid) + '/' + segment(target.uuid));
+    if (file !== target || data.revision !== (plan.revision ?? null)) throw Error('Revision changed. Reload the plan.');
+    const {pipelines, affected_blocks, exporters} = data.summary;
+    output.replaceChildren(element('p', '', pipelines + ' visible pipelines · ' + affected_blocks + ' blocks · ' + exporters + ' exporters'));
+    for (const row of data.pipelines) {
+      output.append(element('h3','',row.uuid), element('p','',row.affected.map(b => b.uuid + (b.kind === 'data_exporter' ? ' (export)' : '')).join(', ')));
+    }
+    for (const item of data.unverified) output.append(element('p','','Unverified · ' + item.pipeline + ' · ' + item.reason));
+    for (const note of data.limitations) output.append(element('p','muted',note));
+  } catch (error) { output.textContent = error.message; }
+};
+$('save').onclick = () => saveEdit(false);
+$('propose').onclick = () => saveEdit(true);
+async function saveEdit(propose) {
+  if (propose ? !canPropose() : gitMode() && !canPublish()) return;
   if (!dirty() || code.readOnly || !canEdit()) return;
-  if (gitMode() && !confirm('Commit ' + file.uuid + ' and push to origin/' + gitBranch() + '? This updates the pipeline for everyone on this branch.')) return;
+  if (propose && !confirm('Push ' + file.uuid + ' to a new review branch? The active branch stays unchanged.')) return;
+  if (!propose && gitMode() && !confirm('Commit ' + file.uuid + ' and push to origin/' + gitBranch() + '? This updates the pipeline for everyone on this branch.')) return;
   const target = file;
   const value = code.value;
   const text = file.original.includes('\r\n') ? value.replaceAll('\n', '\r\n') : value;
@@ -2192,7 +2233,20 @@ $('save').onclick = async () => {
   $('editError').textContent = '';
   controls();
   try {
-    const result = await api(target.path, 'PUT', JSON.stringify({ code:text, original:target.original, revision:plan.revision }));
+    const result = await api(target.path + (propose ? '/branch' : ''), 'PUT', JSON.stringify({ code:text, original:target.original, revision:plan.revision }));
+    if (propose) {
+      if (target !== file) return;
+      const notice = $('editError');
+      notice.textContent = 'Pushed ' + result.branch + '. Your draft is still open. ';
+      if (result.pull_request) {
+        const link = element('a','','Open pull request');
+        link.href = result.pull_request;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        notice.append(link);
+      }
+      return;
+    }
     target.original = text;
     target.value = value;
     target.saved = true;
@@ -2269,7 +2323,7 @@ document.addEventListener('keydown', event => {
   if (document.querySelector('dialog[open]')) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && current) {
     event.preventDefault();
-    $('save').click();
+    ($('save').hidden ? $('propose') : $('save')).click();
   } else if (event.key === 'Escape') {
     navigation(false);
     expand(false);
@@ -2307,7 +2361,7 @@ function showSource() {
   $('useRevision').disabled = !!busy() || submitting;
   $('sourceText').textContent = git
     ? canCreate() ? 'Create & push publishes a new pipeline and its starter loader. Runs stay pinned to their starting commit.'
-    : canPublish() ? 'Commit & push publishes one block to origin. Runs stay pinned to their starting commit.' : 'Git is read-only. Runs use the selected commit.'
+    : canPropose() && !canPublish() ? 'Propose creates a review branch. Merge it in Git to update the active pipeline.' : canPublish() ? 'Commit & push publishes one block to origin. Runs stay pinned to their starting commit.' : 'Git is read-only. Runs use the selected commit.'
     : 'Runs use saved block files in this workspace. Save your edits before running.';
   $('sourceError').textContent = $('statusError').textContent || warning;
   const runtime = {Pipelark:inventory?.version, Executor:plan?.executor, Go:plan?.toolchains?.go, Rust:plan?.toolchains?.rust};
@@ -2533,6 +2587,7 @@ function renderSettings() {
   const permissions = ['View'];
   if (current?.run !== false) permissions.push('Run');
   if (current?.edit !== false && !gitMode()) permissions.push('Edit');
+  if (canPropose()) permissions.push('Propose');
   if (canPublish()) permissions.push('Publish');
   if (canSchedule) permissions.push('Schedule');
   details($('accessInfo'), {
@@ -3072,6 +3127,7 @@ function renderCalendar(panel, {days, times, calendar, enabled}) {
         cell.title = starts.join(', ');
         cell.append(element('span','sr-only',' · Scheduled at ' + cell.title));
       }
+      showCalendarDays(panel, grid, month, today);
     }
     for (const [button, delta, name] of [[back,-1,'Previous month'],[forward,1,'Next month']]) {
       button.type = 'button';
@@ -3102,7 +3158,7 @@ function scheduleFields() {
   const days = calendar ? [] : weekdays.map((_,i) => i).filter(i => $('weekdays').children[i].getAttribute('aria-pressed') === 'true');
   return {times, days, calendar, enabled:$('enabled').checked};
 }
-function previewSchedule() { renderCalendar($('previewDates'), scheduleFields()); }
+function previewSchedule() { renderCalendar($('previewDates'), scheduleFields()); setupCalendarView(); }
 function addTime(value) {
   const row = element('span');
   const input = element('input');
@@ -3404,7 +3460,7 @@ async function loadHistory() {
         finished.push({event, entry, time});
       }
     }
-    if (minute == null && finished.length) panel.prepend(runHealth(finished));
+    if (minute == null && finished.length) { setupRunComparison(finished); panel.prepend(runHealth(finished)); }
     if (!seen.size) panel.append(element('p', 'center', minute == null ? 'No recent runs for this pipeline.'
       : 'No matching run in retained history. This does not rule out a write.'));
   } catch (error) {

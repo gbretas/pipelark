@@ -75,6 +75,66 @@ fn regressions<'a>(
     })
 }
 
+const MIN_ANOMALY_SAMPLES: usize = 8;
+const MAX_ANOMALY_RUNS: usize = 10;
+
+/// Flags completed runs whose block time falls outside a robust range around the window median.
+/// Expects newest-first timings with restored blocks already left out.
+fn duration_anomalies(timings: BTreeMap<&str, Vec<(&Value, u64)>>) -> Value {
+    let mut compared = 0_usize;
+    let mut insufficient = Vec::new();
+    let mut blocks = Vec::new();
+    for (block, runs) in timings {
+        let times = runs.iter().map(|(_, ms)| *ms).collect();
+        let Some(median) = summarize(times)
+            .p50_ms
+            .filter(|_| runs.len() >= MIN_ANOMALY_SAMPLES)
+        else {
+            insufficient.push(block);
+            continue;
+        };
+        compared += 1;
+        let deviations = runs.iter().map(|(_, ms)| ms.abs_diff(median)).collect();
+        let mad = summarize(deviations).p50_ms.unwrap_or_default();
+        // 5.2 MAD is about 3.5 standard deviations. The floors absorb jitter on steady blocks.
+        let tolerance = (mad.saturating_mul(26) / 5)
+            .max(median.div_ceil(2))
+            .max(1_000);
+        let lower = median.saturating_sub(tolerance);
+        let upper = median.saturating_add(tolerance);
+        let (mut slow, mut fast) = (0_usize, 0_usize);
+        let mut outliers = Vec::new();
+        for (event, ms) in &runs {
+            let direction = if *ms > upper {
+                slow += 1;
+                "slow"
+            } else if *ms < lower {
+                fast += 1;
+                "fast"
+            } else {
+                continue;
+            };
+            if outliers.len() < MAX_ANOMALY_RUNS {
+                outliers.push(json!({
+                    "partition": event["partition"], "revision": event["revision"],
+                    "timestamp_ms": event["timestamp_ms"], "duration_ms": ms, "direction": direction
+                }));
+            }
+        }
+        if !outliers.is_empty() {
+            blocks.push(json!({
+                "block": block, "samples": runs.len(), "median_ms": median,
+                "lower_ms": lower, "upper_ms": upper, "slow": slow, "fast": fast, "runs": outliers
+            }));
+        }
+    }
+    blocks.sort_by_key(|block| std::cmp::Reverse(block["runs"][0]["timestamp_ms"].as_u64()));
+    json!({
+        "min_samples": MIN_ANOMALY_SAMPLES, "compared_blocks": compared,
+        "insufficient_history": insufficient, "blocks": blocks
+    })
+}
+
 #[derive(Serialize)]
 struct FailurePattern<'a> {
     block: &'a str,
@@ -146,6 +206,7 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
     let mut runs_with_stages = 0_usize;
     let mut latest = None;
     let mut baseline = BTreeMap::<&str, Vec<u64>>::new();
+    let mut timings = BTreeMap::<&str, Vec<(&Value, u64)>>::new();
     let mut cpu = Vec::new();
     let mut peak_rss_bytes = None;
     let mut before_samples = 0_usize;
@@ -229,6 +290,13 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
             }
             runs_with_stages += usize::from(!timed.is_empty());
             if event["state"] == "completed" && !timed.is_empty() {
+                for &(id, ms) in &timed {
+                    let runs = timings.entry(id).or_default();
+                    // Restored blocks are recorded as zero and did not run.
+                    if ms > 0 {
+                        runs.push((event, ms));
+                    }
+                }
                 if latest.is_none() {
                     latest = Some((event, timed));
                 } else {
@@ -338,6 +406,7 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
         "runs": runs, "completed": completed, "failed": failed, "cancelled": cancelled,
         "duration": duration, "runs_with_stages": runs_with_stages, "bottlenecks": bottlenecks,
         "stage_regressions": stage_regressions,
+        "duration_anomalies": duration_anomalies(timings),
         "failure_patterns": failure_patterns, "failures_without_cause": failures_without_cause,
         "worker_usage": {"cpu": summarize(cpu), "peak_rss_bytes": peak_rss_bytes, "before_samples": before_samples},
         "cost": cost, "suggestions": suggestions, "limitations": limitations

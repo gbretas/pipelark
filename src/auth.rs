@@ -220,6 +220,8 @@ pub async fn guard(
                 | "/api/inspect"
                 | "/api/history"
                 | "/api/runs/active"
+                | "/api/maintenance"
+                | "/api/impact/{id}/{uuid}"
                 | "/api/plan/{id}"
                 | "/api/edges/{id}"
                 | "/api/report/{id}/{report}"
@@ -227,6 +229,7 @@ pub async fn guard(
                 | "/_pipelark/status/{id}",
             ) => true,
             ("POST", "/api/create")
+            | ("PUT", "/api/block/{id}/{uuid}/branch")
             | ("PUT", "/api/block/{id}/{uuid}")
             | ("PUT", "/api/edges/{id}") => csrf(h),
             ("GET", "/api/schedule/{id}" | "/api/backfill/{id}") => operate,

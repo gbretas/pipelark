@@ -45,10 +45,14 @@ impl Block {
     }
     pub fn has_connection(&self) -> bool {
         let config = &self.meta["configuration"];
-        config.as_mapping().is_some_and(|m| m.len() == 1)
-            && config["connection"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
+        config.as_mapping().is_some_and(|m| {
+            m.len() == 1
+                || (self.kind() == "data_exporter"
+                    && m.len() == 2
+                    && config["idempotency"].is_mapping())
+        }) && config["connection"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
     }
     pub fn external_file(&self) -> bool {
         let source = &self.meta["configuration"]["file_source"];

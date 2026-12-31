@@ -19,6 +19,9 @@ PIPELARK_BLOCK_CACHE='{"daily_sales":{"directory":"/var/lib/pipelark/block-cache
 pipelark run /srv/pipelines daily_sales
 ```
 
+A block can also take an object instead of the version string, to
+[keep hits when unrelated variables change](#limit-a-block-to-its-variables).
+
 Invalid settings stop the run before any block starts. A controller's
 environment does not configure an SSH worker. The worker log reports each hit
 and the reason an output was not saved.
@@ -47,7 +50,8 @@ The key is a SHA-256 digest of these values.
   or through other helpers. An edit to one of them causes a miss.
 - The version string you set for the block.
 - The merged variables and the shared `context`. Any change causes a miss,
-  including a variable that the block does not use.
+  including a variable that the block does not use, unless you
+  [list the variables it needs](#limit-a-block-to-its-variables).
 - The pipeline and block IDs, `PIPELARK_PROJECT_ID`, `PIPELARK_ENVIRONMENT`,
   the Python version and the cache format.
 - The names and versions of the packages installed in `PIPELARK_PYTHON`. Any
@@ -57,6 +61,44 @@ The key is a SHA-256 digest of these values.
 such as an editable install or a local rebuild. Do the same after a change to
 a system library or a data file that the block uses. To clear the cache, stop
 the workers that use it and remove the entries.
+
+### Limit a block to its variables
+
+By default, a daily variable such as `ds` recomputes every cached block. List
+the variables that a block depends on to keep its entries when others change.
+
+```json
+{
+  "daily_sales": {
+    "directory": "/var/lib/pipelark/block-cache",
+    "blocks": {
+      "clean_regions": {"version": "1", "variables": ["country"]},
+      "normalize": "1"
+    }
+  }
+}
+```
+
+Here, a new `ds` recomputes `normalize` but can still hit `clean_regions`. If
+`clean_regions` recomputes and returns the same value, the cached blocks after
+it can still hit, because keys use upstream outputs rather than run IDs. Use
+`[]` for a block that needs no variables. Both keys are required.
+
+- The block and its `@test` checks receive only the listed variables, plus
+  `pipeline_uuid`, `block_uuid`, `configuration` and `retry`. List `context` if
+  the block uses it.
+- If the block or a project helper it imports mentions another variable of the
+  run by name, even in a comment, the block runs normally with every variable
+  and nothing is loaded or saved. The worker log names the variable. Add it to
+  the list or rename the unrelated word.
+- The worker cannot see names built at run time, such as `kwargs['d' + 's']`,
+  or code that reads all of `kwargs`. That code finds unlisted variables
+  missing. Do not list variables for such a block.
+- The names `execution_partition`, `pipelark_scheduled_minute` and `repo_path`
+  cannot be listed.
+
+A version string keeps its earlier meaning and its existing entries. Update
+every worker before using the object form. Beta 14 rejects it and stops the run.
 
 ### How helpers are found
 

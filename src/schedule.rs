@@ -40,6 +40,9 @@ const MAX_BACKOFF: i64 = 15 * 60;
 // Unlike a worker failure, only a real start attempt can tell that this one is over.
 const CLAIM_STORAGE: &str = "Claim storage unavailable";
 const HELD_RETRY: Duration = Duration::from_secs(5 * 60);
+// Kept outside the schedule file, whose format rejects unknown fields after a rollback.
+const MAINTENANCE: &str = ".pipelark-maintenance";
+const MAINTENANCE_LOCK: &str = ".pipelark-maintenance-lock";
 
 fn now_seconds() -> i64 {
     SystemTime::now()
@@ -211,6 +214,17 @@ impl Schedule {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct Maintenance {
+    since_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaintenanceUpdate {
+    enabled: bool,
+}
+
 struct ScheduleState {
     entries: BTreeMap<String, Schedule>,
     unsaved: bool,
@@ -285,6 +299,8 @@ impl Store {
         let Some((path, _directory)) = Self::location(project)? else {
             return Ok(Vec::new());
         };
+        // Held until the run lock is taken, which then reports this run as active.
+        let _gate = Self::gate(&path).map_err(anyhow::Error::msg)?;
         let project_lock = lock_file(&path.with_file_name(".pipelark-project"), true)
             .context("Project is busy or locking is unavailable")?;
         let run_lock =
@@ -377,6 +393,129 @@ impl Store {
         }
         Ok(entries)
     }
+    fn maintenance_since(path: &std::path::Path) -> Result<Option<u64>> {
+        let read = || -> Result<Option<u64>> {
+            let file = path.with_file_name(MAINTENANCE);
+            if !crate::history::private_file_exists(&file)? {
+                return Ok(None);
+            }
+            let state: Maintenance = serde_json::from_slice(&fs::read(file)?)?;
+            Ok(Some(state.since_ms))
+        };
+        read().context("Cannot read maintenance mode. Starts stay blocked")
+    }
+
+    /// True during maintenance, or when its state cannot be read. Only `start_gate` is
+    /// safe against a concurrent change. Use this to avoid work that would be refused.
+    pub fn paused(&self) -> bool {
+        !matches!(Self::maintenance_since(&self.path), Ok(None))
+    }
+
+    fn gate(path: &std::path::Path) -> std::result::Result<fs::File, &'static str> {
+        let Ok(guard) = lock_file(&path.with_file_name(MAINTENANCE_LOCK), true) else {
+            return Err(
+                "Maintenance mode is changing or locking is unavailable. Nothing was started.",
+            );
+        };
+        match Self::maintenance_since(path) {
+            Ok(None) => Ok(guard),
+            Ok(Some(_)) => Err("Maintenance mode is on. Nothing was started."),
+            Err(error) => {
+                eprintln!("{error:#}");
+                Err("Cannot read maintenance mode. Nothing was started.")
+            }
+        }
+    }
+
+    /// Refuses a start during maintenance. Hold the guard until the run is registered under
+    /// its run lock, so that no start can slip in after maintenance is confirmed.
+    pub fn start_gate(&self) -> std::result::Result<fs::File, &'static str> {
+        Self::gate(&self.path)
+    }
+
+    async fn set_maintenance(path: &std::path::Path, enabled: bool) -> Result<()> {
+        let lock = path.with_file_name(MAINTENANCE_LOCK);
+        let mut attempts = 0;
+        let _guard = loop {
+            match lock_file(&lock, false) {
+                Ok(guard) => break guard,
+                // Starts hold the gate briefly while they are admitted.
+                Err(_) if attempts < 200 => attempts += 1,
+                Err(error) => return Err(error).context("Cannot lock maintenance mode"),
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+        let file = path.with_file_name(MAINTENANCE);
+        let parent = path.parent().context("Expected a schedule directory")?;
+        if !enabled {
+            if let Err(error) = fs::remove_file(&file)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(error.into());
+            }
+        } else if !matches!(Self::maintenance_since(path), Ok(Some(_))) {
+            let mut next = NamedTempFile::new_in(parent)?;
+            next.write_all(&serde_json::to_vec(&Maintenance {
+                since_ms: runs::now(),
+            })?)?;
+            next.as_file().sync_all()?;
+            next.persist(file)?;
+        }
+        fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    }
+
+    fn maintenance_report(path: &std::path::Path, visible: impl Fn(&str) -> bool) -> Result<Value> {
+        let since = Self::maintenance_since(path)?;
+        // Probing a run lock can refuse a start, so do it only while starts are blocked.
+        let active = if since.is_some() {
+            let mut ids = Vec::new();
+            for entry in fs::read_dir(path.parent().context("Expected a schedule directory")?)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(id) = name.to_str().and_then(|n| n.strip_prefix(".pipelark-run-")) else {
+                    continue;
+                };
+                if !visible(id) {
+                    continue;
+                }
+                match open_lock(&entry.path(), false)?.try_lock_shared() {
+                    Ok(()) => {}
+                    Err(fs::TryLockError::WouldBlock) => ids.push(id.to_owned()),
+                    Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+                }
+            }
+            ids.sort_unstable();
+            Some(ids)
+        } else {
+            None
+        };
+        let entries = Self::read(path, false)?;
+        let queued: Vec<i64> = entries
+            .iter()
+            .filter(|(id, _)| visible(id))
+            .flat_map(|(_, s)| s.queue.pending.iter().copied())
+            .collect();
+        Ok(json!({
+            "enabled": since.is_some(),
+            "since_ms": since,
+            "active": active,
+            "queued": queued.len(),
+            "oldest_queued_minute": queued.iter().min(),
+        }))
+    }
+
+    /// Reads or changes maintenance from the host, also while the controllers are stopped.
+    /// The caller needs the controllers' `PIPELARK_SCHEDULE_FILE` and file access.
+    pub async fn cli_maintenance(project: &Project, enabled: Option<bool>) -> Result<Value> {
+        let (path, _directory) =
+            Self::location(project)?.context("Maintenance requires PIPELARK_SCHEDULE_FILE")?;
+        if let Some(enabled) = enabled {
+            Self::set_maintenance(&path, enabled).await?;
+        }
+        Self::maintenance_report(&path, |_| true)
+    }
+
     fn check_leader(&self) -> Result<()> {
         self.leader
             .check(self.path.parent().unwrap(), &self.directory)
@@ -643,6 +782,10 @@ impl Store {
         if changed {
             self.save(&mut state)?;
         }
+        // Due minutes were queued above. Leave them there and contact no worker.
+        if Self::maintenance_since(&self.path)?.is_some() {
+            return Ok(None);
+        }
         ready.sort_unstable();
         // Another process may hold the run lock. Skip it before opening SSH.
         // An open incident needs no slot to check whether its worker is back.
@@ -730,7 +873,8 @@ impl Store {
         mut revision: crate::source::Revision,
         previous: &crate::storage::LatestMinutes,
     ) -> Result<bool> {
-        if runs.active(id) {
+        // Maintenance can begin during the preflight. The minute is still queued here.
+        if runs.active(id) || self.paused() {
             return Ok(true);
         }
         let Ok(permit) = runs.reserve() else {
@@ -1026,6 +1170,57 @@ impl Store {
                 }
                 Err(error) => eprintln!("Cannot dispatch scheduled start for {id}: {error}"),
             }
+        }
+    }
+}
+
+/// Reports maintenance for the pipelines the caller can view. Only an operator can change it,
+/// and Studio has no operator role when team access or native sign-in is configured.
+pub async fn maintenance(
+    State((_, runs)): State<(Project, Runs)>,
+    access: Option<Extension<Access>>,
+    update: Option<Json<MaintenanceUpdate>>,
+) -> Response {
+    let Some(store) = &runs.schedule else {
+        return (
+            StatusCode::NOT_FOUND,
+            "Maintenance requires PIPELARK_SCHEDULE_FILE",
+        )
+            .into_response();
+    };
+    if let Some(Json(update)) = update {
+        if access.is_some()
+            || env::var_os("PIPELARK_ACCESS_FILE").is_some()
+            || crate::auth::enabled()
+        {
+            return (StatusCode::FORBIDDEN, "Operator access required").into_response();
+        }
+        if crate::studio::recovery() {
+            return (
+                StatusCode::CONFLICT,
+                "Recovery mode blocks maintenance changes",
+            )
+                .into_response();
+        }
+        if let Err(error) = Store::set_maintenance(&store.path, update.enabled).await {
+            eprintln!("Cannot change maintenance mode: {error:#}");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Maintenance change unconfirmed. Reload its state before continuing.",
+            )
+                .into_response();
+        }
+    }
+    let visible = |id: &str| access.as_ref().is_none_or(|a| a.allows(id, "view"));
+    match Store::maintenance_report(&store.path, visible) {
+        Ok(data) => Json(data).into_response(),
+        Err(error) => {
+            eprintln!("Cannot report maintenance mode: {error:#}");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Cannot read maintenance mode. Check schedule storage.",
+            )
+                .into_response()
         }
     }
 }

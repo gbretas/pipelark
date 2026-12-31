@@ -148,7 +148,15 @@ impl Runs {
         self.schedule.as_ref()?.live_path(id).map(Live)
     }
     pub fn can_start(&self, id: &str) -> bool {
-        !self.is_draining() && self.permits.available_permits() > 0 && !self.active(id)
+        !self.is_draining()
+            && self.permits.available_permits() > 0
+            && !self.active(id)
+            && !self.paused()
+    }
+
+    /// True while maintenance blocks new starts. Active runs and source edits continue.
+    pub fn paused(&self) -> bool {
+        self.schedule.as_ref().is_some_and(|store| store.paused())
     }
 
     /// True once a shutdown began. No start is accepted until the controller restarts.
@@ -314,6 +322,11 @@ pub fn admit(
     let task = match runs.tasks.clone().try_read_owned() {
         Ok(task) if !runs.is_draining() => task,
         _ => return (StatusCode::CONFLICT, CLOSING).into_response(),
+    };
+    // Kept until the run is registered. A conflict preserves scheduled and backfill minutes.
+    let _gate = match runs.schedule.as_ref().map(|s| s.start_gate()).transpose() {
+        Ok(gate) => gate,
+        Err(reason) => return (StatusCode::CONFLICT, reason).into_response(),
     };
     let mut locks = Vec::new();
     if let Some(store) = &runs.schedule {
@@ -655,6 +668,7 @@ pub async fn status(
     }
     let draining = runs.is_draining();
     data["draining"] = serde_json::json!(draining);
+    data["maintenance"] = serde_json::json!(runs.paused());
     data["editing_locked"] = serde_json::json!(
         crate::studio::recovery() || active || draining || available < runs.limit as usize
     );
@@ -780,6 +794,7 @@ pub async fn active(
         "now_ms": time,
         "stall_seconds": seconds,
         "draining": runs.is_draining(),
+        "maintenance": runs.paused(),
     }))
     .into_response()
 }

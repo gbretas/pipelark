@@ -8,6 +8,8 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import sys
 from threading import Lock
 from time import monotonic
 
@@ -49,8 +51,8 @@ def _sql_proxies(raw, registry):
 
 def _sql_connection(block):
     config = block.get('configuration')
-    if not isinstance(config, dict) or config.keys() != {'connection'}:
-        raise ValueError('SQL configuration accepts only a connection alias')
+    if not isinstance(config, dict) or config.keys() - {'idempotency'} != {'connection'}:
+        raise ValueError('SQL configuration accepts only a connection alias and optional idempotency')
     alias = config['connection']
     if not isinstance(alias, str) or not alias.strip():
         raise ValueError('SQL blocks require a configuration.connection alias')
@@ -260,7 +262,100 @@ def _sql_failure(driver, error):
     return f'{driver} block failed ({type(error).__name__}).{code} {advice}'
 
 
-def _sql_execute(connect, statement, params, *, sessions=None, alias=None):
+class _SQLClaimError(ValueError):
+    """Carry fixed text that is safe to print."""
+
+
+_SQLClaim = namedtuple('_SQLClaim', 'driver id scope fingerprint')
+
+
+def _sql_idempotency(block, driver, value, statement):
+    if 'idempotency' not in block['configuration']:
+        return None
+    spec = block['configuration']['idempotency']
+    if not isinstance(spec, dict) or spec.keys() != {'scope', 'key'}:
+        raise ValueError('Expected scope and key in configuration.idempotency')
+    scope, names = spec['scope'], spec['key']
+    if not isinstance(scope, str) or not scope.strip() or '\0' in scope or len(scope) > 200:
+        raise ValueError('Expected a nonblank idempotency scope of at most 200 characters')
+    if (not isinstance(names, list) or not names or len(names) > 16
+            or any(not isinstance(name, str) or not name for name in names)
+            or len(set(names)) != len(names)):
+        raise ValueError('Expected 1 to 16 unique run variable names in the idempotency key')
+    if block.get('type') != 'data_exporter':
+        raise ValueError('SQL idempotency requires a data_exporter block')
+    if driver not in ('sqlite', 'postgresql', 'mysql') or value == ':memory:':
+        raise ValueError('SQL idempotency requires PostgreSQL, MySQL or a file-backed SQLite alias')
+    # Other statements can commit the claim before the write. MySQL DDL does so implicitly.
+    if (';' in statement.rstrip(';') or not re.match(
+            r'(?:\s|--[^\n]*\n)*(?:INSERT|UPDATE|DELETE|REPLACE|MERGE|WITH)\b', statement, re.IGNORECASE)):
+        raise ValueError('SQL idempotency requires one INSERT, UPDATE, DELETE, REPLACE, MERGE or WITH '
+                         'statement without other semicolons. Only -- comments can precede it')
+    return scope, names
+
+
+def _sql_claim_for(driver, idempotency, uuid, statement, params, variables):
+    from hashlib import sha256
+
+    def digest(data):
+        text = json.dumps(data, sort_keys=True, allow_nan=False, default=lambda raw: {'bytes': bytes.hex(raw)})
+        return sha256(text.encode()).hexdigest()
+
+    scope, names = idempotency
+    values = [variables.get(name) for name in names]
+    for name, val in zip(names, values):
+        if type(val) not in (str, int) or val == '':
+            raise _SQLClaimError(f'Idempotency key {name!r} needs a nonempty string or integer run variable. '
+                                 'This block sent no SQL.')
+    return _SQLClaim(driver, digest([scope, uuid, names, values]), scope, digest([statement, params]))
+
+
+def _sql_take_claim(connection, cursor, claim):
+    """Insert the claim, or return the result saved by the transaction that committed it."""
+    mark = '?' if claim.driver == 'sqlite' else '%s'
+    insert = ('INSERT INTO pipelark_idempotency (id, scope, fingerprint, affected) '
+              f'VALUES ({mark}, {mark}, {mark}, -1)')
+    row = (claim.id, claim.scope, claim.fingerprint)
+    if claim.driver == 'mysql':
+        # An earlier block on a reused session can leave autocommit on.
+        connection.begin()
+        try:
+            cursor.execute(insert, row)
+            return None
+        except Exception as error:
+            # The affected count depends on client flags that a proxy can change.
+            if not error.args or error.args[0] != 1062:
+                raise
+    else:
+        cursor.execute(insert + ' ON CONFLICT (id) DO NOTHING', row)
+        if cursor.rowcount == 1:
+            return None
+    cursor.execute(f'SELECT fingerprint, affected FROM pipelark_idempotency WHERE id = {mark}', (claim.id,))
+    saved = cursor.fetchone()
+    if saved is None:
+        raise _SQLClaimError('The idempotency claim could not be read. This block wrote nothing.')
+    if saved[0] != claim.fingerprint:
+        raise _SQLClaimError('This idempotency key already committed with different SQL, parameters or inputs. '
+                             'This attempt wrote nothing. Check the destination before changing the key.')
+    return {'rowcount': saved[1]}
+
+
+def _sql_write_once(connection, cursor, statement, params, claim):
+    result = _sql_take_claim(connection, cursor, claim)
+    if result is not None:
+        print('SQL write skipped. This idempotency key already committed.', file=sys.stderr, flush=True)
+        return result
+    cursor.execute(statement, params)
+    if cursor.description is not None:
+        raise _SQLClaimError('An idempotent SQL block must not return rows. The write was not committed.')
+    result = {'rowcount': cursor.rowcount}
+    mark = '?' if claim.driver == 'sqlite' else '%s'
+    cursor.execute(f'UPDATE pipelark_idempotency SET affected = {mark} WHERE id = {mark}',
+                   (result['rowcount'], claim.id))
+    return result
+
+
+def _sql_execute(connect, statement, params, *, sessions=None, alias=None, claim=None):
     reuse = sessions is not None and alias is not None
     connection = sessions.pop(alias, None) if reuse else None
     if connection is None:
@@ -272,11 +367,14 @@ def _sql_execute(connect, statement, params, *, sessions=None, alias=None):
     stage = 'execute'
     try:
         with _sql_closing(connection.cursor()) as cursor:
-            cursor.execute(statement, params)
-            if cursor.description is None:
-                result = {'rowcount': cursor.rowcount}
+            if claim is not None:
+                result = _sql_write_once(connection, cursor, statement, params, claim)
             else:
-                result = _sql_rows([col[0] for col in cursor.description], cursor)
+                cursor.execute(statement, params)
+                if cursor.description is None:
+                    result = {'rowcount': cursor.rowcount}
+                else:
+                    result = _sql_rows([col[0] for col in cursor.description], cursor)
         stage = 'commit'
         connection.commit()
     except BaseException as error:
@@ -451,6 +549,7 @@ def prepare_sql(path, block, sessions=None):
         raise ValueError(f'{path.name} contains a NUL byte')
     if not statement:
         raise ValueError('Expected a nonempty SQL block')
+    idempotency = _sql_idempotency(block, driver, value, statement)
     try:
         run = _sql_runner(driver, value, statement, sessions, alias, require_existing=require_existing)
     except ImportError:
@@ -468,7 +567,12 @@ def prepare_sql(path, block, sessions=None):
                 params[f'input_{index}'] = val
             if any(isinstance(val, float) and not math.isfinite(val) for val in params.values()):
                 raise ValueError('Expected finite SQL parameters')
-            return run(params)
+            if idempotency is None:
+                return run(params)
+            return run(params, claim=_sql_claim_for(
+                driver, idempotency, block['uuid'], statement, params, variables))
+        except _SQLClaimError as error:
+            raise RuntimeError(f'{driver} block failed. {error}') from None
         except Exception as error:
             if require_existing and getattr(error, 'sqlite_errorname', '') == 'SQLITE_CANTOPEN':
                 raise RuntimeError('SQLite requires an existing file. Check the mount and file permissions.') from None

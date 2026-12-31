@@ -57,6 +57,8 @@ FAILURE_KINDS = (
     (RuntimeError, 'runtime'),
 )
 
+CHECKPOINT_LIMIT = 64 * 1024 * 1024
+
 
 def get_secret_value(name):
     # Only the embedded worker receives the loader's resolved references.
@@ -618,8 +620,79 @@ def checkpoint_values(value, seen):
         checkpoint_values(item, seen)
 
 
+def checkpoint_encode(data):
+    return json.dumps(data, allow_nan=False, separators=(',', ':')).encode()
+
+
+def checkpoint_digest(data):
+    from hashlib import sha256
+    return sha256(checkpoint_encode(data)).hexdigest()
+
+
+def checkpoint_private(info):
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ValueError('Use private checkpoint storage owned by the worker')
+
+
+def load_checkpoint(path, versions):
+    import stat
+
+    info = path.lstat()
+    checkpoint_private(info)
+    if not stat.S_ISREG(info.st_mode) or info.st_size > CHECKPOINT_LIMIT:
+        raise ValueError('Expected a regular checkpoint file of at most 64 MiB')
+    state = json.loads(path.read_bytes(), parse_float=finite_float, parse_constant=finite_float)
+    if not isinstance(state, dict) or state.get('version') not in versions:
+        raise ValueError('Unknown checkpoint format')
+    checksum = state.pop('sha256', None)
+    if checksum != checkpoint_digest(state):
+        raise ValueError('Invalid checkpoint checksum')
+    return state
+
+
+def checkpoint_status(directory, pipeline, batch):
+    """Print the recovery position of a batch without its outputs, context or variables."""
+    import fcntl
+
+    try:
+        if not Path(directory).is_absolute() or any(not name or '/' in name for name in (pipeline, batch)):
+            raise ValueError('Expected an absolute checkpoint directory, a pipeline and a batch')
+        folder = Path(directory) / f'{pipeline}.{batch}'
+        # A starting worker locks the batch before it writes state.json. Do not compete for that lock.
+        (folder / 'state.json').lstat()
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            checkpoint_private(os.fstat(fd))
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                active = False
+            except BlockingIOError:
+                active = True
+            state = load_checkpoint(folder / 'state.json', (1, 2))
+        finally:
+            os.close(fd)
+        completed, pending, total = state['completed'], state['pending'], state.get('total')
+        if active:
+            status = 'active'
+        elif pending is not None:
+            status = 'review'
+        elif total is None:
+            status = 'unknown'
+        else:
+            status = 'complete' if completed == total else 'resumable'
+        report = dict(status=status, partition=state['partition'], completed=completed, total=total, pending=pending)
+    except OSError as error:
+        report = dict(status='error', error=error.strerror or 'Cannot read the checkpoint')
+    except (ValueError, KeyError, RecursionError) as error:
+        report = dict(status='error', error=str(error) if type(error) is ValueError else 'Invalid checkpoint')
+    print(json.dumps(report))
+    if report['status'] == 'error':
+        sys.exit(2)
+
+
 @contextmanager
-def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks, sources, variables, cache):
+def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks, sources, variables, cache,
+                       cache_spec=None):
     import fcntl
     from hashlib import file_digest, sha256
     import re
@@ -645,29 +718,26 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
     directory = directory.resolve(strict=True)
     if directory.is_relative_to(root) or any((p / '.git').exists() for p in (directory, *directory.parents)):
         raise ValueError('Keep checkpoints outside the project and Git checkouts')
-
-    def private(info):
-        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise ValueError('Use private checkpoint storage owned by the worker')
-
-    def encode(data):
-        return json.dumps(data, allow_nan=False, separators=(',', ':')).encode()
-
-    def digest(data):
-        return sha256(encode(data)).hexdigest()
+    if cache_spec is not None:
+        # The block cache prunes old files in <pipeline>.<block>, which can also be a batch folder.
+        other = Path(str(cache_spec.get('directory'))).resolve()
+        if directory.is_relative_to(other) or other.is_relative_to(directory):
+            raise ValueError('Keep the block cache and checkpoints in separate directories')
 
     metadata = [root / 'metadata.yaml', root / 'pipelines' / pipeline / 'metadata.yaml']
-    identity = digest([pipeline, batch, os.environ.get('PIPELARK_PROJECT_ID'),
-                       os.environ.get('PIPELARK_ENVIRONMENT'), revision or str(root),
-                       [sha256(path.read_bytes()).hexdigest() for path in metadata],
-                       inputs, [blocks[key] for key, _ in inputs], sources, variables])
+    # Without a block cache the identity is unchanged, so earlier batches can still resume.
+    cached = [] if cache_spec is None else [cache_spec.get('blocks')]
+    identity = checkpoint_digest([pipeline, batch, os.environ.get('PIPELARK_PROJECT_ID'),
+                                  os.environ.get('PIPELARK_ENVIRONMENT'), revision or str(root),
+                                  [sha256(path.read_bytes()).hexdigest() for path in metadata],
+                                  inputs, [blocks[key] for key, _ in inputs], sources, variables, *cached])
     fixed = {key: value for key, value in variables.items() if key != 'context'}
-    original = digest(fixed)
+    original = checkpoint_digest(fixed)
     folder = directory / f'{pipeline}.{batch}'
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parent = os.open(directory, flags)
     try:
-        private(os.fstat(parent))
+        checkpoint_private(os.fstat(parent))
         if not resume:
             try:
                 folder.mkdir(mode=0o700)
@@ -678,7 +748,6 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
         os.close(parent)
 
     path = folder / 'state.json'
-    limit = 64 * 1024 * 1024
     # Block IDs can contain slashes. Plan positions are safe file names and part of the identity.
     names = {key: f'output-{i}.parquet' for i, (key, _) in enumerate(inputs)
              if blocks[key].get('pipelark_output') == 'parquet'}
@@ -694,7 +763,7 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
         file = open(folder / names[key], 'rb', opener=lambda name, mode: os.open(name, mode | os.O_NOFOLLOW))
         try:
             info = os.fstat(file.fileno())
-            private(info)
+            checkpoint_private(info)
             if not stat.S_ISREG(info.st_mode) or describe(file) != expected:
                 raise ValueError(f'Checkpoint output for {key} is damaged')
             file.seek(0)
@@ -727,20 +796,11 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
 
     fd = os.open(folder, flags)
     try:
-        private(os.fstat(fd))
+        checkpoint_private(os.fstat(fd))
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         completed, context = 0, variables.get('context', {})
         if resume:
-            info = path.lstat()
-            private(info)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
-                raise ValueError('Expected a regular checkpoint file of at most 64 MiB')
-            state = json.loads(path.read_bytes(), parse_float=finite_float, parse_constant=finite_float)
-            if not isinstance(state, dict) or state.get('version') != version:
-                raise ValueError('Unknown checkpoint format')
-            checksum = state.pop('sha256', None)
-            if checksum != digest(state):
-                raise ValueError('Invalid checkpoint checksum')
+            state = load_checkpoint(path, (version,))
             if state['identity'] != identity or state['partition'] != resume:
                 raise ValueError('Checkpoint revision, inputs or previous partition changed')
             completed, pending = state['completed'], state['pending']
@@ -769,18 +829,18 @@ def checkpoint_session(spec, root, pipeline, partition, revision, inputs, blocks
             final = position == len(inputs)
             values = {key: value for key, value in cache.items() if key not in names}
             state = dict(version=version, identity=identity, partition=partition, completed=position,
-                         pending=pending, cache=values, context=None if final else context)
+                         total=len(inputs), pending=pending, cache=values, context=None if final else context)
             if not final:
                 checkpoint_values([fixed, values, context], set())
-                if digest(fixed) != original:
+                if checkpoint_digest(fixed) != original:
                     raise ValueError('Checkpointed blocks must keep variables immutable outside context')
             if names:
                 for key in cache.keys() & names.keys() - saved.keys():
                     persist(key)
                 state['frames'] = {key: saved[key] for key in cache if key in names}
-            state['sha256'] = digest(state)
-            data = encode(state)
-            if len(data) > limit:
+            state['sha256'] = checkpoint_digest(state)
+            data = checkpoint_encode(state)
+            if len(data) > CHECKPOINT_LIMIT:
                 raise ValueError('Checkpoint exceeds 64 MiB')
             replace(path, lambda tmp: tmp.write(data))
             if pending is None:
@@ -874,7 +934,8 @@ def main(project, pipeline, partition):
         completed, context, save = 0, variables.get('context', {}), None
         if spec is not None:
             completed, context, save = stack.enter_context(checkpoint_session(
-                spec, root, pipeline, partition, revision, inputs, blocks, sources, variables, cache))
+                spec, root, pipeline, partition, revision, inputs, blocks, sources, variables, cache,
+                cache_spec))
             os.chdir(root)
             sys.path[:0] = [str(root), str(root.parent)]
         if quality_rules(pipeline).keys() - blocks.keys():

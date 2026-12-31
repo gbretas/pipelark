@@ -19,6 +19,7 @@ scripts/**
 !scripts/parity.py
 !scripts/autoscale.py
 !scripts/migration_gate.py
+!scripts/recovery.py
 !requirements.txt
 !LICENSE
 !NOTICE

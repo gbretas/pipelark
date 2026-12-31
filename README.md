@@ -38,6 +38,17 @@ Your MCP client can read these reports with read-only access.
 
 - [Compare exported partitions offline](docs/reconciliation.md#batch-parity) · [Resume from a checkpoint](docs/checkpoints.md) · [Pool SQL connections](docs/connections.md)
 
+## Beta 15 candidate · build from source
+
+- **Before a change**, check [downstream impact](docs/impact.md) and [push a review branch](docs/branches.md) without updating the running revision.
+- **During maintenance**, [hold new starts](docs/maintenance.md), let active runs finish and [rehearse a restore](docs/recovery.md) offline. Queue limits still apply.
+- **After a failure**, inspect [incidents](docs/incidents.md), [compare runs](docs/compare.md) and [check a batch](docs/checkpoints.md) before retrying. [SQL exporters](docs/idempotency.md) can record a write and its deduplication key in one transaction.
+- **When planning work**, preview [calendar rules](docs/calendar-view.md), [review memory use](docs/transfer-advisor.md) and [cache pure transformations](docs/block-cache.md) by selected variables.
+
+Upgrade all controllers and workers together. Finish batches with cached checkpoints
+before upgrading. Earlier versions ignore maintenance and cannot read the new cache
+settings. Keep external triggers stopped during rollback.
+
 ## New in Beta 14
 
 [Download Beta 14](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.14) or [build from source](#build-from-source).

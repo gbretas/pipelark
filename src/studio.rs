@@ -238,31 +238,18 @@ pub async fn save(
     );
     let path = block_path(&rev.project, id, uuid)?;
     let root = &rev.project.root;
-    if let Some(a) = access {
-        let permitted = |name: &str| {
-            a.allows(name, "view")
-                && a.allows(name, "edit")
-                && (branch.is_none() || a.allows(name, "publish"))
-        };
-        ensure!(permitted(id), "Access denied");
-        let inventory = inventory::report(root)?;
-        for row in inventory["pipelines"]
-            .as_array()
-            .context("Missing inventory")?
-        {
-            let other = row["uuid"].as_str().context("Missing pipeline ID")?;
-            if other == id || permitted(other) {
-                continue;
-            }
-            let blocks =
-                plan::load(root, other).context("Cannot verify shared block permissions")?;
-            ensure!(
-                !blocks.iter().any(|b| b.uuid == uuid
-                    && block_path(&rev.project, other, uuid).is_ok_and(|p| p == path)),
-                "Cannot edit a shared block without access to all its pipelines"
-            );
-        }
-    }
+    crate::publish::authorize(
+        &rev.project,
+        id,
+        uuid,
+        &path,
+        access,
+        if branch.is_some() {
+            &["view", "edit", "publish"]
+        } else {
+            &["view", "edit"]
+        },
+    )?;
     if let Some(branch) = branch {
         let base = rev.sha.as_deref().context("Missing Git revision")?;
         let sha = crate::publish::push(
@@ -373,6 +360,7 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
                             .all(|b| b.is_ascii_alphanumeric() || b" _./-".contains(&b)))
                     .unwrap_or_else(|| "origin".into())
             );
+            data["git_propose"] = json!(crate::branch::enabled());
             data["git_write"] = json!(git_write());
             data["git_branch"] = json!(env::var("PIPELARK_GIT_BRANCH").ok());
             Json(data)
@@ -596,14 +584,17 @@ fn page() -> String {
         .replacen(
             "</script>",
             &format!(
-                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{script}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{script}",
                 include_str!("shortcuts.js"),
                 include_str!("palette.js"),
                 include_str!("diagnostics.js"),
                 include_str!("backfill.js"),
                 include_str!("edges.js"),
                 include_str!("lineage.js"),
-                include_str!("costs.js")
+                include_str!("costs.js"),
+                include_str!("advisor.js"),
+                include_str!("calendar_view.js"),
+                include_str!("compare.js")
             ),
             1,
         )
@@ -710,6 +701,19 @@ pub async fn serve(project: Project) -> Result<()> {
         .route(
             "/api/backfill/{id}",
             get(crate::backfill::history).post(crate::backfill::request),
+        )
+        .route("/api/impact/{id}/{uuid}", get(crate::impact::http))
+        .route(
+            "/api/block/{id}/{uuid}/branch",
+            axum::routing::put(crate::branch::http),
+        )
+        .route(
+            "/api/maintenance",
+            get(|state, access| crate::schedule::maintenance(state, access, None)).put(
+                |state, access, body: Json<crate::schedule::MaintenanceUpdate>| {
+                    crate::schedule::maintenance(state, access, Some(body))
+                },
+            ),
         )
         .route("/api/inspect", get(inspect))
         .route("/api/report/{id}/{report}", get(crate::reports::http))

@@ -4,6 +4,7 @@ mod approval;
 mod audit;
 mod auth;
 mod backfill;
+mod branch;
 mod calendar;
 mod cli;
 mod code_mode;
@@ -16,6 +17,7 @@ mod executor;
 mod gateway;
 mod history;
 mod identity_db;
+mod impact;
 mod inspector;
 mod inventory;
 mod keys;
@@ -819,12 +821,24 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                 println!("{:#}", audit::recent(limit)?);
                 return Ok(());
             }
-            "migration-gate" | "autoscale" => {
+            "recovery" | "checkpoint" | "migration-gate" | "autoscale" => {
                 let mut child = Command::new(
                     env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()),
                 );
                 child.args(["-I", "-B", "-c"]);
-                if cmd == "migration-gate" {
+                if cmd == "recovery" {
+                    child.arg(include_str!("../scripts/recovery.py"));
+                } else if cmd == "checkpoint" {
+                    ensure!(
+                        rest.len() == 3,
+                        "Usage: pipelark checkpoint <directory> <pipeline> <batch>"
+                    );
+                    child.arg(concat!(
+                        "__name__ = 'checkpoint'\n",
+                        include_str!("../native.py"),
+                        "\ncheckpoint_status(*sys.argv[1:])"
+                    ));
+                } else if cmd == "migration-gate" {
                     child
                         .arg(include_str!("../scripts/migration_gate.py"))
                         .arg("--pipelark")
@@ -974,6 +988,23 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         python: env::var("PIPELARK_PYTHON").unwrap_or_else(|_| "python3".into()),
     };
     match args.as_slice() {
+        [cmd, _, mode @ ..] if cmd == "maintenance" => {
+            ensure!(
+                mode.is_empty() || !studio::recovery(),
+                "Recovery mode blocks maintenance changes"
+            );
+            let enabled = match mode {
+                [] => None,
+                [value] if value == "on" => Some(true),
+                [value] if value == "off" => Some(false),
+                _ => anyhow::bail!("Expected on or off"),
+            };
+            println!(
+                "{:#}",
+                schedule::Store::cli_maintenance(&project, enabled).await?
+            );
+            Ok(())
+        }
         [cmd, _] if cmd == "approvals" => approval::list(&project),
         [cmd, _, id] if cmd == "approve" => {
             audit::decision("proposals.approve", id, || approval::approve(&project, id))
@@ -1068,13 +1099,19 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
             );
             Ok(())
         }
-        [cmd, _, id, block] if cmd == "show" || cmd == "edit" => {
-            let result = if cmd == "show" {
+        [cmd, _, id, block] if matches!(cmd.as_str(), "show" | "edit" | "impact" | "propose") => {
+            let result = if cmd == "impact" {
+                impact::read(&project, id, block, None).await?
+            } else if cmd == "show" {
                 studio::read_source(&project, id, block).await?
             } else {
                 let edit = serde_json::from_reader(std::io::stdin())
                     .context("Expected {original,code,revision} JSON on stdin")?;
-                studio::save(&project, id, block, edit, None).await?
+                if cmd == "propose" {
+                    branch::propose(&project, id, block, edit, None).await?
+                } else {
+                    studio::save(&project, id, block, edit, None).await?
+                }
             };
             println!("{result:#}");
             Ok(())

@@ -95,14 +95,57 @@ ones can still resume. Adding or removing the policy changes the pipeline
 metadata and requires a new batch. Older workers with checkpoint support
 reject pipelines that combine the two.
 
+## Combine with the block cache
+
+A batch can use the [block cache](block-cache.md) under these rules.
+
+- Keep the two directories separate. The worker rejects a setting where they
+  are the same or one contains the other, because cache cleanup could delete
+  the files of a batch named after a cached block.
+- Keep the `blocks` value of `PIPELARK_BLOCK_CACHE` unchanged for the whole
+  batch. Adding, removing or changing it blocks recovery, so that restored
+  outputs never mix with results from another cache version. Moving the
+  cache directory is allowed.
+- A pending cached block still needs review. Selecting a block for the cache
+  does not prove that it has no side effects.
+
+Batches started without the block cache keep their previous identity and can
+still resume. A batch that an older worker started with the cache on cannot
+resume after the upgrade. Finish it on the previous version first.
+
+## Check a batch
+
+Read the recovery position without opening `state.json`, which can contain
+sensitive data. Run the command on the worker's host with its service account.
+
+```sh
+pipelark checkpoint /var/lib/pipelark/checkpoints daily_sales sales-20261230
+```
+
+```json
+{"status": "review", "partition": "pipelark_123_456", "completed": 1, "total": 3, "pending": "normalize"}
+```
+
+| Status | Meaning |
+| --- | --- |
+| `active` | A worker holds the batch. Wait for it to stop. |
+| `review` | `pending` was interrupted or not confirmed. Reconcile it before a retry. |
+| `resumable` | The last block was confirmed. Resume from `partition`. |
+| `complete` | Every block was confirmed. The batch cannot resume. |
+| `unknown` | The last block was confirmed, but an older worker did not record the total. Compare `completed` with the plan. |
+| `error` | The state is missing, damaged or unreadable. The exit code is 2. Keep the run on hold. |
+
+The command changes nothing and never prints outputs, context or variables.
+It verifies the checksum of `state.json`. The revision, inputs and Parquet
+files are only checked when a run resumes. It cannot detect external writers
+that outlive the worker.
+
 ## Resume after a failure
 
 1. Stop new starts and confirm the old worker and any external writers have
-   stopped. Match the last recorded `partition` in the batch's private
-   `state.json` with [run history](history.md). Inspect only the fields you
-   need. The file can contain sensitive data.
-2. Check `completed` (the number of confirmed blocks) and `pending`. When
-   `pending` is null, supply the recorded partition as `resume` and omit
+   stopped. [Check the batch](#check-a-batch) and match its `partition` with
+   [run history](history.md).
+2. When `pending` is null, supply the recorded partition as `resume` and omit
    `retry_after_review`. A fully completed batch cannot resume.
 3. If `pending` names a block, [reconcile its effects](reconciliation.md#before-replaying-a-write)
    first. A failure, timeout or missing confirmation can follow a successful
@@ -140,6 +183,8 @@ unconfirmed block successful.
   automatic transfers and artifact uploads are excluded. Keep state between
   blocks in outputs or `context`. Leave other variables unchanged. Process
   globals, open files and side effects in imported modules cannot be restored.
+- Finish every write before the block returns. The worker cannot see a thread,
+  subprocess or remote job that keeps writing after its block is confirmed.
 - The context and live `shared` or `copy` outputs must fit in a 64 MiB JSON
   checkpoint. Use plain lists, dictionaries with string keys, strings, finite
   numbers, booleans and null. Custom objects, repeated references to the same
