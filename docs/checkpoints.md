@@ -27,9 +27,33 @@ pipelark run /srv/pipelines daily_sales
 
 The worker reserves `daily_sales.sales-20261230/` exclusively and locks it
 for the run. Starting that batch again without `resume` fails, even after
-success. Keep these settings out of long-lived services. Scheduled starts
-with checkpoints are rejected. `pipelark local` clears the setting and a
-controller's environment does not configure an SSH worker.
+success. Set the variable on the command that starts or resumes that batch,
+never in a shell profile, `.env` file or service definition. A persistent
+setting makes every scheduled or backfill start of that pipeline fail, along
+with every later run that reuses the batch.
+
+`pipelark local` clears the setting. The bundled `compose.yaml` and SSH worker
+image do not read it from their configuration, and a controller's environment
+does not configure an SSH worker. SSH workers do not support checkpoints.
+
+With the bundled Compose service and a local worker, pass the setting to a
+single `exec`. The `mage_data` volume keeps the batch when the container is
+replaced. Create the directory once:
+
+```sh
+docker compose exec pipelark mkdir -m 0700 /home/pipelark/.mage_data/checkpoints
+```
+
+Then start the batch. Use your `PIPELARK_PROJECT_NAME` in place of `project`
+if you set one. `PIPELARK_VARIABLES` here replaces the service's value, so
+include any variables the pipeline already receives from it.
+
+```sh
+docker compose exec \
+  -e PIPELARK_VARIABLES='{"snapshot":"sales-20261230"}' \
+  -e PIPELARK_CHECKPOINTS='{"daily_sales":{"directory":"/home/pipelark/.mage_data/checkpoints","batch":"sales-20261230"}}' \
+  pipelark pipelark run /workspace/project daily_sales
+```
 
 ## Keep large DataFrames
 

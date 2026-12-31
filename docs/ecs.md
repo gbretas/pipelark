@@ -256,3 +256,11 @@ Redeploy with the desired topology. Check the service counts, history and
 last committed writes before resuming schedules. If a switch fails and
 split remains active, restore the scheduler to one task only after confirming
 the combined controller has stopped.
+
+### Worker quality rules
+
+Set the optional `QualitySecretId` to a secret containing the entire
+[quality map](quality.md). Roll out the controller, scheduler and executors
+together after rotation. A remote run stops before sending inputs if the
+controller and worker have different maps. Leave the parameter empty to
+run without these checks.

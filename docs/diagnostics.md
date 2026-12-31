@@ -30,6 +30,16 @@ The check runs after the block, so it cannot undo what that block or earlier
 exporters wrote. [Review the destination](reconciliation.md#before-replaying-a-write)
 before running the pipeline again.
 
+### Earlier runs
+
+Open a failed run in **History** to see which block failed a quality check,
+with the same causes and next steps. This uses the `quality_failed` field and
+block names in [run history](history.md), so it does not need the worker log.
+History does not record the rule, columns or counts. Runs recorded before this
+field existed show no quality details.
+
+### Missing code
+
 If the message has no code, for example from an older worker, the panel shows
 the general causes for a failed block. Check the worker log for
 `failed quality checks`.

@@ -6,7 +6,8 @@ when you select **Save inputs**. It never runs a block.
 
 The button appears for local projects. It is hidden when Git sync is enabled,
 in recovery mode and for teams without the `edit` action. In those cases,
-change the metadata in the source repository.
+change the metadata in the source repository. With Git sync, the API, CLI and
+MCP can still [read dependencies](#read-with-git-sync).
 
 ## Change inputs
 
@@ -56,7 +57,7 @@ credentials.
 
 | Request | Result |
 | --- | --- |
-| `GET /api/edges/{pipeline}` | `{pipeline, version, blocks: [{uuid, upstream}]}` |
+| `GET /api/edges/{pipeline}` | `{pipeline, revision, version, blocks: [{uuid, upstream}]}` |
 | `PUT /api/edges/{pipeline}` | `204` after saving |
 
 `PUT` accepts the `version` from the read and the complete ordered inputs of
@@ -70,14 +71,26 @@ each changed block. Omitted blocks stay as they are.
 refused, including a stale `version`. `403` means the caller lacks `view` or
 `edit`.
 
+## Read with Git sync
+
+`GET` needs only `view` and works with Git sync enabled. It reads the pipeline
+from the last accepted commit and returns that commit as `revision`. Local
+projects return `null`. Uncommitted changes in the checkout are never returned.
+
+The read does not fetch or write to the repository. It returns `422` before the
+first successful sync, or when the checkout no longer matches the accepted
+commit. Saving stays refused with Git sync, even with a current `version`.
+Recovery mode refuses both requests.
+
 ## CLI and MCP
 
 `edges.get` and `edges.set` use the same checks and locks as the dialog. Both
-need a running native Studio and a local project without Git sync.
+need a running native Studio. `edges.set` also needs a local project without
+Git sync.
 
 | Action | Arguments | Team actions | Result |
 | --- | --- | --- | --- |
-| `edges.get` | `pipeline` | `view` | `{pipeline, version, blocks: [{uuid, upstream}]}` |
+| `edges.get` | `pipeline` | `view` | `{pipeline, revision, version, blocks: [{uuid, upstream}]}` |
 | `edges.set` | `pipeline` and `input` with `version` and `upstream` | `view` and `edit` | `{"status": 204}` after saving |
 
 Read the current inputs first, then send the returned `version` with the

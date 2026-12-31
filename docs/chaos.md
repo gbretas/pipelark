@@ -39,26 +39,41 @@ Every case then checks that:
 ## Lose the controller during a backfill
 
 [stress_backfill_loss.py](../tests/stress_backfill_loss.py) uses the same
-block and isolation for a [backfill](backfill.md) of three minutes. It takes
-about 15 seconds.
+block and isolation for a [backfill](backfill.md) of three minutes. Its four
+cases run in parallel and take about 15 seconds.
 
 ```sh
 python3 -B -S tests/stress_backfill_loss.py
 ```
 
-`SIGKILL` reaches the controller between the two writes of the second minute.
-One case uses the `combined` role with a local worker. The other uses the
-`web` role with the relay and an active scheduler. After a restart, each
-case checks that:
+`SIGKILL` reaches the controller in one of two windows. Each runs in the
+`combined` role with a local worker, and in the `web` role with the relay and
+an active scheduler.
 
-1. The block process stopped. Nothing is written during the rest of its pause
-   and a full scheduling pass.
-2. The batch is `interrupted`, with its minutes `completed`, `started` and
-   `not_started`. It does not resume by itself.
+| Case | Moment of the kill | Batch after the restart |
+| --- | --- | --- |
+| `worker` | Between the two writes of the second minute | `completed`, `started`, `not_started` |
+| `reserved` | After recording the minute, before its worker exists | `started`, `not_started` |
+
+The `reserved` case does not depend on timing. A scheduled worker starts only
+after its `running` event is saved, and that write waits for the history
+lock. The exercise first delivers one minute in its own batch, then takes the
+lock and confirms the other two. It waits until the minute is `started`,
+checks that the controller has no child process, and kills it before
+releasing the lock.
+
+After a restart, each case checks that:
+
+1. No block process remains. Nothing is written during a full scheduling
+   pass, which also outlasts the block's pause.
+2. The batch is `interrupted`, with the minutes in the table. It does not
+   resume by itself.
 3. The old confirmation returns `409`. Selecting the started minute returns
    `422`.
 4. A new preview and confirmation deliver only the third minute, once, in its
    own partition. Nothing is left to select.
+5. In the `reserved` case, history has no event for the lost minute. The
+   records in the schedule directory are enough to block a repeat.
 
 ## Isolation
 
@@ -80,6 +95,10 @@ processes started by the exercise receive signals.
 - All processes share one machine and local file locks. This says nothing
   about locks on network storage, PostgreSQL history, or runs without
   `hold_on_failure`, where the queue continues after a recorded failure.
-- The backfill exercise does not kill the controller between reserving a
-  minute and starting its worker. The started minute keeps its first write and
-  is never replayed, so correct the destination by hand.
+- A backfill minute recorded as `started` is never replayed, even when its
+  worker did not start. Check the destination. It can hold a partial write or
+  nothing at all, so correct it by hand.
+- The `reserved` case kills the controller after `reserved` becomes
+  `started`. The shorter step between those two states has no point where the
+  exercise can hold it, so it is not covered. Both states block a repeat
+  through the same check.

@@ -1,4 +1,50 @@
 // Runs inside the Studio module and uses its state and DOM helpers.
+// A function, not a const: Studio calls into this file before its top level runs.
+function qualityGuidance() {
+  return {
+    causes:[
+      'Schema: a column is missing, repeated or has another type, a required column has nulls, or the output is not a DataFrame or list of objects.',
+      'Duplicates: two or more rows share the same unique key.',
+      'Volume: the row count is outside the configured range.'
+    ],
+    steps:[
+      'Schema: compare the output with columns and not_null for this block in PIPELARK_QUALITY. Look for a renamed field or a changed type at the source.',
+      'Duplicates: look for a join that multiplies rows, a repeated input or overlapping extraction windows.',
+      'Volume: compare filters, dates and source size with a recent successful run.',
+      'Correct the data or the block. Change a rule only if the new output is expected.'
+    ]
+  };
+}
+
+function diagnosisLists(causes, steps) {
+  const nodes = [];
+  for (const [title, tag, items] of [['Possible causes', 'ul', causes], ['Next steps', 'ol', steps]]) {
+    if (!items.length) continue;
+    const list = element(tag);
+    list.style.paddingLeft = '20px';
+    list.style.overflowWrap = 'anywhere';
+    for (const text of items) list.append(element('li', '', text));
+    nodes.push(element('strong', '', title), list);
+  }
+  return nodes;
+}
+
+// Takes one runs.history event. Returns a section, or null unless a quality check failed.
+// Uses only the event, so it also works for old runs whose worker log is gone.
+function historyQualityFailure(event) {
+  if (event?.state !== 'failed' || event.quality_failed !== true) return null;
+  const {causes, steps} = qualityGuidance();
+  const block = event.block || 'A block';
+  const earlier = (event.blocks || []).slice(0, event.completed);
+  steps.push('The check runs after the block, so ' + [...earlier, block].join(', ') +
+    ' may already have written data. Check their destinations before running again.');
+  const section = element('section');
+  section.append(element('p', '', block + ' returned, but its output failed a quality check. Later blocks did not start.'),
+    ...diagnosisLists(causes, steps),
+    element('small', '', 'History records that a check failed, not which rule.'));
+  return section;
+}
+
 // Matches known runtime messages, but never displays them or run variables.
 function diagnoseBlock(block) {
   const uuid = block.uuid, language = block.language || 'python';
@@ -141,14 +187,9 @@ function diagnoseBlock(block) {
   // Drop the block ID first, so a block with the same name as the code cannot match.
   if (/\bQUALITY_FAILED\b/.test(message.replace('Block ' + uuid + ' ', ''))) {
     result.summary = 'The block returned, but its output failed a quality check. Later blocks did not start.';
-    causes.push('Schema: a column is missing, repeated or has another type, a required column has nulls, or the output is not a DataFrame or list of objects.');
-    causes.push('Duplicates: two or more rows share the same unique key.');
-    causes.push('Volume: the row count is outside the configured range.');
-    steps.push(logs + ' It names the failed checks, columns and counts, without cell values.');
-    steps.push('Schema: compare the output with columns and not_null for this block in PIPELARK_QUALITY. Look for a renamed field or a changed type at the source.');
-    steps.push('Duplicates: look for a join that multiplies rows, a repeated input or overlapping extraction windows.');
-    steps.push('Volume: compare filters, dates and source size with a recent successful run.');
-    steps.push('Correct the data or the block. Change a rule only if the new output is expected.');
+    const quality = qualityGuidance();
+    causes.push(...quality.causes);
+    steps.push(logs + ' It names the failed checks, columns and counts, without cell values.', ...quality.steps);
     reviewWrites();
     return result;
   }
@@ -207,15 +248,7 @@ function setupDiagnostics() {
   summary.textContent = 'Diagnose ' + block.uuid + ' · ' + label(result.state);
   const facts = element('dl');
   details(facts, result.facts);
-  body.replaceChildren(element('p', '', result.summary), facts);
-  for (const [title, tag, items] of [['Possible causes', 'ul', result.causes], ['Next steps', 'ol', result.steps]]) {
-    if (!items.length) continue;
-    const list = element(tag);
-    list.style.paddingLeft = '20px';
-    list.style.overflowWrap = 'anywhere';
-    for (const text of items) list.append(element('li', '', text));
-    body.append(element('strong', '', title), list);
-  }
+  body.replaceChildren(element('p', '', result.summary), facts, ...diagnosisLists(result.causes, result.steps));
   body.append(element('small', '', 'Based on run status and block metadata. Studio does not receive tracebacks or block output.' +
     (run?.pipeline === current.uuid && !run.revision ? ' Edits saved after the run started are not reflected.' : '')));
 }

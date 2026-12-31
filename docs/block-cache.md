@@ -26,7 +26,7 @@ and the reason an output was not saved.
 ## Select only pure blocks
 
 A cached block must depend only on its inputs, variables and configuration.
-Its only effect must be the returned value. The worker cannot verify this.
+Its only effect must be the returned value. The worker cannot fully verify this.
 Do not select a block that writes to a destination, calls an API, reads a
 file, clock or environment variable, or uses random values.
 
@@ -50,10 +50,13 @@ The key is a SHA-256 digest of these values.
   including a variable that the block does not use.
 - The pipeline and block IDs, `PIPELARK_PROJECT_ID`, `PIPELARK_ENVIRONMENT`,
   the Python version and the cache format.
+- The names and versions of the packages installed in `PIPELARK_PYTHON`. Any
+  install, upgrade or removal causes a miss for every cached block.
 
-Installed packages are not part of the key. **Change the version string
-whenever you change one.** To clear the cache, stop the workers that use it
-and remove the entries.
+**Change the version string when a package changes without a new version**,
+such as an editable install or a local rebuild. Do the same after a change to
+a system library or a data file that the block uses. To clear the cache, stop
+the workers that use it and remove the entries.
 
 ### How helpers are found
 
@@ -62,10 +65,12 @@ block and its helpers without running them. It reads only the `.py` files
 those statements resolve to in the project directory or its parent. It does
 not scan either directory or read `.env`, YAML or other data files.
 
-When the worker cannot trace the imports, the block runs normally and nothing
+When the worker cannot trace the code, the block runs normally and nothing
 is loaded or saved. The worker log says so. This happens when the block or a
 project helper does one of the following.
 
+- Reads environment variables through `os.environ` or `os.getenv`. Pass the
+  value as a pipeline variable instead, so that it becomes part of the key.
 - Uses `importlib`, `pkgutil`, `runpy`, `zipimport`, `builtins`, `eval`,
   `exec`, `__import__` or `sys.path`.
 - Uses `from package import *` with a project package.
@@ -77,8 +82,9 @@ The same applies after another block changes `sys.path`. An output is also not
 saved if a helper changes while the run is in progress.
 
 Import every project module that the code uses. The worker cannot detect a
-submodule that is available only because another block imported it, or code
-that an installed package loads from the project.
+submodule that is available only because another block imported it, code that
+an installed package loads from the project, or an environment variable that
+an installed package reads.
 
 ## Supported values
 

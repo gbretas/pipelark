@@ -18,6 +18,8 @@ _CACHE_REJECTED = (*_CACHE_WITHHELD, 'get_secret_value', '__file__')
 # Code loaded through these cannot be found by reading import statements.
 _CACHE_DYNAMIC_MODULES = {'builtins', 'importlib', 'pkgutil', 'runpy', 'zipimport'}
 _CACHE_DYNAMIC_NAMES = {'__builtins__', '__import__', '__loader__', '__spec__', 'eval', 'exec'}
+# The key holds no environment variables, so a changed one would return an old output.
+_CACHE_ENVIRONMENT = {'environ', 'environb', 'getenv', 'getenvb'}
 
 
 def _cache_plain(value):
@@ -109,6 +111,10 @@ def _cache_imports(source, package):
               or isinstance(node, ast.Attribute) and node.attr == 'path'
               and isinstance(node.value, ast.Name) and node.value.id == 'sys'):
             raise ValueError('Dynamic import')
+        elif isinstance(node, ast.Attribute) and node.attr in _CACHE_ENVIRONMENT:
+            raise ValueError('Environment access')
+    if any(f'os.{name}' in names for name in _CACHE_ENVIRONMENT):
+        raise ValueError('Environment access')
     if 'sys.path' in names or any(name.split('.')[0] in _CACHE_DYNAMIC_MODULES for name in names):
         raise ValueError('Dynamic import')
     return names
@@ -117,7 +123,8 @@ def _cache_imports(source, package):
 def _cache_helpers(source, root):
     """Digest only the project modules that a block imports, directly or through other helpers.
 
-    Raise when the imports cannot be traced, so that the caller does not use the cache.
+    Raise when the code reads the environment or its imports cannot be traced, so that
+    the caller does not use the cache.
     """
     from hashlib import sha256
 
@@ -187,7 +194,7 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
         try:
             return _cache_helpers(source, root)
         except Exception:
-            # Caching is optional. A block with imports that cannot be traced runs normally.
+            # Caching is optional. A block that cannot be traced runs normally.
             return None
 
     code, helpers, import_path = {}, {}, list(sys.path)
@@ -215,7 +222,11 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
         raise ValueError('Use a private block cache directory owned by the worker')
 
     parents = dict(inputs)
-    worker = [_CACHE_FORMAT, sys.version, os.environ.get('PIPELARK_PROJECT_ID'),
+    # Names such as pandas-2.2.3.dist-info change with each installed version.
+    packages = sorted(name for folder in set(import_path) - {str(root), str(root.parent)}
+                      if os.path.isdir(folder) for name in os.listdir(folder)
+                      if name.endswith(('.dist-info', '.egg-info')))
+    worker = [_CACHE_FORMAT, sys.version, packages, os.environ.get('PIPELARK_PROJECT_ID'),
               os.environ.get('PIPELARK_ENVIRONMENT'), pipeline]
 
     def note(key, message):
@@ -271,7 +282,7 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
         if key not in versions:
             return runner(args, variables)
         if helpers[key] is None or sys.path != import_path:
-            note(key, 'skipped project imports that cannot be traced')
+            note(key, 'skipped environment access or project imports that cannot be traced')
             return runner(args, variables)
         variables = {k: v for k, v in variables.items() if k not in _CACHE_WITHHELD}
         identity = fingerprint(key, args, variables)

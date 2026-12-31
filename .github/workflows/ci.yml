@@ -42,7 +42,7 @@ jobs:
           const read = file => require('node:fs').readFileSync('src/' + file + '.html', 'utf8');
           const [, script] = read('overview').split('<script>');
           if (!script) throw new Error('Missing overview script');
-          const reports = ['shortcuts','palette','diagnostics','edges','lineage','costs'].map(name => require('node:fs').readFileSync('src/' + name + '.js', 'utf8'));
+          const reports = ['shortcuts','palette','diagnostics','backfill','edges','lineage','costs'].map(name => require('node:fs').readFileSync('src/' + name + '.js', 'utf8'));
           const html = read('studio').replace('</script>', () => [...reports, script].join('\n'));
           const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)];
           if (!scripts.length) throw new Error('Missing Studio script');

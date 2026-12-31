@@ -23,6 +23,9 @@ struct Proposal {
     created: u64,
     expires: u64,
     approved: bool,
+    // Blocks that can repeat current data in a backfill. None when they were not checked.
+    #[serde(default)]
+    risk_blocks: Option<Vec<String>>,
 }
 
 // Any value except 0 enables the gate, so a typo cannot silently disable it.
@@ -131,9 +134,34 @@ fn selected_minutes(args: &Value) -> Option<BTreeSet<i64>> {
     minutes.iter().map(Value::as_i64).collect()
 }
 
+/// Refuses a backfill that would fail on confirmation, before it can use up an approval.
+fn check_risk(args: &Value, blocks: &[String]) -> Result<()> {
+    ensure!(
+        blocks.is_empty() || args["input"]["accept_current_data"] == true,
+        "Nothing was proposed. Blocks without pipelark_scheduled_minute can repeat current data: {}. Fix them, or set input.accept_current_data to true after review",
+        blocks.join(", ")
+    );
+    Ok(())
+}
+
+fn risk_summary(blocks: Option<&[String]>) -> String {
+    match blocks {
+        None => "Blocks that can repeat current data: not checked. Compare current_data_blocks in the preview\n".into(),
+        Some([]) => "Blocks that can repeat current data: none found by text search\n".into(),
+        Some(blocks) => {
+            let mut text = format!("Blocks that can repeat current data: {}\n", blocks.len());
+            for block in blocks {
+                // Quoted, so a line break in a name cannot forge a line of the review.
+                text.push_str(&format!("  {block:?}\n"));
+            }
+            text
+        }
+    }
+}
+
 /// Returns a proposal for the client, or None when the call can continue to its own checks.
 /// Spends a matching approval and removes its ID from `args`.
-pub fn gate(
+pub async fn gate(
     project: &Project,
     access: Option<&Access>,
     action: &str,
@@ -165,9 +193,20 @@ pub fn gate(
             items.remove(index);
             Ok(())
         })?;
+        crate::audit::spent(id);
         return Ok(None);
     }
     ensure!(payload.len() <= MAX_BYTES, "Proposal exceeds 1 MB");
+    let risk_blocks = if action == "backfills.run" {
+        let id = args["pipeline"].as_str().context("Expected pipeline")?;
+        let revision = project.revision().await?;
+        Some(crate::backfill::risk_blocks(&revision.project, id)?)
+    } else {
+        None
+    };
+    if let Some(blocks) = &risk_blocks {
+        check_risk(args, blocks)?;
+    }
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)
         .map_err(|e| anyhow::anyhow!("Cannot create a proposal ID: {e}"))?;
@@ -186,6 +225,7 @@ pub fn gate(
             created,
             expires,
             approved: false,
+            risk_blocks,
         });
         Ok(())
     })?;
@@ -287,6 +327,7 @@ fn describe(proposal: &Proposal) -> Result<String> {
             "Backfill {} scheduled minutes, one run each, oldest first\n",
             minutes.len()
         ));
+        changes.push_str(&risk_summary(proposal.risk_blocks.as_deref()));
         args["input"]["minutes"] = json!("(listed below)");
     }
     Ok(printable(&format!("{args:#}\n{changes}")))

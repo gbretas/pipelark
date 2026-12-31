@@ -864,7 +864,8 @@ def main(project, pipeline, partition):
                 value = run_cached(key, runners[key], [read(p, cache[p]) for p in parents], kwargs)
                 try:
                     check_quality(pipeline, key, value)
-                except ValueError:
+                except ValueError as failure:
+                    print(failure, file=sys.stderr, flush=True)
                     print('QUALITY_FAILED', file=replies, flush=True)
                     raise
                 for parent in parents:

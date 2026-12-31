@@ -11,7 +11,8 @@ existing offline checks into one decision.
 
 The gate never runs a pipeline or changes a schedule. It calls these commands
 with a clean environment, so Git sync, database settings and inherited
-credentials do not reach them. It needs Python 3.11 and the `pipelark` binary.
+credentials do not reach them. It needs Python 3.11 or later. Set
+`PIPELARK_PYTHON` if `python3` is an older version.
 
 ## Run the gate
 
@@ -35,15 +36,14 @@ credentials do not reach them. It needs Python 3.11 and the `pipelark` binary.
    }
    ```
 
-4. From the Pipelark checkout, run the gate. Capture stdout and the exit code together.
+4. Run the gate. Capture stdout and the exit code together.
 
    ```sh
-   python3 -I -B scripts/migration_gate.py /private/mage-copy /private/migration/gate.json \
-     --pipelark target/release/pipelark
+   pipelark migration-gate /private/mage-copy /private/migration/gate.json
    ```
 
-Leave the project copy and exports unchanged until it finishes. Omit
-`--pipelark` if the binary is on `PATH`.
+Leave the project copy and exports unchanged until it finishes. The three
+checks use the same binary that runs the gate. Pass `--pipelark` to use another.
 
 ## Read the report
 
@@ -69,7 +69,7 @@ the project. Either count above zero blocks the gate.
 | `plan_failed`, `plan_changed` | The plan could not load, or the project changed during the check. |
 | `parity_different` | At least one export pair differs. |
 | `parity_error` | At least one export pair could not be compared. |
-| `exporter_not_covered` | A declared exporter has no parity check. `pipelark pipelines check` lists them in `exporters_to_review`. |
+| `exporter_not_covered` | A declared exporter has no parity check. See [Fix missing exporter coverage](#fix-missing-exporter-coverage). |
 | `block_not_in_plan` | `checks` names a block that the pipeline does not execute. |
 | `no_rows_compared` | At least one block has only pairs that are empty on the Mage side. Add a partition with rows or move the pipeline to `hold`. |
 
@@ -84,8 +84,31 @@ A top-level `error` means no decision was made.
 | `invalid_arguments`, `invalid_manifest`, `manifest_too_large`, `read_failed` | Correct the command or the gate manifest (up to 1 MiB). List each pipeline and check once. |
 | `exports_not_isolated` | Move the manifests and exports outside the project and any Git checkout. |
 | `checks_not_assigned` | Assign every parity check to one block. |
-| `pipelark_not_found` | Pass the binary with `--pipelark`. |
+| `pipelark_not_found` | Correct the path passed with `--pipelark`. |
 | `inventory_failed`, `parity_failed`, `unexpected_report` | Run the matching command from the first table directly. Use one Pipelark version throughout. |
+
+### Fix missing exporter coverage
+
+`uncovered_exporters` locates each gap by its `order` in the static plan. It is
+empty when every declared exporter is covered and `null` when the plan was not
+checked. This entry has one gap, at step 4:
+
+```json
+{"index": 1, "status": "blocked", "pairs": 2, "empty_pairs": 0, "exporters": 2,
+ "uncovered_exporters": [4], "reasons": ["exporter_not_covered"]}
+```
+
+1. Find the pipeline at that `index` in the gate manifest.
+2. Preview its plan and read the `uuid` of the step with that `order`.
+
+   ```sh
+   pipelark pipelines dry-run daily_sales --cwd /private/mage-copy --json
+   ```
+
+3. If `block_not_in_plan` is also listed, look for a misspelled block ID in `checks`.
+   Otherwise, export both sides for that block and append the pair to the parity manifest.
+   Appending keeps existing check positions unchanged.
+4. Map the block to its check positions in `checks` and run the gate again.
 
 ## Limits
 

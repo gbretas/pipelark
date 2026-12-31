@@ -2805,6 +2805,7 @@ async function loadSchedule(p, refresh = false) {
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
     $('forecast').hidden = !schedule.times.length;
     if (schedule.times.length) renderCalendar($('forecast'), schedule);
+    setupBackfill();
     controls();
     if (settings.open) renderSettings();
   } catch (e) { if (current === p) $('actionError').textContent = e.message; }
@@ -3292,6 +3293,8 @@ async function loadHistory() {
       for (const [i,ms] of (event.stage_ms || []).entries()) {
         info.append(element('dt','',event.blocks[i]),element('dd','mono',duration(ms)));
       }
+      const quality = historyQualityFailure(event);
+      if (quality) entry.append(quality);
       entry.prepend(summary, info);
       panel.append(entry);
       if (['completed','failed','cancelled'].includes(event.state) && Number.isFinite(event.duration_ms)) {

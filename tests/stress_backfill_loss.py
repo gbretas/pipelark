@@ -1,5 +1,6 @@
-"""Kill the controller in the middle of a backfill, restart it, then look for repeated effects."""
+"""Kill the controller before or during a backfill worker, restart it, then look for repeated effects."""
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import http.client
 import json
 import os
@@ -14,7 +15,13 @@ import time
 from stress_chaos import BIN, LOADER, PIPELINE, RELAY, alive, wait
 
 
-def exercise(role, base):
+def children(pid):
+    rows = subprocess.run(['/bin/ps', '-A', '-o', 'ppid=,pid=,command='], check=True, capture_output=True,
+                          text=True, timeout=10).stdout.splitlines()
+    return [row for row in rows if int(row.split(None, 1)[0]) == pid]
+
+
+def exercise(role, window, base):
     controller, remote, tools, state, temp = (base / n for n in ('controller', 'remote', 'bin', 'state', 'tmp'))
     for folder in (controller, remote, tools, state, temp):
         folder.mkdir(mode=0o700)
@@ -70,6 +77,10 @@ def exercise(role, base):
         assert response.status == expected, (path, payload, response.status, body)
         return json.loads(body) if expected < 300 else None
 
+    def kill():
+        os.kill(processes['before'].pid, signal.SIGKILL)
+        processes['before'].wait(timeout=5)
+
     route = f'/api/backfill/{PIPELINE}'
 
     def request(expected=200, **fields):
@@ -84,29 +95,50 @@ def exercise(role, base):
         port = serve('before')
         if role == 'web':
             start('scheduler', 'scheduler', 'Scheduler')
-        confirm = request(minutes=minutes)['confirm']
-        assert effects() == [], 'A preview wrote to the destination'
-        if request(minutes=minutes)['current_data_blocks']:
-            request(409, minutes=minutes, confirm=confirm)
-        assert request(202, minutes=minutes, accept_current_data=True, confirm=confirm)['selected'] == minutes
+        assert request(minutes=minutes)['selected'] == minutes and effects() == [], 'A preview wrote to the destination'
 
-        # The second minute is between its two effects. The third has not started.
-        wait(lambda: len(effects()) == 3, 'the second minute')
-        before = effects()
-        assert [(r[0], r[2]) for r in before] == [
-            (str(first), 'first'), (str(first), 'last'), (str(lost), 'first')], before
-        os.kill(processes['before'].pid, signal.SIGKILL)
-        processes['before'].wait(timeout=5)
-        wait(lambda: not alive(int(before[-1][3])), 'the block process to stop', 2)
+        def begin(chosen):
+            plan = request(minutes=chosen)
+            if plan['current_data_blocks']:
+                request(409, minutes=chosen, confirm=plan['confirm'])
+            accepted = request(202, minutes=chosen, accept_current_data=True, confirm=plan['confirm'])
+            assert accepted['selected'] == chosen, accepted
+            return plan['confirm']
+
+        if window == 'worker':
+            batch, states = minutes, ['completed', 'started', 'not_started']
+            confirm = begin(batch)
+            # The second minute is between its two effects. The third has not started.
+            wait(lambda: len(effects()) == 3, 'the second minute')
+            before = effects()
+            assert [(r[0], r[2]) for r in before] == [
+                (str(first), 'first'), (str(first), 'last'), (str(lost), 'first')], before
+            kill()
+            wait(lambda: not alive(int(before[-1][3])), 'the block process to stop', 2)
+        else:
+            batch, states = [lost, last], ['started', 'not_started']
+            begin([first])
+            wait(lambda: latest() == (False, 'completed', ['completed']), 'the first minute')
+            before = effects()
+            assert [(r[0], r[2]) for r in before] == [(str(first), 'first'), (str(first), 'last')], before
+            # A worker starts only after its "running" event, and that write waits for this lock.
+            # The kill therefore lands before the worker, however long the steps take.
+            history_lock, = (state / 'history/history').glob('*.lock')
+            with history_lock.open('r+') as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                confirm = begin(batch)
+                wait(lambda: latest() == (True, 'running', states), 'the reservation')
+                assert children(processes['before'].pid) == [], 'A worker started without its history event'
+                kill()
 
         port = serve('after')
         # Longer than the block's pause and one full five-second scheduling pass.
         time.sleep(5.5)
         assert effects() == before, 'Late or repeated effect: ' + str(effects())
-        assert latest() == (False, 'interrupted', ['completed', 'started', 'not_started']), latest()
+        assert latest() == (False, 'interrupted', states), latest()
 
         # Neither the old confirmation nor an explicit selection can repeat a started minute.
-        request(409, minutes=minutes, confirm=confirm)
+        request(409, minutes=batch, confirm=confirm)
         request(422, minutes=[lost])
         slots = {s['scheduled_minute']: s['status'] for s in request()['slots']}
         assert slots.pop(last) in ('gap', 'unverified') and set(slots.values()) == {'recorded'}, slots
@@ -116,18 +148,20 @@ def exercise(role, base):
         request(202, minutes=[last], accept_current_data=True, confirm=confirm)
         wait(lambda: latest() == (False, 'completed', ['completed']), 'the remaining minute')
         rows = effects()
-        assert rows[:3] == before and [(r[0], r[2]) for r in rows[3:]] == [
+        assert rows[:len(before)] == before and [(r[0], r[2]) for r in rows[len(before):]] == [
             (str(last), 'first'), (str(last), 'last')], rows
-        assert len({r[1] for r in rows}) == 3, 'Expected one partition per minute: ' + str(rows)
+        assert len({r[1] for r in rows}) == len({r[0] for r in rows}), 'Expected one partition per minute: ' + str(rows)
         view = request()
         assert view['summary']['recorded'] == 3 and view['selected'] == [], view
         events = [(e['state'], e['scheduled_minute']) for e in call('/api/history')['events']]
-        assert events == [('completed', last), ('running', last), ('running', lost),
+        # Without a worker there is no event. Records in the schedule directory protect the lost minute.
+        interrupted = [('running', lost)] if window == 'worker' else []
+        assert events == [('completed', last), ('running', last), *interrupted,
                           ('completed', first), ('running', first)], events
-        return f'{role}: batch interrupted, started minute never repeated, remaining minute delivered once'
+        return f'{role}/{window}: batch interrupted, started minute never repeated, remaining minute delivered once'
     except BaseException:
         for log in base.glob('*.log'):
-            print(f'--- {role}/{log.name}\n{log.read_text()}', file=sys.stderr)
+            print(f'--- {role}/{window}/{log.name}\n{log.read_text()}', file=sys.stderr)
         raise
     finally:
         # Workers exit when their input closes.
@@ -136,9 +170,9 @@ def exercise(role, base):
             process.wait(timeout=5)
 
 
-def scenario(role):
+def scenario(case):
     with TemporaryDirectory(prefix='pipelark-backfill-') as tmp:
-        return exercise(role, Path(tmp).resolve())
+        return exercise(*case, Path(tmp).resolve())
 
 
 if __name__ == '__main__':
@@ -148,6 +182,6 @@ if __name__ == '__main__':
         raise SystemExit(f'Build first or set PIPELARK_BIN. Missing {BIN}')
     began = time.monotonic()
     with ThreadPoolExecutor() as pool:
-        for line in pool.map(scenario, ('combined', 'web')):
+        for line in pool.map(scenario, [(r, w) for r in ('combined', 'web') for w in ('worker', 'reserved')]):
             print('PASS', line)
     print(f'Finished in {time.monotonic() - began:.1f}s')

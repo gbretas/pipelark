@@ -81,6 +81,15 @@ function setupShortcuts() {
   help.onclick = open;
   $('openSettings').after(help);
 
+  // Focus can move while a key is held. Repeats must not type in or press the new target.
+  let pressed;
+  document.addEventListener('keydown', event => {
+    if (!event.repeat) pressed = event.target;
+    else if (event.target !== pressed && (event.key === 'Enter' || event.key.length === 1)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     if (document.querySelector('dialog[open]') || event.target.closest('input, textarea, select, [contenteditable]')) return;

@@ -34,6 +34,10 @@ fn metadata(project: &Project, id: &str) -> Result<PathBuf> {
         env::var_os("PIPELARK_GIT_BRANCH").is_none() && project.revision.is_none(),
         "Edit dependencies in the source repository when Git sync is enabled"
     );
+    metadata_file(project, id)
+}
+
+fn metadata_file(project: &Project, id: &str) -> Result<PathBuf> {
     plan::validate_id(id)?;
     let path = project
         .root
@@ -213,14 +217,21 @@ fn rewrite(id: &str, text: &str, upstream: &BTreeMap<String, Vec<String>>) -> Re
     Ok(text)
 }
 
-fn load(project: &Project, id: &str) -> Result<serde_json::Value> {
-    let text = fs::read_to_string(metadata(project, id)?)?;
+/// With Git sync, reads a temporary snapshot of the accepted commit, never the checkout.
+async fn load(project: &Project, id: &str) -> Result<serde_json::Value> {
+    ensure!(
+        !studio::recovery(),
+        "Recovery mode blocks dependency access"
+    );
+    plan::validate_id(id)?;
+    let revision = project.plan_revision(id).await?;
+    let text = fs::read_to_string(metadata_file(&revision.project, id)?)?;
     let blocks: Vec<_> = validate(id, &text)
         .context("Unable to load pipeline blocks")?
         .into_iter()
         .map(|b| json!({"uuid":b.uuid,"upstream":b.upstream_blocks}))
         .collect();
-    Ok(json!({"pipeline":id,"version":version(&text),"blocks":blocks}))
+    Ok(json!({"pipeline":id,"revision":revision.sha,"version":version(&text),"blocks":blocks}))
 }
 
 fn store(project: &Project, id: &str, edit: &Edit) -> Result<()> {
@@ -273,7 +284,9 @@ pub async fn read(
     if access.is_some_and(|a| !a.allows(&id, "view")) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    load(&project, &id).map_or_else(refuse, |data| Json(data).into_response())
+    load(&project, &id)
+        .await
+        .map_or_else(refuse, |data| Json(data).into_response())
 }
 
 pub async fn save(

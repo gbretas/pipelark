@@ -17,7 +17,13 @@ never fetches. Uncommitted changes are not included.
    the temporary copy.
 3. Copy anything you want to keep from the `Temporary copy` path in the
    terminal.
-4. Press Ctrl+C. **The copy and all its edits are deleted.**
+4. Press Ctrl+C. **The copy and all its edits are deleted.** Closing the
+   terminal, a `SIGTERM` or a Studio failure does the same.
+
+On exit, the command kills Studio and its child processes, then deletes the
+copy. It retries for about two seconds and prints the path if files remain.
+Requests still in progress are cut off, so wait for a save to finish before
+copying files.
 
 ## What is isolated
 
@@ -50,5 +56,8 @@ committed, including any credentials inside them.
   local port while the preview is open.
 - The copy is plain project files. Running `pipelark run` against its path
   from another terminal bypasses these protections.
-- A forced kill or a power loss can leave the temporary directory behind.
+- `kill -9`, Ctrl+\ or a power loss can leave the temporary directory behind.
+  On macOS and Linux, Studio still stops. Delete the leftover directory
+  yourself: it is the parent of the one that holds the `Temporary copy` path.
+- Deletion is a normal file removal, not a secure erase.
 - Partial clones work only if the revision's files were already downloaded.

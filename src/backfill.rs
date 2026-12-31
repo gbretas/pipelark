@@ -62,6 +62,9 @@ struct Batch {
     confirm: String,
     revision: Option<String>,
     minutes: BTreeSet<i64>,
+    // None in batches saved before these fields existed.
+    accept_current_data: Option<bool>,
+    current_data_blocks: Option<Vec<String>>,
     state: String,
     reason: Option<String>,
     started_ms: u64,
@@ -229,10 +232,15 @@ async fn read_schedule(project: &Project, runs: &Runs, id: &str) -> Result<Value
     bail!("Schedule is busy. Try again")
 }
 
-// Blocks that can read or write the same data for every minute. Unreadable sources count.
+/// Lists blocks that can read or write the same data for every minute. Unreadable sources count.
+/// With Git sync, pass the project of an accepted `Revision`, not the checkout.
 // shortcut: a text match cannot prove correct use, replace it if blocks declare their time window.
-fn current_data_blocks(project: &Project, id: &str, blocks: &[crate::plan::Block]) -> Vec<String> {
-    blocks
+pub(crate) fn risk_blocks(project: &Project, id: &str) -> Result<Vec<String>> {
+    ensure!(
+        project.revision.is_some() || env::var_os("PIPELARK_GIT_BRANCH").is_none(),
+        "Read backfill risks from the accepted Git revision"
+    );
+    Ok(crate::plan::load(&project.root, id)?
         .iter()
         .filter(|b| b.kind() != "transformer" || b.upstream_blocks.is_empty())
         .filter(|b| {
@@ -241,7 +249,7 @@ fn current_data_blocks(project: &Project, id: &str, blocks: &[crate::plan::Block
                 .is_ok_and(|code| code.contains("pipelark_scheduled_minute"))
         })
         .map(|b| b.uuid.clone())
-        .collect()
+        .collect())
 }
 
 async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -> Result<Plan> {
@@ -259,7 +267,7 @@ async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -
         None => crate::plan::fingerprint(root, id, &blocks)?,
     };
 
-    let current_data_blocks = current_data_blocks(&revision.project, id, &blocks);
+    let current_data_blocks = risk_blocks(&revision.project, id)?;
 
     // Read the queue before the evidence. A start that lands in between leaves a record.
     let mut schedule = read_schedule(project, runs, id).await?;
@@ -624,6 +632,8 @@ async fn plan_or_start(
                 confirm,
                 revision: plan.revision.sha.clone(),
                 minutes: selected.clone(),
+                accept_current_data: Some(input.accept_current_data),
+                current_data_blocks: Some(plan.current_data_blocks),
                 state: "running".into(),
                 reason: None,
                 started_ms: now,
@@ -744,7 +754,10 @@ fn recent(id: &str) -> Result<Value> {
             };
             json!({
                 "batch": batch.id, "state": state, "reason": batch.reason,
-                "revision": batch.revision, "started_ms": batch.started_ms,
+                "revision": batch.revision,
+                "accept_current_data": batch.accept_current_data,
+                "current_data_blocks": batch.current_data_blocks,
+                "started_ms": batch.started_ms,
                 "finished_ms": batch.finished_ms, "minutes": minutes
             })
         })

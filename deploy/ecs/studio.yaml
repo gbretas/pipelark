@@ -55,6 +55,11 @@ Parameters:
     Default: ''
     Description: Split only. Secret name including its six-character suffix. JSON contains private_key and client_public_key.
     AllowedPattern: '(|[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6})'
+  QualitySecretId:
+    Type: String
+    Default: ''
+    Description: Optional secret name including its six-character suffix. The whole secret is the PIPELARK_QUALITY JSON. Redeploy all services after changing it.
+    AllowedPattern: '(|[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6})'
 
 Rules:
   RequireSplitInputs:
@@ -69,10 +74,16 @@ Rules:
           - !Not [!Equals [!Ref ExecutorSecretId, '']]
           - !Not [!Equals [!Ref ControllerSecretId, !Ref ExecutorSecretId]]
         AssertDescription: Supply distinct controller and executor secret IDs.
+      - Assert: !And
+          - !Not [!Equals [!Ref QualitySecretId, !Ref ControllerSecretId]]
+          - !Not [!Equals [!Ref QualitySecretId, !Ref ExecutorSecretId]]
+        AssertDescription: Keep quality rules in a secret separate from the SSH keys.
 
 Conditions:
   GitEnabled: !Not [!Equals [!Ref GitBranch, '']]
   Split: !Equals [!Ref Topology, split]
+  QualityEnabled: !Not [!Equals [!Ref QualitySecretId, '']]
+  StudioSecrets: !Or [!Condition Split, !Condition QualityEnabled]
   MySQLEnabled: !Not [!Equals [!Ref MySQLSecurityGroupId, '']]
   PostgreSQLEnabled: !Not [!Equals [!Ref PostgreSQLSecurityGroupId, '']]
   DatabaseEnabled: !Or [!Condition MySQLEnabled, !Condition PostgreSQLEnabled]
@@ -316,6 +327,12 @@ Resources:
               - logs:CreateLogStream
               - logs:PutLogEvents
             Resource: !GetAtt Logs.Arn
+          - !If
+            - QualityEnabled
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${QualitySecretId}'
+            - !Ref AWS::NoValue
 
   ExecutionRole:
     Type: AWS::IAM::Role
@@ -477,11 +494,22 @@ Resources:
                 Value: !Sub 'executor.${AWS::StackName}.pipelark.internal'
               - !Ref AWS::NoValue
           Secrets: !If
-            - Split
-            - - Name: SSH_CLIENT_KEY
-                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:private_key::'
-              - Name: SSH_HOST_PUBLIC_KEY
-                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:host_public_key::'
+            - StudioSecrets
+            - - !If
+                - Split
+                - Name: SSH_CLIENT_KEY
+                  ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:private_key::'
+                - !Ref AWS::NoValue
+              - !If
+                - Split
+                - Name: SSH_HOST_PUBLIC_KEY
+                  ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:host_public_key::'
+                - !Ref AWS::NoValue
+              - !If
+                - QualityEnabled
+                - Name: PIPELARK_QUALITY
+                  ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${QualitySecretId}'
+                - !Ref AWS::NoValue
             - !Ref AWS::NoValue
           MountPoints:
             - SourceVolume: workspace
@@ -556,6 +584,11 @@ Resources:
               ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:private_key::'
             - Name: SSH_HOST_PUBLIC_KEY
               ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ControllerSecretId}:host_public_key::'
+            - !If
+              - QualityEnabled
+              - Name: PIPELARK_QUALITY
+                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${QualitySecretId}'
+              - !Ref AWS::NoValue
           MountPoints:
             - SourceVolume: workspace
               ContainerPath: /workspace
@@ -599,12 +632,21 @@ Resources:
               ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ExecutorSecretId}:private_key::'
             - Name: SSH_CLIENT_PUBLIC_KEY
               ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${ExecutorSecretId}:client_public_key::'
+            - !If
+              - QualityEnabled
+              - Name: PIPELARK_QUALITY
+                ValueFrom: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${QualitySecretId}'
+              - !Ref AWS::NoValue
           Command:
             - |
               umask 077
               printf '%s\n' "$SSH_HOST_KEY" > /run/worker/host_key
               printf 'restrict %s\n' "$SSH_CLIENT_PUBLIC_KEY" > /run/worker/authorized_keys
-              unset SSH_HOST_KEY SSH_CLIENT_PUBLIC_KEY
+              if [ -n "${PIPELARK_QUALITY:-}" ]; then
+                printf '%s\n' "$PIPELARK_QUALITY" > /run/worker/quality.json
+                chmod 0644 /run/worker/quality.json
+              fi
+              unset SSH_HOST_KEY SSH_CLIENT_PUBLIC_KEY PIPELARK_QUALITY
               chmod 0644 /run/worker/authorized_keys
               exec /usr/sbin/sshd -D -e -f /etc/ssh/worker-sshd.conf
           MountPoints:

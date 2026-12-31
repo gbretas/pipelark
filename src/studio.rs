@@ -567,10 +567,11 @@ fn page() -> String {
         .replacen(
             "</script>",
             &format!(
-                "{}\n{}\n{}\n{}\n{}\n{}\n{script}",
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{script}",
                 include_str!("shortcuts.js"),
                 include_str!("palette.js"),
                 include_str!("diagnostics.js"),
+                include_str!("backfill.js"),
                 include_str!("edges.js"),
                 include_str!("lineage.js"),
                 include_str!("costs.js")

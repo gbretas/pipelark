@@ -77,7 +77,9 @@ Row lists are scanned in Python, and `unique` keeps every key in memory
 during the check. Account for both in the block timeout and worker memory.
 
 For the SSH worker image, mount the quality map read-only at
-`/run/worker/quality.json`. Configure each worker separately. The controller
-does not forward its environment. Other optional files in that directory
-include `block-cache.json`, `checkpoints.json`, `output-memory-bytes.json`,
+`/run/worker/quality.json`. Configure each worker separately. Use the same JSON on the controller and worker.
+Before sending inputs, the controller checks a digest of the entire map.
+Differences in key order or internal whitespace also stop the run.
+The controller does not forward its environment. Other optional files in that directory
+include `block-cache.json`, `output-memory-bytes.json`,
 `sql-proxies.json` and `sql-pool-size` (a decimal integer from 0 to 64).

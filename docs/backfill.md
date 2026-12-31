@@ -4,6 +4,14 @@ Run scheduled minutes that never started, such as those lost while a schedule
 was paused or a controller was offline. Requests preview by default. Execution
 requires the `confirm` value from an identical, current preview.
 
+## In Pipe Studio
+
+Open the pipeline schedule and select **Backfill**. Enter a UTC window,
+preview it and select the minutes to recover. Recheck the selection after
+changing it. Review any blocks that might read current data before accepting
+that risk. If the connection drops during submission, refresh recent batches
+and check the destination before trying again.
+
 ## Before you start
 
 - Run native Pipe Studio in the combined or web role with
@@ -84,6 +92,11 @@ risk after checking the destination.
 {"input":{"from":29934900,"to":29944979,"confirm":"<value from the preview>","accept_current_data":true}}
 ```
 
+The batch stores the input value of `accept_current_data` and the
+`current_data_blocks` found at confirmation. [`backfills.get`](#follow-or-stop-a-batch)
+returns both. A `null` value means the batch predates this record, not that it
+had no such blocks.
+
 This is a text search. A block that receives the minute through a helper is
 listed, and a mention in a comment hides a block. An empty list does not prove
 that a replay is safe.
@@ -104,7 +117,8 @@ withdraw that code. For long batches, pause merges to the synchronized branch.
 pipelark studio backfills.get daily_sales
 ```
 
-This returns the last 20 batches with the state and partition of each minute.
+This returns the last 20 batches with the state and partition of each minute,
+plus the accepted risk of each batch.
 
 - A failed, cancelled or unconfirmed run stops the batch. Later minutes do not start.
 - To stop early, use **Stop run** on the active partition. Saving any schedule

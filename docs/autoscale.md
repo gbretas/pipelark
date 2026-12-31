@@ -1,18 +1,21 @@
 # Scale ECS executors from the queue
 
-[autoscale.py](../scripts/autoscale.py) adjusts the desired count of the
-**executor** service in a [split ECS deployment](ecs.md). It reads due starts
-and live runs from the shared schedule directory. It simulates by default
-and changes ECS only with `--apply`.
+`pipelark autoscale` adjusts the desired count of the **executor** service in
+a [split ECS deployment](ecs.md). It reads due starts and live runs from the
+shared schedule directory. It simulates by default and changes ECS only with
+`--apply`. The binary embeds [autoscale.py](../scripts/autoscale.py), so no
+repository checkout is needed.
 
 **Experimental.** It has not been validated against a live ECS service or EFS.
 Web and scheduler always stay at their current counts.
 
 ## Before starting
 
-- Run one copy on a private Unix host or a separate task with Python 3.11,
-  AWS CLI v2 and Region configured. The Studio image has no AWS CLI and the
-  template does not provision this process, its network access or its role.
+- Run one copy on a private Unix host or a separate task with the `pipelark`
+  binary, Python 3.11, AWS CLI v2 and Region configured. It uses `python3`
+  unless `PIPELARK_PYTHON` selects another interpreter. The Studio image has
+  no AWS CLI and the template does not provision this process, its network
+  access or its role.
 - Mount the same schedule directory as web and scheduler, including hidden
   files. `--apply` needs write access as the directory owner, UID 1000 in
   the template. Advisory locks must work [across hosts](scheduler-ha.md).
@@ -45,14 +48,15 @@ output() {
   aws cloudformation describe-stacks --stack-name "$STACK" \
     --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text
 }
-python3 scripts/autoscale.py --max-tasks 2 \
+pipelark autoscale --max-tasks 2 \
   --cluster "$(output ClusterName)" --service "$(output ExecutorServiceName)" \
   --schedule /workspace/state/schedules/schedule.json
 ```
 
 The process keeps running and prints a line whenever its decision changes.
 Simulation reads ECS and the schedule directory without taking locks. Review
-a full busy and idle period, then restart with `--apply`.
+a full busy and idle period, then restart the same command with `--apply`.
+Run `pipelark autoscale --help` to list every option.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

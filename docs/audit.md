@@ -30,7 +30,7 @@ the file on a local disk and use one file per workspace.
 | `actor` | Who asked. See [Identify an actor](#identify-an-actor). |
 | `surface` | `studio` (browser and `pipelark studio`), `mcp`, `webhook` or `cli`. |
 | `action` | Name such as `runs.start`, `blocks.edit` or `schedules.set`. |
-| `target` | Pipeline ID, followed by the block, partition or connection alias when there is one. For `keys.revoke`, the key ID. A proposed change ends with its proposal ID, and a decision contains only that ID. Empty when the action has no target. |
+| `target` | Pipeline ID, followed by the block, partition or connection alias when there is one. For `keys.revoke`, the key ID. A proposed change, and the call that uses its approval, end with the proposal ID. A decision contains only that ID. Empty when the action has no target. |
 | `result` | `succeeded`, `proposed`, `denied`, `failed` or `pending`. |
 | `status` | HTTP status. Null while `pending` and for `cli` events. |
 
@@ -63,8 +63,14 @@ An approved change leaves three events:
 1. The MCP call, with result `proposed` and the proposal ID at the end of
    `target`.
 2. The operator's `proposals.approve` or `proposals.reject`, with the same ID.
-3. After an approval, the repeated MCP call with its own result. Match it by
-   actor, action and pipeline. It does not repeat the proposal ID.
+3. After an approval, the repeated MCP call with its own result and the same ID
+   at the end of `target`.
+
+The third event gets the ID when the approval is spent, before the change
+starts. It keeps the ID if the change fails or stays `pending`. A repeated call
+refused before that point, for example because its arguments differ, is `failed`
+without the ID. The trail never stores an unverified ID that a client submits.
+If the link cannot be saved, the change proceeds and Studio logs the problem.
 
 A `proposals.approve` event starts before the review prompt. It is `failed` if
 the operator declines or the proposal has expired, and stays `pending` if the
@@ -72,6 +78,9 @@ review is interrupted. Proposals that expire without a decision add no event.
 
 Set the same `PIPELARK_AUDIT_FILE` in the operator's terminal as on the server.
 Without it, the decision takes effect but is not recorded.
+
+The proposal ID does not reveal the arguments. The trail does not record them,
+so review them before approving.
 
 ## Identify an actor
 
@@ -113,6 +122,8 @@ Studio to begin a new trail.
   requests are not recorded.
 - Direct CLI commands other than `approve` and `reject`, and stdio MCP without
   `--studio`, bypass Studio and the trail.
+- Older trails may contain `edges.edit` for input edits made in the Studio
+  dialog. New events use `edges.set` on every surface.
 - Rows are never pruned. To archive the trail, stop Studio, move the file and
   start again.
 - The service account can modify the file. Copy it to another system if you

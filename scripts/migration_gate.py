@@ -92,7 +92,7 @@ def review(item, row, issues, checks, binary, project):
     # A failed comparison has no row counts.
     empty = sum(pair["status"] != "error" and not pair["baseline"]["rows"] for pair in pairs)
     reasons = []
-    exporters = None
+    exporters = uncovered = None
     if row is None:
         reasons.append("not_in_inventory")
     elif row["verdict"] != "plannable":
@@ -107,9 +107,11 @@ def review(item, row, issues, checks, binary, project):
         elif len(plan["steps"]) != row["executable_blocks"]:
             reasons.append("plan_changed")
         else:
-            declared = {step["uuid"] for step in plan["steps"] if step["kind"] == "data_exporter"}
+            declared = [step for step in plan["steps"] if step["kind"] == "data_exporter"]
             exporters = len(declared)
-            if declared - blocks.keys():
+            # Plan positions locate the gap without printing block names.
+            uncovered = [step["order"] for step in declared if step["uuid"] not in blocks]
+            if uncovered:
                 reasons.append("exporter_not_covered")
             if blocks.keys() - {step["uuid"] for step in plan["steps"]}:
                 reasons.append("block_not_in_plan")
@@ -121,7 +123,7 @@ def review(item, row, issues, checks, binary, project):
         reasons.append("no_rows_compared")
     status = "error" if "error" in states else "blocked" if reasons else "ready"
     return {"status": status, "pairs": len(pairs), "empty_pairs": empty,
-            "exporters": exporters, "reasons": reasons}
+            "exporters": exporters, "uncovered_exporters": uncovered, "reasons": reasons}
 
 
 def gate(project, manifest, binary):
@@ -168,7 +170,7 @@ def gate(project, manifest, binary):
 
 
 def main():
-    parser = Parser(prog="migration-gate", description=__doc__, allow_abbrev=False)
+    parser = Parser(prog="pipelark migration-gate", description=__doc__, allow_abbrev=False)
     parser.add_argument("project", type=Path, help="trusted local copy of the Mage project")
     parser.add_argument("manifest", type=Path, help="gate manifest next to the parity exports")
     parser.add_argument("--pipelark", default="pipelark", help="path to the pipelark binary")

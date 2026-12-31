@@ -19,8 +19,8 @@ to approve.
 
 | Calls | Approval |
 | --- | --- |
-| `search`, JavaScript expressions, reports, block reads, `runs.active`, `runs.history`, `runs.status`, `backfills.get`, `backfills.run` without `confirm`, `schedules.get`, `pipelines.list`, `pipelines.check`, `pipelines.plan`, `blocks.show`, `connections.list`, `connections.check`, `alerts.get`, `ssh.list` | Not needed |
-| Block edits, `runs.start`, `runs.stop`, `backfills.run` with `confirm`, `schedules.set`, `pipelines.create`, `alerts.set`, `alerts.retry`, `ssh.generate`, `ssh.register`, `git.sync` | Required for every call |
+| `search`, JavaScript expressions, reports, block reads, `runs.active`, `runs.history`, `runs.status`, `backfills.get`, `backfills.run` without `confirm`, `schedules.get`, `pipelines.list`, `pipelines.check`, `pipelines.plan`, `blocks.show`, `connections.list`, `connections.check`, `alerts.get`, `ssh.list`, `edges.get` | Not needed |
+| Block edits, `edges.set`, `runs.start`, `runs.stop`, `backfills.run` with `confirm`, `schedules.set`, `pipelines.create`, `alerts.set`, `alerts.retry`, `ssh.generate`, `ssh.register`, `git.sync` | Required for every call |
 
 To stop a run urgently, use Studio or `pipelark studio runs.stop` instead of
 waiting for a proposal.
@@ -65,10 +65,20 @@ the default selection. The `confirm` value stays the same. A team caller needs
 {"action":"backfills.run","pipeline":"daily_sales","input":{"from":29934900,"to":29944979,"minutes":[29935440,29936880],"confirm":"<value from the preview>"}}
 ```
 
-The review lists each minute in the terminal's time zone, the number of runs
-and the accepted Git revision. Set `PIPELARK_GIT_BRANCH` in that terminal as on
-the server. Without it, the review reports local files. The backfill is refused
-if the code or saved schedule changed after the preview.
+If the preview returns `current_data_blocks`, fix those blocks, or
+[accept the risk](backfill.md#accept-blocks-that-ignore-the-minute) by adding
+`"accept_current_data": true` to `input`. Otherwise the call is refused before
+a proposal is created.
+
+The review lists each minute in the terminal's time zone, the number of runs,
+the blocks that can repeat current data and the accepted Git revision. The
+server finds these blocks with a text search when it creates the proposal, so
+an empty list does not prove that a replay is safe. If the review says
+`not checked`, compare `current_data_blocks` in the preview.
+
+Set `PIPELARK_GIT_BRANCH` in that terminal as on the server. Without it, the
+review reports local files. The backfill is refused if the code or saved
+schedule changed after the preview.
 
 One approval covers the whole batch. Rejecting a proposal does not stop a batch
 that already started. See [Follow or stop a batch](backfill.md#follow-or-stop-a-batch).

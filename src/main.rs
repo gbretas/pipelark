@@ -383,13 +383,13 @@ impl Project {
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();
         let protocol = async {
             if remote.is_some() {
-                let expected = plan::fingerprint(&self.root, id, &blocks)?;
+                let expected = worker_fingerprint(plan::fingerprint(&self.root, id, &blocks)?)?;
                 let digest =
                     tokio::time::timeout(std::time::Duration::from_secs(30), replies.next_line())
                         .await??;
                 ensure!(
                     digest.as_deref() == Some(&expected),
-                    "Remote project differs or worker unavailable"
+                    "Remote project or quality settings differ, or worker unavailable"
                 );
             }
             tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -491,7 +491,12 @@ impl Project {
                 }
                 return Ok(Outcome::Cancelled);
             }
-            result = protocol => result?,
+            result = protocol => {
+                if result.as_ref().is_err_and(|e| e.to_string().ends_with(". QUALITY_FAILED")) {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), worker.wait()).await;
+                }
+                result?;
+            },
         }
         if remote.is_some() {
             // Older workers may already have closed stdin after the final result.
@@ -523,6 +528,18 @@ const NATIVE: &str = concat!(
     include_str!("../native.py")
 );
 
+fn worker_fingerprint(project: String) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let Some(raw) = env::var_os("PIPELARK_QUALITY") else {
+        return Ok(project);
+    };
+    let rules = raw.to_str().context("Invalid PIPELARK_QUALITY encoding")?;
+    Ok(format!(
+        "{project}:{:x}",
+        Sha256::digest(rules.trim().as_bytes())
+    ))
+}
+
 async fn remote_worker(
     root: &str,
     id: &str,
@@ -537,7 +554,10 @@ async fn remote_worker(
     };
     let path = snapshot.as_ref().map_or(&path, |(_, root)| root);
     let blocks = plan::load(path, id)?;
-    println!("{}", plan::fingerprint(path, id, &blocks)?);
+    println!(
+        "{}",
+        worker_fingerprint(plan::fingerprint(path, id, &blocks)?)?
+    );
     let python = env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into());
     #[cfg(unix)]
     let mut cmd = supervised_worker(&python, &[])?;

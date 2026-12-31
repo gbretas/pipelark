@@ -22,6 +22,9 @@ const FILE: &str = "PIPELARK_AUDIT_FILE";
 // Matches the default limit of the Axum body extractors behind this middleware.
 const MAX_BODY: usize = 2 * 1024 * 1024;
 static LOG: OnceLock<PathBuf> = OnceLock::new();
+tokio::task_local! {
+    static EVENT: Option<i64>;
+}
 
 /// Pseudonymous caller, set by the native sign-in guard.
 #[derive(Clone)]
@@ -143,6 +146,24 @@ pub fn decision(
         eprintln!("Cannot record audit result for event {id}: {e}");
     }
     outcome
+}
+
+/// Links the current MCP event to the approval it just spent. Does nothing without a trail.
+/// Pass only an ID that matched a stored proposal, because callers can submit anything.
+pub fn spent(proposal: &str) {
+    let (Some(path), Ok(Some(id))) = (LOG.get(), EVENT.try_with(|id| *id)) else {
+        return;
+    };
+    // Saved before the change starts, so an interrupted call keeps the link.
+    let saved = connect(path).and_then(|db| {
+        Ok(db.execute(
+            "UPDATE audit SET target=target||'/'||?1 WHERE id=?2",
+            params![proposal, id],
+        )?)
+    });
+    if let Err(e) = saved {
+        eprintln!("Cannot link audit event {id} to its proposal: {e}");
+    }
 }
 
 /// Newest events first, for the CLI. Reads PIPELARK_AUDIT_FILE without a running Studio.
@@ -310,7 +331,7 @@ pub async fn record(
             let action = match (method, route) {
                 ("POST", "/api/check") => "pipelines.check",
                 ("PUT", "/api/block/{id}/{uuid}") => "blocks.edit",
-                ("PUT", "/api/edges/{id}") => "edges.edit",
+                ("PUT", "/api/edges/{id}") => "edges.set",
                 ("POST", "/api/backfill/{id}") => "backfills.run",
                 ("PUT", "/api/schedule/{id}") => "schedules.set",
                 ("PUT", "/api/alerts") => "alerts.set",
@@ -355,7 +376,7 @@ pub async fn record(
         }
     };
 
-    let mut response = next.run(req).await;
+    let mut response = EVENT.scope(id, next.run(req)).await;
     let status = response.status();
     let mut failed = !status.is_success();
     let mut proposal = None;

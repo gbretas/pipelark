@@ -83,6 +83,8 @@ def workload(schedule):
         elif entry['enabled'] and any(now - WINDOW_MINUTES < m <= now for m in queue['pending']):
             waiting.add(pipeline)
     for path in schedule.parent.glob('.pipelark-status-*'):
+        if path.suffix == '.stop':  # Stop requests from the other controller hold only a partition.
+            continue
         run = json.loads(path.read_bytes())
         # A lost controller leaves "running" behind. Keep treating it as live work.
         if run['state'] in ('running', 'stopping'):
@@ -185,7 +187,7 @@ def tick(args, clock):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog='pipelark autoscale', description=__doc__)
     parser.add_argument('--cluster', required=True)
     parser.add_argument('--service', required=True, help='executor service, never web or scheduler')
     parser.add_argument('--schedule', type=Path, default=os.environ.get('PIPELARK_SCHEDULE_FILE'),

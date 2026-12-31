@@ -1,6 +1,6 @@
 use crate::source::{self, file_git, output};
 use anyhow::{Context, Result, ensure};
-use std::{env, fs, path::Path, process::Stdio};
+use std::{env, fs, path::Path, process::Stdio, time::Duration};
 use tokio::process::Command;
 
 const HELP: &str = "Usage: pipelark preview <project> <revision>
@@ -22,12 +22,29 @@ pub async fn run(args: &[String]) -> Result<()> {
     let [project, revision] = args else {
         anyhow::bail!("{HELP}");
     };
+    let work = tempfile::tempdir()?;
+    // Keep the Git snapshot in here too, so one removal covers every file.
+    tempfile::env::override_temp_dir(work.path())
+        .map_err(|_| anyhow::anyhow!("Preview directory already set"))?;
     // Poll signals first so an interrupted checkout also removes its files.
-    tokio::select! {
+    let result = tokio::select! {
         biased;
         result = stopped() => result,
-        result = serve(Path::new(project), revision) => result,
+        result = serve(Path::new(project), revision, work.path()) => result,
+    };
+    discard(work.path()).await.and(result)
+}
+
+// Killed processes can still finish one write, which makes a single removal fail.
+async fn discard(path: &Path) -> Result<()> {
+    for _ in 0..100 {
+        if fs::remove_dir_all(path).is_ok() || !path.exists() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    fs::remove_dir_all(path)
+        .with_context(|| format!("Cannot delete the preview copy. Remove {}", path.display()))
 }
 
 #[cfg(unix)]
@@ -97,7 +114,7 @@ async fn isolate(root: &Path, repo: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn serve(project: &Path, revision: &str) -> Result<()> {
+async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
     for name in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -128,11 +145,10 @@ async fn serve(project: &Path, revision: &str) -> Result<()> {
         "revision lookup",
     )
     .await?;
-    let work = tempfile::tempdir()?;
-    let repo = work.path().join("repo").join(name);
+    let repo = work.join("repo").join(name);
     isolate(&root, &repo).await?;
     let (_snapshot, path) = source::checkout(&repo, &sha).await?;
-    let home = work.path().join("home");
+    let home = work.join("home");
     fs::create_dir(&home)?;
 
     let exe = env::current_exe()?;
