@@ -34,8 +34,8 @@ Choose recipients authorized to see identifiers from every pipeline.
 A rejection happens before any block runs, for example when the pipeline was
 renamed or its plan became invalid. Unlike `preflight`, the minute leaves the
 queue and is not retried. The schedule stays enabled, so later minutes can be
-skipped too. They send no further notice until a scheduled start is accepted, or
-the schedule is paused or changed.
+skipped too. If the notice could not be queued, the next rejection retries the notice.
+Once queued, another notice requires an accepted start or a schedule save.
 
 1. Read `queue.last_rejection_reason` and `queue.last_rejected` in
    `schedules.get`, or the last rejection under **Schedule** in Pipe Studio.

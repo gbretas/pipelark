@@ -146,7 +146,7 @@ function rejectionDiagnostic(queue) {
   if (!reason) {
     return accepted > minute
       ? element('span', '', 'Last skipped start: ' + utc(minute) + '. A later start was accepted.')
-      : element('span', 'warning', 'Last skipped start: ' + utc(minute) + '. No reason is recorded. ' + logs);
+      : element('span', '', 'Last skipped start: ' + utc(minute) + '. No reason is recorded. ' + logs);
   }
   const [, cause, step, recorded] = [
     ['Pipeline missing', 'The pipeline was renamed or removed, or its plan or schedule parameters are invalid in the source used by the scheduler.',

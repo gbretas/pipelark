@@ -98,3 +98,18 @@ jobs:
             "$python" -B -S "tests/stress_$suite.py"
             echo "::endgroup::"
           done
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build Studio and executor from the distributed Docker context
+        run: |
+          docker build --target studio -t pipelark-studio:ci .
+          docker build --target executor -t pipelark-executor:ci .
+          for image in pipelark-studio:ci pipelark-executor:ci; do
+            docker run --rm --network none --entrypoint pipelark "$image" --version
+          done

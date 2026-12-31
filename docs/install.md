@@ -80,11 +80,13 @@ To roll back:
    file before switching back. This command must print nothing:
 
    ```sh
-   grep -nE '"(preflight_error|last_rejection_reason|retry_at|coverage_gap)":' "$PIPELARK_SCHEDULE_FILE"
+   grep -nE '"(preflight_error|last_rejection_reason|rejection_notice_pending|retry_at|coverage_gap)":' "$PIPELARK_SCHEDULE_FILE"
    ```
 
    If it prints a line, pause that schedule again in Beta 14, even if it is
-   already paused.
+   already paused. If a rename hid the old ID in Studio, use
+   `pipelark studio schedules.get OLD_ID` and [schedules.set](teams.md)
+   with the original ID, current revision, pending minutes and `enabled=false`.
 2. If you use [alerts](alerts.md), keep Beta 14 running until the delivery queue
    is empty. Beta 13 cannot send the scheduling and backfill notices added in
    Beta 14. It spends their five attempts and leaves them in the queue, where

@@ -91,6 +91,8 @@ struct Queue {
     // Set while rejections continue. An accepted start or a saved schedule clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     last_rejection_reason: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    rejection_notice_pending: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_at: Option<i64>,
     // First and last minute never checked because the scheduler was down too long.
@@ -835,18 +837,32 @@ impl Store {
             StatusCode::ACCEPTED => {
                 q.last_accepted = Some(minute);
                 q.last_rejection_reason = None;
+                q.rejection_notice_pending = false;
             }
             _ => {
                 let reason = rejection_reason(status);
                 q.last_rejected = Some(minute);
-                opened = q.last_rejection_reason.replace(reason.to_owned()).is_none();
+                opened = q.last_rejection_reason.replace(reason.to_owned()).is_none()
+                    || q.rejection_notice_pending;
+                q.rejection_notice_pending = false;
                 eprintln!("Schedule rejected for {id} at minute {minute} ({status}): {reason}");
             }
         }
         let saved = self.save(&mut state);
         drop(state);
-        if opened {
-            crate::alerts::rejected(project, id);
+        if opened
+            && std::env::var_os("PIPELARK_ALERTS_FILE").is_some()
+            && !crate::alerts::rejected(project, id)
+        {
+            // The transaction still excludes schedule edits. Retry on the next rejection.
+            let mut state = self.state.lock().unwrap();
+            state
+                .entries
+                .get_mut(id)
+                .unwrap()
+                .queue
+                .rejection_notice_pending = true;
+            self.save(&mut state)?;
         }
         saved.map(|()| true)
     }
@@ -1238,6 +1254,7 @@ pub async fn settings(
         // Saving without changes is how an operator asks for a check right after a repair.
         s.queue.retry_at = None;
         s.queue.last_rejection_reason = None;
+        s.queue.rejection_notice_pending = false;
         if reset {
             s.queue.cancelled += s.queue.pending.len() as u64;
             s.queue.pending.clear();
