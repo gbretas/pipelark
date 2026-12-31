@@ -2,8 +2,10 @@
 
 Send workspace alerts to one email address, one phone number or both.
 Each message identifies the pipeline, run partition and last known block
-when available. Keep sensitive data out of these identifiers. Alerts omit
-run variables, block output, exception text and logs.
+when available. It ends with the UTC time when Studio queued the alert,
+because retries or a restart can delay delivery. Keep sensitive data out of
+these identifiers. Alerts omit run variables, block output, exception text
+and logs.
 
 | State | What to check |
 | --- | --- |
@@ -14,9 +16,11 @@ run variables, block output, exception text and logs.
 | `preflight` | A scheduled run is waiting because a check failed before start. Review `preflight_error` in the [schedule queue](teams.md). One notice per incident. |
 | `expired` | A scheduled run waited 24 hours and left the queue without starting. See below. |
 | `backfill_stopped` | A backfill stopped before confirming its next run. Check the batch reason under **Backfill** before starting the remaining minutes. |
+| `held` | Scheduled starts for the pipeline are on hold until someone reviews the last scheduled run. See below. |
 
-The last three have no run to open, so their partition is `not_started`.
-They never include the error, host or scheduled minutes.
+`preflight`, `expired` and `backfill_stopped` have no run to open, so their
+partition is `not_started`. For `held` it is `unconfirmed`, because the run may
+have started. These four never include the error, host or scheduled minutes.
 
 The controller sends one stall warning per block and a separate alert if
 the run fails. A disconnected controller cannot send its own warning.
@@ -39,6 +43,24 @@ the next expiry tries again.
 3. Preview a [backfill](backfill.md) for the missed interval. Expired runs
    do not start on their own.
 
+### Schedules on hold
+
+A controller that stops during a scheduled run leaves its result unconfirmed.
+With **Require review after failure or cancellation**, a run that ends that way
+also holds the schedule. The scheduler checks for holds after startup and while running.
+It queues a `held` notice and records the minute to suppress repeats on restart. Later scheduled starts stay queued and expire after 24 hours, and
+manual starts are refused, so review the hold promptly.
+
+1. Stop leftover workers and sessions that can still write.
+2. Open **Schedule** in Pipe Studio and compare **Check history** with the
+   destination. An empty history does not rule out a write.
+3. Reconcile partial results, then choose **Confirm review**. This skips the
+   held minute, and later queued starts may run immediately.
+
+For CLI and MCP steps, see
+[Queue limits and recovery](teams.md#queue-limits-and-recovery).
+Never confirm a review automatically in response to this notice.
+
 ### Cancellation notices
 
 Enable **Notify on cancelled runs** in Pipe Studio or send
@@ -51,7 +73,7 @@ remote stop that ends as failed uses the failure path instead.
 Before rolling back to a build without this setting, drain pending
 cancellation notices and remove the `notify_cancelled` key from the file.
 Older controllers reject unknown keys, even when the value is false.
-Drain `preflight`, `expired` and `backfill_stopped` notices too. Beta 13
+Drain `preflight`, `expired`, `backfill_stopped` and `held` notices too. Beta 13
 cannot deliver them and marks them exhausted after five attempts.
 
 During migration, compare each Mage callback with the actual action you

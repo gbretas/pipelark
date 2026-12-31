@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formatdate
@@ -32,6 +33,12 @@ NOT_STARTED = {
         "backfill stopped",
         "The next run was not confirmed. Check the reason under Backfill in Pipe Studio"
         " before starting the remaining minutes.",
+    ),
+    "held": (
+        "schedule on hold",
+        "Review required. The last scheduled run did not finish cleanly and may have written data."
+        " Stop leftover workers, compare History with the destination,"
+        " then confirm the review in Pipe Studio.",
     ),
 }
 
@@ -137,6 +144,9 @@ def deliver(event):
         if not block or not block.isprintable():
             raise ValueError
         body += f" - block {block[:255]}"
+    # Alerts queued by older builds have no time.
+    if (recorded_at := event.get("recorded_at")) is not None:
+        body += f" - {datetime.fromtimestamp(recorded_at, timezone.utc):%Y-%m-%d %H:%M} UTC"
 
     config = event["config"]
     if config.keys() - {"smtp", "sms", "stall_seconds"}:

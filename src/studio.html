@@ -1779,7 +1779,7 @@ function resetPlan() {
   clearEditor();
   showProgress();
 }
-async function loadPlan(expected, selected) {
+async function loadPlan(expected, selected, carry) {
   resetPlan();
   const request = planRequest;
   $('planMessage').hidden = false;
@@ -1789,7 +1789,7 @@ async function loadPlan(expected, selected) {
   $('useRevision').hidden = true;
   controls();
   try {
-    const result = await api('/api/plan/' + segment(current.uuid));
+    const result = carry?.plan ?? await api('/api/plan/' + segment(current.uuid));
     if (request !== planRequest) return;
     if (expected && result.revision !== expected) throw Error('Another revision is available. Review the latest commit before running.');
     if (!result.blocks.length) throw Error('This pipeline has no executable blocks.');
@@ -1817,7 +1817,7 @@ async function loadPlan(expected, selected) {
       }
     }
     if (findings.length) showFinding();
-    openBlock(cards.has(selected) ? selected : findings[0]?.block ?? plan.blocks[0].uuid);
+    openBlock(cards.has(selected) ? selected : findings[0]?.block ?? plan.blocks[0].uuid, carry);
   } catch (error) {
     if (request !== planRequest) return;
     plan = null;
@@ -2118,7 +2118,7 @@ function clearEditor() {
   $('languageLabel').textContent = '';
   $('outputAdvice').hidden = true;
 }
-async function openBlock(uuid) {
+async function openBlock(uuid, carry) {
   clearEditor();
   const block = plan.blocks.find(b=>b.uuid===uuid);
   const output = block.output;
@@ -2160,12 +2160,13 @@ async function openBlock(uuid) {
   controls();
   try {
     if (uuid === '.' || uuid === '..') throw Error('Invalid block name.');
-    const data = await api(target.path);
+    const data = carry?.source ?? await api(target.path);
     if (file !== target) return;
     if ('revision' in data && data.revision !== plan.revision) throw Error('The source revision changed. Reload the plan to review it.');
     file.original = data.code;
     code.value = data.code;
     file.value = code.value;
+    if (carry) code.value = carry.draft;
     file.loaded = true;
     setupGitReview(target);
     $('editorMessage').hidden = true;
@@ -2597,6 +2598,27 @@ $('useRevision').onclick = async () => {
         dialog.close();
         loadPlan(revision, target.uuid);
       };
+      if (incoming.code === target.original) {
+        note.textContent = 'This block is unchanged. Keep your draft and review the updated plan before publishing.';
+        const keep = element('button', '', 'Keep draft on ' + short(revision));
+        keep.onclick = async () => {
+          keep.disabled = true;
+          try {
+            const next = await api('/api/plan/' + segment(current.uuid));
+            if (!dialog.open || target !== file || run?.sync?.revision !== revision ||
+                busy() || next.revision !== revision ||
+                !next.blocks.some(b => b.uuid === target.uuid && b.language === target.language)) throw Error();
+            const carry = {plan:next, source:incoming, draft:code.value};
+            dialog.close();
+            await loadPlan(revision, target.uuid, carry);
+            code.focus();
+          } catch {
+            note.textContent = 'Cannot switch safely. Your draft is still in the editor.';
+            keep.disabled = false;
+          }
+        };
+        dialog.append(keep);
+      }
       dialog.append(use);
     } catch { note.textContent = 'Cannot compare this revision. Your draft is still in the editor.'; }
     return;
@@ -2641,7 +2663,7 @@ function showProgress() {
   badge($('jumpRun'), state);
   const progress = !recovering() && names.length ? (own ? run.completed : 0) + ' / ' + countLabel(names.length) : '';
   if ($('progress').textContent !== progress) $('progress').textContent = progress;
-  const message = recovering() ? 'Compare queued starts with committed deliveries before pausing. Pause cancels all queued starts.' : run?.busy ? 'All execution slots are busy.' : own ? run.message
+  const message = recovering() ? 'Compare queued starts with committed deliveries before pausing. Pause cancels all queued starts.' : run?.draining ? 'Shutting down. New starts are on hold until restart.' : run?.busy ? 'All execution slots are busy.' : own ? run.message
     : plan ? 'Runs saved blocks. Exporters can write to external systems.' : '';
   if ($('message').textContent !== message) $('message').textContent = message;
   $('message').dataset.state = state;
@@ -2858,7 +2880,7 @@ async function loadSchedule(p, refresh = false) {
         line.append(element('span', 'warning', 'Not scanned: ' + dates.join(' – ') + ' UTC. Check deliveries before backfilling.'));
       }
       if (queue.coverage_gap) queueAction('Mark as reviewed', {review_gap:queue.coverage_gap});
-      if (schedule.enabled && !recovering() && queue.checked_through != null && Date.now()/60000 - queue.checked_through >= 3) {
+      if (schedule.enabled && review == null && !recovering() && queue.checked_through != null && result.server_minute - queue.checked_through >= 3) {
         $('scheduleState').textContent = 'Scheduler check overdue';
         $('scheduleState').dataset.state = 'waiting';
         line.append(element('span','warning','Last scan: ' + new Date(queue.checked_through * 60000).toISOString()));

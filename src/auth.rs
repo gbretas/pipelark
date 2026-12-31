@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     env,
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -125,7 +126,37 @@ pub fn csrf(h: &HeaderMap) -> bool {
         && h.get(header::ORIGIN)
             .is_some_and(|o| o == origin().as_str())
 }
-pub fn session(h: &HeaderMap) -> Option<String> {
+
+/// Identity storage failed, so the caller's access is unknown. Never treat it as a refusal or a pass.
+pub struct Unavailable;
+impl IntoResponse for Unavailable {
+    fn into_response(self) -> Response {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "5")],
+            "Sign-in service unavailable. No pipeline action was started. Wait a moment and try again.",
+        )
+            .into_response()
+    }
+}
+impl From<Unavailable> for StatusCode {
+    fn from(_: Unavailable) -> Self {
+        Self::SERVICE_UNAVAILABLE
+    }
+}
+static DOWN: AtomicBool = AtomicBool::new(false);
+// Log transitions only. Driver errors can carry emails, so their text stays out.
+pub fn stored<T>(result: Result<T>) -> Result<T, Unavailable> {
+    let down = result.is_err();
+    if DOWN.swap(down, Ordering::Relaxed) != down {
+        eprintln!(
+            "Pipe Studio identity storage {}",
+            if down { "is unavailable" } else { "recovered" }
+        );
+    }
+    result.map_err(|_| Unavailable)
+}
+fn session_cookie(h: &HeaderMap) -> Option<&str> {
     let mut value = None;
     for line in h.get_all(header::COOKIE) {
         for pair in line.to_str().ok()?.split(';') {
@@ -136,17 +167,30 @@ pub fn session(h: &HeaderMap) -> Option<String> {
             }
         }
     }
-    let email = identity_db::session(&digest(value?)).ok()??;
-    allowed(&email).then_some(email)
+    value
 }
-fn authenticate_mcp(h: &HeaderMap) -> Option<(String, String)> {
+pub fn checked_session(h: &HeaderMap) -> Result<Option<String>, Unavailable> {
+    let Some(value) = session_cookie(h) else {
+        return Ok(None);
+    };
+    Ok(stored(identity_db::session(&digest(value)))?.filter(|email| allowed(email)))
+}
+pub fn session(h: &HeaderMap) -> Option<String> {
+    checked_session(h).ok().flatten()
+}
+fn bearer(h: &HeaderMap) -> Option<&str> {
     let mut headers = h.get_all(header::AUTHORIZATION).iter();
     let (scheme, token) = headers.next()?.to_str().ok()?.split_once(' ')?;
     if headers.next().is_some() || !scheme.eq_ignore_ascii_case("Bearer") || token.len() < 32 {
         return None;
     }
-    let (email, family) = identity_db::token(&digest(token)).ok()??;
-    allowed(&email).then_some((email, family))
+    Some(token)
+}
+fn authenticate_mcp(h: &HeaderMap) -> Result<Option<(String, String)>, Unavailable> {
+    let Some(token) = bearer(h) else {
+        return Ok(None);
+    };
+    Ok(stored(identity_db::token(&digest(token)))?.filter(|(email, _)| allowed(email)))
 }
 pub async fn guard(
     State(policy): State<Option<Policy>>,
@@ -158,7 +202,11 @@ pub async fn guard(
     let path = route.as_str();
     let mcp = path == "/mcp";
     let email = if mcp {
-        let Some((email, family)) = authenticate_mcp(h) else {
+        let identity = match authenticate_mcp(h) {
+            Ok(identity) => identity,
+            Err(e) => return e.into_response(),
+        };
+        let Some((email, family)) = identity else {
             return (StatusCode::UNAUTHORIZED,[(header::WWW_AUTHENTICATE,format!("Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:read\"",issuer()))]).into_response();
         };
         eprintln!("MCP access actor={} family={}", digest(&email), family);
@@ -195,7 +243,11 @@ pub async fn guard(
         if !permitted {
             return StatusCode::FORBIDDEN.into_response();
         }
-        let Some(email) = session(h) else {
+        let identity = match checked_session(h) {
+            Ok(identity) => identity,
+            Err(e) => return e.into_response(),
+        };
+        let Some(email) = identity else {
             return if path == "/" {
                 Redirect::to("/auth/login").into_response()
             } else {
@@ -226,9 +278,8 @@ fn user(h: &HeaderMap) -> Result<String, StatusCode> {
     if !csrf(h) {
         return Err(StatusCode::FORBIDDEN);
     }
-    session(h).ok_or(StatusCode::UNAUTHORIZED)
+    checked_session(h)?.ok_or(StatusCode::UNAUTHORIZED)
 }
-const FAIL: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 async fn issue(h: HeaderMap, Json(k): Json<Key>) -> Reply {
     let email = user(&h)?;
     if !(1..=90).contains(&k.days)
@@ -239,22 +290,20 @@ async fn issue(h: HeaderMap, Json(k): Json<Key>) -> Reply {
         return Err(StatusCode::BAD_REQUEST);
     }
     let token = format!("plk_{}", random());
-    if !identity_db::issue(
+    if !stored(identity_db::issue(
         &digest(&token),
         &email,
         now() + 86400 * i64::from(k.days),
         k.label.trim(),
         &random(),
-    )
-    .map_err(|_| FAIL)?
-    {
+    ))? {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     Ok(Json(json!({"token":token})))
 }
 async fn list(h: HeaderMap) -> Reply {
-    let email = session(&h).ok_or(StatusCode::UNAUTHORIZED)?;
-    let keys = identity_db::keys(&email).map_err(|_| FAIL)?;
+    let email = checked_session(&h)?.ok_or(StatusCode::UNAUTHORIZED)?;
+    let keys = stored(identity_db::keys(&email))?;
     Ok(Json(
         json!({"email":email,"keys":keys,"resource":resource()}),
     ))
@@ -264,7 +313,7 @@ async fn revoke(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<StatusCode, StatusCode> {
     let email = user(&h)?;
-    identity_db::revoke(&email, &id).map_err(|_| FAIL)?;
+    stored(identity_db::revoke(&email, &id))?;
     Ok(StatusCode::NO_CONTENT)
 }
 pub fn routes() -> Router {

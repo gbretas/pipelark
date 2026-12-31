@@ -40,8 +40,24 @@ With native sign-in it also covers issuing and revoking personal keys.
 `pipelark approve` and `pipelark reject` are recorded as `proposals.approve`
 and `proposals.reject`. See [Trace an approval](#trace-an-approval).
 
-It never stores source code, JavaScript expressions, run parameters, schedule
-settings, connection strings, tokens, email addresses, IP addresses or error
+Some requests share an API action but carry different risks. The trail names
+them separately on every surface:
+
+| Recorded action | Request |
+| --- | --- |
+| `backfills.preview` | `backfills.run` without `confirm`. Nothing runs. |
+| `backfills.run` | A confirmed batch. |
+| `schedules.release_hold` | `schedules.set` with `acknowledge_minute`. It releases a schedule held for review and can change settings in the same request. |
+| `schedules.check_now` | `schedules.set` with `check_now`. A queued run can start immediately. |
+| `schedules.review_gap` | `schedules.set` with only `review_gap`. |
+| `schedules.set` | Any other schedule change, including a pause. |
+
+These are audit names. Keep sending `backfills.run` and `schedules.set` to
+Studio. The confirmation value and the minutes are not stored. Input that is not
+a JSON object keeps the general name.
+
+The trail never stores source code, JavaScript expressions, run parameters,
+schedule settings, connection strings, tokens, email addresses, IP addresses or error
 messages. A pipeline, block, partition, batch or alias that does not look like
 an ID is stored as `invalid`.
 
@@ -128,6 +144,8 @@ Studio to begin a new trail.
   `backfills.stop` records both. Match them through `backfills.get`.
 - Older trails may contain `edges.edit` for input edits made in the Studio
   dialog. New events use `edges.set` on every surface.
+- Trails from earlier versions record previews as `backfills.run` and hold
+  releases as `schedules.set`. Include both old and new names in filters.
 - Rows are never pruned. To archive the trail, stop Studio, move the file and
   start again.
 - The service account can modify the file. Copy it to another system if you

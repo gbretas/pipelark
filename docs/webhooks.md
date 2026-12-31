@@ -68,9 +68,23 @@ schedule alone does not disable manual starts or webhooks.
     still be in progress, so retry once with the same ID. If the message
     persists, reconcile active runs, History and the destination.
     Claims created before receipts were introduced also report this.
-- **409** without that message can indicate an active run or a schedule hold.
+- **409** with any other body started nothing. Decide from its text:
+  - `This pipeline is already running`: back off and retry with the same ID.
+  - `Scheduled start in progress or awaiting review`: check the schedule in
+    Studio. If it needs review, retries keep failing until someone resolves it.
+  - Empty: another controller may be running this pipeline or changing the
+    project. Back off, and check active runs if it persists.
 - **429** means capacity is busy. Back off and retry with the same ID.
   Webhook events do not enter the time-based schedule backlog.
+- **503** with a `Retry-After` header means Studio is restarting and this
+  request started nothing. Wait at least that many seconds, then retry with
+  the same ID. A long `PIPELARK_DRAIN_SECONDS` can require several retries.
+  Events already claimed still return their 409 receipt during shutdown.
+- **503** without `Retry-After` is a controller or storage failure. Investigate
+  before retrying.
+- **No response**, or a gateway error from the proxy, can happen once Studio
+  stops. The outcome is unknown. Retry with the same ID after it returns: an
+  earlier start is reported as `Event already claimed`, never repeated.
 - **412** means the expected revision differs. Review the new revision.
   For other failures, investigate before retrying with the same ID.
 

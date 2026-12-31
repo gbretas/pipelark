@@ -131,9 +131,11 @@ impl Trace<'_> {
     }
 }
 
+static FORCED_SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl Drop for Trace<'_> {
     fn drop(&mut self) {
-        if !self.finished {
+        if !self.finished && !FORCED_SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
             self.emit("cancelled");
         }
     }
@@ -787,10 +789,14 @@ fn main() -> Result<()> {
     if args.as_slice() == ["__expression"] {
         return code_mode::evaluate();
     }
-    run_cli(args)
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = runtime.block_on(run_cli(args));
+    if FORCED_SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+        runtime.shutdown_timeout(std::time::Duration::from_millis(500));
+    }
+    result
 }
 
-#[tokio::main]
 async fn run_cli(args: Vec<String>) -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     if let [cmd, root, id, partition, revision @ ..] = args.as_slice()

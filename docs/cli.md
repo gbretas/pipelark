@@ -172,6 +172,34 @@ The client writes errors to stderr and exits with a nonzero status. It
 follows no redirects and makes no automatic retries. If the 90-second
 timeout expires, check Studio before repeating an operation.
 
+## Diagnose a failed or stuck pipeline
+
+These commands only read state. Run them against the Studio that owns the
+schedule, in this order. Replace `daily_sales` with the pipeline ID.
+
+1. `pipelark studio runs.active` lists runs in progress.
+2. `pipelark studio runs.status daily_sales` shows the current or latest
+   run, its `partition` and whether Studio is `draining` before a restart.
+3. `pipelark studio schedules.get daily_sales` explains waiting work. See
+   the table below.
+4. `pipelark studio runs.history daily_sales` lists recent starts and
+   outcomes. A `running` event records a start. If no outcome follows and
+   the partition is absent from `runs.active`, treat its writes as unknown.
+
+| Field in `queue` | Meaning | Next step |
+| --- | --- | --- |
+| `review_minute` | A start is held after an interruption or failure | Reconcile the destination, then [release the hold](teams.md#queue-limits-and-recovery). Releasing skips that minute and may start queued work. |
+| `preflight_error`, `retry_at` | The last start failed before running | Fix the reported cause. The minute stays queued and retries. |
+| `coverage_gap` | Some minutes were never checked | Check deliveries, then [preview a backfill](backfill.md). |
+
+**Do not use `pipelines run` to clear a queue or a hold.** It starts a new
+manual run and can repeat writes. Without the same `PIPELARK_SCHEDULE_FILE`
+as Studio, it cannot see a hold or a run in progress.
+
+Live actions need the `studio` prefix and a dot. If you type `pipelark runs
+stop` or `pipelark schedules get`, the CLI prints the matching Studio action
+without running it.
+
 ## Command reference
 
 Existing scripts can keep passing a project path. Use either a positional

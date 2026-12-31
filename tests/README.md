@@ -205,3 +205,9 @@ queued without blocking the rest of the batch.
 Run `python3 -B -S tests/stress_shutdown.py` to send SIGTERM during a
 synthetic scheduled run. It checks a 30-second drain budget, admission
 during shutdown, queued work after restart and idle exit.
+
+The shutdown scenarios also cover SIGINT at the deadline and a second
+signal using a simulated local psql command. Run
+`python3 -B -S tests/stress_claim_outage.py` as a non-root user for the
+missing and read-only claim directory scenarios. They use temporary files
+and check retry intervals, alert count and single delivery after recovery.

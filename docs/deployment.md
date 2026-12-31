@@ -120,14 +120,17 @@ On the first `SIGTERM` or `SIGINT`, native Studio and the standalone scheduler
 stop accepting manual, scheduled, webhook and backfill starts, along with source
 edits. Active runs can finish within `PIPELARK_DRAIN_SECONDS` (default 8, maximum
 86400). An idle controller exits immediately. Studio keeps serving progress and
-**Stop** while it waits. A second signal ends the wait.
+**Stop** while it waits. A second signal or the deadline requests Stop for active runs. The controller
+allows up to two more seconds for confirmation. Check the destination before
+releasing any interrupted minute. A missing terminal event is not proof of
+cancellation.
 
 Set the limit to cover your longest run, and give the service manager at least
 10 seconds more. Otherwise it kills the controller first.
 
 | Manager | Setting |
 | --- | --- |
-| Docker Compose | `stop_grace_period` in a private override (default 10s) |
+| Docker Compose | `stop_grace_period` in a private override (20s in the supplied file) |
 | systemd | `TimeoutStopSec` and `KillMode=mixed` |
 | Amazon ECS | `stopTimeout` (default 30s, maximum 120s on Fargate) |
 

@@ -29,10 +29,11 @@ const MAX_SPAN: i64 = 366 * 24 * 60;
 const MAX_SLOTS: usize = 200;
 const RECENT_BATCHES: usize = 20;
 const RETRY: Duration = Duration::from_secs(5);
-// Seconds to wait after each failed connection for the same minute.
-const REMOTE_RETRIES: [u64; 6] = [5, 15, 30, 60, 120, 240];
+// Seconds to wait after each failed connection or claim storage check for the same minute.
+const BACKOFF: [u64; 6] = [5, 15, 30, 60, 120, 240];
 // The message check_worker() gives when the worker does not answer.
 const UNAVAILABLE: &str = "Remote worker unavailable";
+const CLAIMS_UNAVAILABLE: &str = "Claim storage unavailable. Check PIPELARK_SCHEDULE_CLAIM_DIR.";
 const SLOTS_BUSY: &str = "Waiting for a free run slot";
 const PIPELINE_BUSY: &str = "Waiting for another run of this pipeline to finish";
 const SCHEDULE_BUSY: &str = "Waiting for access to the schedule";
@@ -429,9 +430,13 @@ async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -
         }
     }
     if let Some(claims) = env::var_os("PIPELARK_SCHEDULE_CLAIM_DIR").map(PathBuf::from) {
-        ensure!(claims.is_dir(), "Cannot access PIPELARK_SCHEDULE_CLAIM_DIR");
+        ensure!(claims.is_dir(), CLAIMS_UNAVAILABLE);
         for (minute, _) in &slots {
-            if claims.join(format!("{minute}-{id}.claim")).try_exists()? {
+            if claims
+                .join(format!("{minute}-{id}.claim"))
+                .try_exists()
+                .context(CLAIMS_UNAVAILABLE)?
+            {
                 note(*minute, "claim".into());
             }
         }
@@ -703,6 +708,10 @@ impl Job {
                 self.release(minute)?;
                 Ok(Start::Wait(PIPELINE_BUSY))
             }
+            StatusCode::INSUFFICIENT_STORAGE => {
+                self.release(minute)?;
+                bail!(CLAIMS_UNAVAILABLE)
+            }
             StatusCode::FORBIDDEN | StatusCode::UNPROCESSABLE_ENTITY => {
                 self.release(minute)?;
                 bail!("Start rejected: {}", String::from_utf8_lossy(&body))
@@ -713,18 +722,24 @@ impl Job {
 
     // Retries until the minute starts. An error means that no run was confirmed.
     async fn launch(&self, minute: i64) -> Result<String> {
-        let mut delays = REMOTE_RETRIES.into_iter();
+        let mut delays = BACKOFF.into_iter();
         loop {
             let (delay, retry_at, reason) = match self.start(minute).await {
                 Ok(Start::Accepted(partition)) => return Ok(partition),
                 Ok(Start::Wait(reason)) => (RETRY, None, reason),
-                // Nothing was sent and the minute is still open.
-                Err(error) if error.to_string() == UNAVAILABLE => {
+                Err(error) => {
+                    let text = error.to_string();
+                    // After these, nothing was sent and the minute is still open.
+                    let Some(reason) = [UNAVAILABLE, CLAIMS_UNAVAILABLE]
+                        .into_iter()
+                        .find(|known| *known == text)
+                    else {
+                        return Err(error);
+                    };
                     let seconds = delays.next().ok_or(error)?;
                     let at = (runs::now() / 1000 + seconds) as i64;
-                    (Duration::from_secs(seconds), Some(at), UNAVAILABLE)
+                    (Duration::from_secs(seconds), Some(at), reason)
                 }
-                Err(error) => return Err(error),
             };
             if let Err(error) = self.record_wait(retry_at, reason) {
                 eprintln!("Cannot record the wait of {}: {error:#}", self.batch);

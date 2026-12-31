@@ -4,6 +4,7 @@ services:
     build: .
     pull_policy: never
     init: true
+    stop_grace_period: 20s
     command: ["serve", "/workspace/${PIPELARK_PROJECT_NAME:-project}"]
     environment:
       - PIPELARK_GIT_BRANCH

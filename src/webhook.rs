@@ -91,6 +91,16 @@ fn duplicate(path: &std::path::Path) -> Response {
         .into_response()
 }
 
+// Retry-After marks the only 503 that a sender can retry without review.
+fn restarting() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, "30")],
+        "Studio is restarting. This request started nothing. Retry with the same event ID.",
+    )
+        .into_response()
+}
+
 pub async fn receive(
     State((project, runs)): State<(Project, runs::Runs)>,
     Path(id): Path<String>,
@@ -133,6 +143,9 @@ pub async fn receive(
         return duplicate(&path);
     }
     let Ok(permit) = runs.reserve() else {
+        if runs.is_draining() {
+            return restarting();
+        }
         return (StatusCode::TOO_MANY_REQUESTS, "Run capacity exhausted").into_response();
     };
     let Ok(revision) = project.revision().await else {
@@ -151,7 +164,7 @@ pub async fn receive(
             Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         };
         let response = runs::admit(
-            runs,
+            runs.clone(),
             id,
             revision,
             permit,
@@ -164,7 +177,13 @@ pub async fn receive(
             if fs::remove_file(path).is_err() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
-            return response.status().into_response();
+            // Shutdown can begin after the slot was reserved.
+            return match response.status() {
+                StatusCode::CONFLICT if runs.is_draining() => restarting(),
+                // Conflict reasons are fixed text. Other reasons can include project details.
+                StatusCode::CONFLICT => response,
+                status => status.into_response(),
+            };
         }
         // The run has started. Failing to save its receipt must not report a failed delivery.
         let (parts, body) = response.into_parts();

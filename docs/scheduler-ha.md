@@ -62,8 +62,37 @@ dispatch and before committing queue updates. If it cannot confirm ownership,
 it logs `Scheduler leadership lost` and stops scheduling. Keep lock files
 in place. Never delete one to force a handoff.
 
-For planned maintenance, start the standby, confirm its log message and
-drain active runs before stopping the leader. After an interruption, check
-the [remote worker](executors.md#lost-controller-connection), history and
+## Stop or restart the leader
+
+A stopping leader keeps the lock until its active runs finish or
+[`PIPELARK_DRAIN_SECONDS`](deployment.md#stop-without-interrupting-a-run)
+passes. Until then, **no scheduled run starts for any pipeline**, even with
+a standby ready. The standby cannot take over early, because that could run
+the same work twice.
+
+The leader keeps queuing due minutes while it drains, and the next leader
+starts them. Each pipeline holds 24 waiting starts, so a schedule that runs
+every minute begins to lose minutes after about 24 minutes. Set the drain
+limit with that in mind.
+
+To restart candidates on the same build:
+
+1. Restart the standbys first. Each one exits at once when told to stop.
+2. Confirm `Scheduler standby` in a standby's log.
+3. Check active runs. Stop the leader when no long run is in progress.
+4. Confirm `Scheduler elected leader` on the standby, then start the old
+   leader again. It becomes the standby.
+
+To stop every candidate, stop the standbys first. Otherwise one of them takes
+over and starts queued work. To change versions, follow the
+[upgrade steps](install.md) instead.
+
+If the drain takes too long, a second `SIGTERM` ends the wait. This interrupts
+active runs, and their scheduled minutes stay on hold for review. Give the
+service manager at least 10 seconds more than the drain limit, so it does not
+kill the leader first.
+
+After an interruption, check the
+[remote worker](executors.md#lost-controller-connection), history and
 destination before releasing a hold. An external write can still commit
 after controller loss. Keep destination-side duplicate protection.

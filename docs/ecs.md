@@ -221,6 +221,7 @@ without running blocks.
   Only `combined` or `scheduler` runs the dispatch loop. Keep each service at
   one task. Do not add standalone controllers or autoscaling.
 - Drain active runs before updating the same stack with a new image digest.
+  [`DrainSeconds`](#let-active-runs-finish) covers short runs only.
   The [deployment limits](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-service-deploymentconfiguration.html)
   allow zero healthy tasks and cap running or pending tasks at one per service.
   Expect downtime. This single-subnet service has no cross-zone failover.
@@ -233,6 +234,36 @@ without running blocks.
   backups before either operation. A new stack creates fresh storage.
   Retained storage and backups continue to incur charges. Stack deletion
   removes the log group, whose normal retention is 14 days.
+
+## Let active runs finish
+
+ECS sends `SIGTERM` when it replaces or stops a task, then `SIGKILL` at the
+stop timeout. `DrainSeconds` sets how long active runs may
+[finish first](deployment.md#stop-without-interrupting-a-run). The template
+picks a stop timeout that leaves at least 10 seconds to stop workers and save state.
+
+| `DrainSeconds` | ECS stop timeout | Use it when |
+| --- | --- | --- |
+| `8` (default) | 30s, the Fargate default | You drain by hand before every update |
+| `60` | 75s | Runs normally finish within a minute |
+| `110` | 120s, the [Fargate maximum](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-ecs-taskdefinition-containerdefinition.html) | Runs normally finish within 110 seconds |
+
+Add `DrainSeconds=110` to `--parameter-overrides` in
+[Review and deploy](#review-and-deploy). Changing the value replaces every
+task. The tasks being replaced still use their **old** limit, so drain by hand
+for that update. Idle controllers and executors still stop at once.
+
+In split mode CloudFormation updates web, then the executor, then the
+scheduler. Above `8`, a stopping executor refuses new SSH connections and stays
+up until its open sessions end or the stop timeout passes. A scheduled minute
+that cannot connect [stays pending](executors.md#preflight-check). A manual
+start in that window is recorded as failed.
+
+Runs longer than the limit are still interrupted, and Fargate allows no more
+than 120 seconds. For those, pause schedules and wait for `runs.active` to list
+no runs before updating. After an interruption,
+[check the destination](reconciliation.md#before-replaying-a-write) before
+releasing the hold.
 
 ## Change topology
 
@@ -295,7 +326,8 @@ step below.
    [backfill batch](backfill.md#follow-or-stop-a-batch).
 2. Stop manual, webhook and agent starts at their source. A pause does not
    block them. Wait until `pipelark studio runs.active` lists no runs and no
-   backfill batch is `running`. Stopping a task interrupts its active work.
+   backfill batch is `running`. Stopping a task interrupts work that outlasts
+   [`DrainSeconds`](#let-active-runs-finish).
 3. Stop the services. Use `STACK`, `CLUSTER` and `SERVICE` from
    [Open Pipe Studio](#open-pipe-studio).
 

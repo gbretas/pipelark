@@ -221,8 +221,9 @@ The scheduler requires native Pipe Studio on macOS or Linux.
   per pass, prioritizing those least recently attempted.
 - Scheduled and manual runs share [run slots](executors.md#one-controller-and-three-worker-services).
   A busy slot or a running pipeline leaves the start pending. If capacity
-  changes during dispatch, only a `409` conflict returns the start to the
-  queue. Manual requests still return conflicts directly.
+  changes during dispatch, a `409` conflict returns the start to the queue. A `507` during claim
+  preparation keeps the start pending with increasing retry delays and a
+  preflight alert. Restore claim storage before using **Check now**. Manual requests still return conflicts directly.
 
 **Interrupted scheduled runs require review starting in Beta 5.**
 Before dispatch, the scheduler removes the minute from the queue and

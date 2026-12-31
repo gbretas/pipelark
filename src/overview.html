@@ -213,6 +213,7 @@
       <h3 id="overviewActive">Live monitor</h3>
       <small id="overviewLiveStatus" role="status"></small>
     </div>
+    <div id="overviewDraining" class="notice warn" role="status"></div>
     <div id="overviewLiveError" class="notice" role="alert"></div>
     <div id="overviewStopError" class="notice" role="alert"></div>
     <section id="overviewLive" aria-labelledby="overviewActive"></section>
@@ -409,7 +410,7 @@ function compareRuns(groups, selected = current?.uuid) {
   const p95 = times => times[Math.ceil(times.length * .95) - 1];
   const stamp = ms => new Date(ms).toLocaleString('en', {month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
   const next = $('overviewNext'), attention = $('attentionList'), more = $('attentionMore');
-  let runs = [], loaded = false, allFailing = false, filter = '', request = 0, historyRequest = 0, liveAt = 0, nextPoll, nextHistory;
+  let runs = [], loaded = false, allFailing = false, draining = false, filter = '', request = 0, historyRequest = 0, liveAt = 0, nextPoll, nextHistory;
   document.querySelector('#sidebar > .search').before(opener);
   opener.hidden = false;
 
@@ -524,6 +525,7 @@ function compareRuns(groups, selected = current?.uuid) {
   function firstStep() {
     if (entries.size) return ['Run in progress', 'Its result and block timings will appear here.'];
     if (inspecting) return ['Opening your workspace…', ''];
+    if (draining) return ['Studio is shutting down', 'Starts and source edits are available again after it restarts.'];
     if (!current) {
       const create = !$('createFirst').hidden;
       return [$('welcome').textContent, $('intro').textContent, create ? 'Create pipeline' : 'Reload workspace',
@@ -788,11 +790,20 @@ function compareRuns(groups, selected = current?.uuid) {
     }
   }
 
+  // Reuses the selected pipeline's status when the live list omits the shutdown flag.
+  function showDraining(value) {
+    const toggled = draining !== value, notice = $('overviewDraining');
+    const text = value ? 'Studio is shutting down and refuses new starts and source edits. Active runs have until the shutdown limit to finish. Stop a run only to cancel it.' : '';
+    draining = value;
+    if (notice.textContent !== text) notice.textContent = text;
+    return toggled;
+  }
+
   async function poll() {
     clearTimeout(nextPoll);
     const id = ++request;
     try {
-      const {runs: snapshot, now_ms, stall_seconds} = await api('/api/runs/active');
+      const {runs: snapshot, now_ms, stall_seconds, draining: closing} = await api('/api/runs/active');
       if (request !== id || !dialog.open) return;
       const keys = new Set(snapshot.map(key));
       let removed = false, alerts = 0;
@@ -818,17 +829,23 @@ function compareRuns(groups, selected = current?.uuid) {
       if (liveStatus.textContent !== text) liveStatus.textContent = text;
       const before = liveAt;
       liveAt = now_ms;
+      const reconnected = !before && leaving.size > 0;
+      const toggled = showDraining(closing ?? (online && !!run?.draining));
       const confirmed = runs.some(e => e.timestamp_ms >= before && unresolved(e));
-      if ((added || removed || confirmed) && loaded) render();
-      if (removed && nextHistory !== Infinity) load();
+      if ((added || removed || confirmed || toggled) && loaded) render();
+      if ((removed || reconnected) && nextHistory !== Infinity) load();
     } catch (error) {
       if (request !== id || !dialog.open) return;
       scope.dataset.live = 'false';
       scope.textContent = 'Live updates paused';
       liveStatus.textContent = '';
-      $('overviewLiveError').textContent = 'Live status unavailable. ' + error.message + ' Retrying…';
       liveAt = 0;
       for (const id of entries.keys()) leaving.add(id);
+      const unconfirmed = [...new Set([...leaving].map(id => JSON.parse(id)[0]))];
+      $('overviewDraining').textContent = '';
+      $('overviewLiveError').textContent = 'Live status unavailable. ' +
+        (draining ? 'Studio was shutting down at the last check. ' : '') + error.message + ' Retrying…' +
+        (unconfirmed.length ? ' Result not confirmed for ' + unconfirmed.join(', ') + '. Check the destination before running again.' : '');
       entries.clear();
       live.replaceChildren();
       if (loaded) render();
@@ -864,6 +881,7 @@ function compareRuns(groups, selected = current?.uuid) {
     live.replaceChildren();
     runs = [];
     loaded = allFailing = false;
+    showDraining(false);
     delete scope.dataset.live;
     scope.textContent = 'Workspace activity';
     liveStatus.classList.remove('review');

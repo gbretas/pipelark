@@ -777,18 +777,21 @@ async fn shutdown(runs: &runs::Runs, limit: std::time::Duration) -> Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     #[cfg(not(unix))]
-    runs.drain(limit).await;
+    let finished = runs.drain(limit).await;
     #[cfg(unix)]
-    {
+    let finished = {
         use tokio::signal::unix::{SignalKind, signal};
         let mut term = signal(SignalKind::terminate())?;
         let mut int = signal(SignalKind::interrupt())?;
         tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
         tokio::select! {
-            _ = runs.drain(limit) => {},
-            _ = term.recv() => {},
-            _ = int.recv() => {},
+            done = runs.drain(limit) => done,
+            _ = term.recv() => runs.stop_active().await,
+            _ = int.recv() => runs.stop_active().await,
         }
+    };
+    if !finished {
+        crate::FORCED_SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
     }
     Ok(())
 }

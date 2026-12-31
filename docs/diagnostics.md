@@ -77,12 +77,12 @@ the panel lists all of them as possible causes.
 
 A scheduled start is checked before it leaves the queue. If the check fails,
 no block runs and the minute stays queued. The queue summary in Studio shows
-the cause, the next steps and the time of the next automatic check, in your
-browser's time zone. The message disappears after a later start passes.
+the cause, the next steps, the time of the next automatic check and when the
+oldest queued start expires, in your browser's time zone. The message disappears after a later start passes.
 
 | Queue field | Content |
 | --- | --- |
-| `preflight_error` | One of the messages above, or a general message for Git sync, the pipeline plan and executor settings. It omits hosts, paths and raw errors |
+| `preflight_error` | One of the messages above, `Claim storage unavailable`, or a general message for Git sync, the pipeline plan and executor settings. It omits hosts, paths and raw errors |
 | `retry_at` | Next automatic check, in Unix seconds. Empty when no retry is planned |
 
 1. For a general message or `Remote worker unavailable`, find
@@ -90,8 +90,27 @@ browser's time zone. The message disappears after a later start passes.
    can contain hosts and paths. Review it before sharing.
 2. Correct the cause and wait for the next check. Pausing the schedule or
    changing its times, recurrence or parameters cancels queued starts.
-3. Queued starts expire after 24 hours. Review expired minutes with
-   [Backfill](backfill.md).
+3. Queued starts expire 24 hours after their scheduled time, not after the
+   first failure. Review expired minutes with [Backfill](backfill.md).
+
+### Claim storage unavailable
+
+The scheduler could not prepare a [durable claim](reconciliation.md#durable-scheduled-claims),
+so it did not start the run. This is a problem on the scheduler host, not with
+SSH or the executor. It affects every schedule that uses the same
+`PIPELARK_SCHEDULE_CLAIM_DIR`.
+
+1. Find `Claim storage unavailable` in the scheduler's service log for the
+   exact error.
+2. Check that the original directory is mounted, has free space and inodes,
+   belongs to the service account and has mode `0700`.
+3. Do not replace it with an empty directory or unset the variable. Earlier
+   claims would no longer prevent repeated starts. If claims were lost or
+   rolled back, follow the [claim recovery steps](reconciliation.md#durable-scheduled-claims)
+   before resuming.
+
+The directory is checked at each start, so a repaired mount, permission or full
+disk needs no Pipelark restart. The next check can start the queued run.
 
 ## Quality check failures
 

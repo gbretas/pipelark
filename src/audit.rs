@@ -205,6 +205,17 @@ fn target<'a>(parts: impl IntoIterator<Item = Option<&'a str>>) -> String {
     parts.join("/")
 }
 
+// Separates previews and hold releases from ordinary runs and edits. Unclear input keeps the general name.
+fn variant<'a>(action: &'a str, input: &Value) -> &'a str {
+    match action {
+        "backfills.run" if input.is_object() && input["confirm"].is_null() => "backfills.preview",
+        "schedules.set" if !input["acknowledge_minute"].is_null() => "schedules.release_hold",
+        "schedules.set" if input["check_now"] == true => "schedules.check_now",
+        "schedules.set" if !input["review_gap"].is_null() => "schedules.review_gap",
+        _ => action,
+    }
+}
+
 fn operation(args: &Value) -> (String, String) {
     let action = args["action"].as_str().filter(|a| {
         (1..=32).contains(&a.len()) && a.bytes().all(|b| b.is_ascii_lowercase() || b == b'.')
@@ -215,7 +226,7 @@ fn operation(args: &Value) -> (String, String) {
         .or_else(|| args["input"]["block"].as_str())
         .or_else(|| args["input"]["batch"].as_str());
     (
-        action.unwrap_or("invalid").to_owned(),
+        variant(action.unwrap_or("invalid"), &args["input"]).to_owned(),
         target([args["pipeline"].as_str(), item]),
     )
 }
@@ -309,7 +320,12 @@ pub async fn record(
 
     let mcp = route == "/mcp";
     let mut body = Value::Null;
-    if mcp || matches!(route, "/api/operate" | "/api/create") {
+    if mcp
+        || matches!(
+            route,
+            "/api/operate" | "/api/create" | "/api/backfill/{id}" | "/api/schedule/{id}"
+        )
+    {
         let (parts, stream) = req.into_parts();
         let Ok(bytes) = to_bytes(stream, MAX_BODY).await else {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
@@ -344,7 +360,7 @@ pub async fn record(
                 ("DELETE", "/auth/keys/{id}") => "keys.revoke",
                 _ => route,
             };
-            (action.to_owned(), ids())
+            (variant(action, &body).to_owned(), ids())
         }
     };
     let surface = match route {

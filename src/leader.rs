@@ -21,6 +21,29 @@ pub(super) fn enabled(role: &str) -> Result<bool> {
     }
 }
 
+// PID 1 ignores stop signals that have no handler. A standby told to stop could then be
+// elected when the leader finishes draining, and start runs just before SIGKILL.
+#[cfg(unix)]
+fn wait_for_lock(file: &File) -> std::io::Result<()> {
+    extern "C" fn stop(_: libc::c_int) {
+        unsafe { libc::_exit(0) }
+    }
+    let handler = stop as *const () as libc::sighandler_t;
+    let previous = [libc::SIGTERM, libc::SIGINT]
+        .map(|signal| (signal, unsafe { libc::signal(signal, handler) }));
+    let result = file.lock();
+    // Tokio chains earlier handlers. Leaving this one would skip the leader's drain.
+    for (signal, handler) in previous {
+        unsafe { libc::signal(signal, handler) };
+    }
+    result
+}
+
+#[cfg(not(unix))]
+fn wait_for_lock(file: &File) -> std::io::Result<()> {
+    file.lock()
+}
+
 pub(super) struct Guard {
     role: File,
     topology: File,
@@ -60,11 +83,10 @@ impl Guard {
         match guard.role.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                eprintln!("Scheduler standby. Waiting for the leader lock");
-                guard
-                    .role
-                    .lock()
-                    .context("Cannot acquire scheduler leadership")?;
+                eprintln!(
+                    "Scheduler standby. Waiting for the leader lock. A stopping leader keeps it until its runs finish or its drain limit passes"
+                );
+                wait_for_lock(&guard.role).context("Cannot acquire scheduler leadership")?;
             }
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }

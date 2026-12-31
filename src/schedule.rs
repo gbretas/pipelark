@@ -37,6 +37,8 @@ const HEDGE: Duration = Duration::from_secs(2);
 const MAX_PREFLIGHTS: usize = 8;
 const MIN_BACKOFF: i64 = 30;
 const MAX_BACKOFF: i64 = 15 * 60;
+// Unlike a worker failure, only a real start attempt can tell that this one is over.
+const CLAIM_STORAGE: &str = "Claim storage unavailable";
 
 fn now_seconds() -> i64 {
     SystemTime::now()
@@ -87,6 +89,19 @@ impl Queue {
     fn retry_due(&self, seconds: i64) -> bool {
         self.retry_at
             .is_none_or(|at| at <= seconds || at > seconds + MAX_BACKOFF)
+    }
+
+    // Keeps the minute queued with a longer wait. Returns true when this opens an incident.
+    fn defer(&mut self, reason: &str) -> bool {
+        let waited = self
+            .retry_at
+            .zip(self.last_attempt_at)
+            .map_or(0, |(retry, last)| retry.saturating_sub(last));
+        let now = now_seconds();
+        self.last_attempt_at = Some(now);
+        self.last_status = None;
+        self.retry_at = Some(now + waited.saturating_mul(2).clamp(MIN_BACKOFF, MAX_BACKOFF));
+        self.preflight_error.replace(reason.to_owned()).is_none()
     }
 }
 
@@ -458,6 +473,7 @@ impl Store {
     /// Starts that cannot proceed never count: held, busy, failing their worker check,
     /// or left behind by a scheduler that stopped scanning. After a failed check, `id`
     /// still yields to its own start once the retry is due. Another failure postpones it.
+    /// Claim storage is shared, so a due retry blocked by it counts for every pipeline.
     pub fn should_yield(&self, id: &str) -> bool {
         let seconds = now_seconds();
         let now = seconds / 60;
@@ -475,7 +491,9 @@ impl Store {
                         && s.enabled
                         && s.queue.last_uncertain.is_none()
                         && (s.queue.preflight_error.is_none()
-                            || (*other == id && s.queue.retry_due(seconds)))
+                            || ((*other == id
+                                || s.queue.preflight_error.as_deref() == Some(CLAIM_STORAGE))
+                                && s.queue.retry_due(seconds)))
                         && s.queue.checked_through.is_some_and(|m| m >= now - 2)
                         && s.queue
                             .pending
@@ -597,7 +615,10 @@ impl Store {
                     minute,
                     id.clone(),
                     s.revision,
-                    s.queue.preflight_error.is_some(),
+                    s.queue
+                        .preflight_error
+                        .as_ref()
+                        .is_some_and(|reason| reason != CLAIM_STORAGE),
                 ));
             }
         }
@@ -652,16 +673,7 @@ impl Store {
         };
         let q = &mut s.queue;
         let before = q.clone();
-        let waited = q
-            .retry_at
-            .zip(q.last_attempt_at)
-            .map_or(0, |(retry, last)| retry.saturating_sub(last));
-        let now = now_seconds();
-        q.last_attempt_at = Some(now);
-        q.last_status = None;
-        q.retry_at = Some(now + waited.saturating_mul(2).clamp(MIN_BACKOFF, MAX_BACKOFF));
-        q.preflight_error = Some(reason.to_owned());
-        let opened = before.preflight_error.is_none();
+        let opened = q.defer(reason);
         if let Err(error) = self.save(&mut state) {
             state.entries.get_mut(id).unwrap().queue = before;
             return Err(error);
@@ -675,11 +687,13 @@ impl Store {
         let _guard = self.dispatch.lock().await;
         let _transaction = self.wait_transaction().await?;
         let mut state = self.state.lock().unwrap();
-        let Some(s) = state
-            .entries
-            .get_mut(id)
-            .filter(|s| s.revision == expected && s.queue.preflight_error.is_some())
-        else {
+        let Some(s) = state.entries.get_mut(id).filter(|s| {
+            s.revision == expected
+                && s.queue
+                    .preflight_error
+                    .as_ref()
+                    .is_some_and(|reason| reason != CLAIM_STORAGE)
+        }) else {
             return Ok(());
         };
         s.queue.preflight_error = None;
@@ -723,7 +737,7 @@ impl Store {
             }
             return Ok(true);
         }
-        let minute = {
+        let (minute, before) = {
             let mut state = self.state.lock().unwrap();
             let Some(s) = state.entries.get_mut(id) else {
                 return Ok(true);
@@ -764,7 +778,7 @@ impl Store {
                 );
                 return Ok(true);
             }
-            minute
+            (minute, before)
         };
         self.check_leader()?;
         let status = runs::admit(
@@ -783,6 +797,18 @@ impl Store {
             // Keep the hold persisted before admission, including on a storage error.
             return Ok(true);
         }
+        if status == StatusCode::INSUFFICIENT_STORAGE {
+            // Nothing was claimed. Restoring the queue also keeps the backoff growing.
+            *q = before;
+            let opened = q.defer(CLAIM_STORAGE);
+            q.last_status = Some(status.as_u16());
+            let saved = self.save(&mut state);
+            drop(state);
+            if opened {
+                crate::alerts::preflight(project, id);
+            }
+            return saved.map(|()| true);
+        }
         if status != StatusCode::ACCEPTED {
             q.last_uncertain = None;
         }
@@ -797,6 +823,47 @@ impl Store {
         }
         self.save(&mut state)?;
         Ok(true)
+    }
+
+    // Announces each held minute once, however the hold began. A run still in progress
+    // keeps its lock. The marker file prevents another notice after a restart.
+    #[cfg(unix)]
+    fn announce_held(&self, project: &Project, runs: &Runs, announced: &mut HashMap<String, i64>) {
+        let holds: Vec<(String, i64)> = {
+            let state = self.state.lock().unwrap();
+            let held = |(id, s): (&String, &Schedule)| Some((id.clone(), s.queue.last_uncertain?));
+            state.entries.iter().filter_map(held).collect()
+        };
+        for (id, minute) in holds {
+            // Check the hold again after the lock. The run may have just finished.
+            if announced.get(&id) == Some(&minute)
+                || runs.active(&id)
+                || self.run_lock(&id).is_err()
+                || !self.held(&id)
+            {
+                continue;
+            }
+            announced.insert(id.clone(), minute);
+            let path = self.path.with_file_name(format!(".pipelark-held-{id}"));
+            let text = minute.to_string();
+            if fs::read_to_string(&path).is_ok_and(|seen| seen == text) {
+                continue;
+            }
+            eprintln!("Review required for {id} at minute {minute}. Later starts stay queued");
+            if !crate::alerts::held(project, &id) {
+                continue;
+            }
+            let mark = || -> Result<()> {
+                let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
+                file.write_all(text.as_bytes())?;
+                file.as_file().sync_all()?;
+                file.persist(&path)?;
+                Ok(())
+            };
+            if let Err(error) = mark() {
+                eprintln!("Review notice for {id} may repeat after a restart: {error}");
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -833,6 +900,7 @@ impl Store {
         let mut yielded: HashMap<String, Duration> = HashMap::new();
         // Kept until the drop is on disk, even if a save fails in between.
         let mut expired = BTreeSet::new();
+        let mut announced = HashMap::new();
         while self.check_leader().is_ok() {
             tried.retain(|id, at| at.elapsed() < TICK || active.values().any(|(a, _, _)| a == id));
             let turn = active
@@ -841,6 +909,7 @@ impl Store {
             let mut pause = if turn { HEDGE } else { TICK };
             let next = self.next(&runs, &tried, &yielded, &mut expired);
             if next.is_ok() {
+                self.announce_held(&project, &runs, &mut announced);
                 for id in std::mem::take(&mut expired) {
                     crate::alerts::expired(&project, &id);
                     eprintln!(
@@ -850,7 +919,9 @@ impl Store {
             }
             match next {
                 Ok(Some((id, revision)))
-                    if active.len() < MAX_PREFLIGHTS && (!turn || yielded.contains_key(&id)) =>
+                    if !runs.is_draining()
+                        && active.len() < MAX_PREFLIGHTS
+                        && (!turn || yielded.contains_key(&id)) =>
                 {
                     let task = preflights.spawn(Self::preflight(project.clone(), id.clone()));
                     tried.insert(id.clone(), Instant::now());
@@ -1186,6 +1257,7 @@ pub async fn settings(
     queue["coverage_gap"] = json!(current.queue.coverage_gap);
     Json(json!({
         "settings": settings,
+        "server_minute": now_seconds() / 60,
         "server_date": clock.as_ref().map(|c| &c.0),
         "server_time": clock.as_ref().map(|c| &c.1),
         "zone": env::var("TZ").unwrap_or_else(|_| "Server local time".to_owned()),

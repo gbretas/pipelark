@@ -107,7 +107,13 @@ function preflightDiagnostic(queue) {
   const message = queue?.preflight_error;
   if (!message) return null;
   const logs = 'Find “Scheduled minute still pending” in the service log of the scheduler.';
-  const known = remoteFailures(logs).find(([text]) => message.includes(text));
+  const known = [
+    ['Claim storage unavailable', 'The scheduler could not use PIPELARK_SCHEDULE_CLAIM_DIR, which prevents repeated starts. Every schedule that uses this directory is affected.',
+      'On the scheduler host, check that the directory is mounted, has free space and inodes, belongs to the service account and has mode 0700. Find “Claim storage unavailable” in the scheduler’s service log for the exact error.',
+      'Restore the original directory. Do not replace it with an empty one or unset the variable, because earlier claims would no longer prevent repeated starts.'],
+    ...remoteFailures(logs)
+  ].find(([text]) => message.includes(text));
+  const oldest = queue.pending?.[0];
   const retry = queue.retry_at;
   const next = !Number.isFinite(retry) ? 'The next check runs with the next queued start.'
     : retry * 1000 > Date.now() ? 'Next automatic check: ' + new Date(retry * 1000).toLocaleString() + '.'
@@ -118,9 +124,10 @@ function preflightDiagnostic(queue) {
     ...diagnosisLists(
       [known?.[1] ?? 'Git sync, the pipeline plan or the executor settings could not be prepared.'],
       [
-        known?.[2] ?? 'Check Git sync, the pipeline plan and the executor settings. ' + logs,
+        ...(known?.slice(2) ?? ['Check Git sync, the pipeline plan and the executor settings. ' + logs]),
         'Keep the schedule active while you fix this. Pausing it or changing its times, recurrence or parameters cancels queued starts.',
-        'Queued starts expire after 24 hours. Review expired minutes with Backfill.'
+        (Number.isFinite(oldest) ? 'The oldest queued start expires at ' + new Date((oldest + 1440) * 60000).toLocaleString() + ', 24 hours after its scheduled time.'
+          : 'Queued starts expire 24 hours after their scheduled time.') + ' Review expired minutes with Backfill.'
       ]
     ));
   return section;

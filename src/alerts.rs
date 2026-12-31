@@ -14,7 +14,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::AsyncWriteExt;
 
@@ -183,7 +183,12 @@ pub fn send(
     if state == "cancelled" && !config.notify_cancelled {
         return false;
     }
-    let event = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"quality_failed":quality_failed,"stall_seconds":config.stall_seconds});
+    // Delivery can lag behind retries or a restart, so the message carries its own time.
+    let recorded_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let event = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"quality_failed":quality_failed,"stall_seconds":config.stall_seconds,"recorded_at":recorded_at});
     let channels = u8::from(config.smtp.is_some()) | (u8::from(config.sms.is_some()) << 1);
     let queued = crate::outbox::enqueue(p, event, target(&config), channels).is_ok();
     if !queued {
@@ -220,6 +225,13 @@ pub fn expired(p: &Project, id: &str) {
 /// Callers skip requested stops and runs that already started, which alert on their own.
 pub fn backfill_stopped(p: &Project, id: &str) {
     send(p, id, "not_started", "backfill_stopped", None, false);
+}
+
+/// Queues a notice that scheduled starts are on hold until an operator reviews the last one.
+/// Callers send it once per hold found at startup and skip runs that are still active.
+pub fn held(p: &Project, id: &str) -> bool {
+    // The start is unconfirmed, so do not claim that it never ran.
+    send(p, id, "unconfirmed", "held", None, false)
 }
 
 fn target(config: &Config) -> String {
