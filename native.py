@@ -34,6 +34,29 @@ MAGE_SQL_IMPORTS = {
     'mage_ai.io.postgres': ('Postgres', 'postgresql'),
 }
 
+# Fixed labels for the controller. List subclasses before their bases.
+FAILURE_KINDS = (
+    (SystemExit, 'exit'),
+    (ImportError, 'import'),
+    (SyntaxError, 'syntax'),
+    (NameError, 'name'),
+    (AttributeError, 'attribute'),
+    (KeyError, 'key'),
+    (IndexError, 'index'),
+    (TypeError, 'type'),
+    (UnicodeError, 'encoding'),
+    (ValueError, 'value'),
+    (ArithmeticError, 'arithmetic'),
+    (AssertionError, 'assertion'),
+    (MemoryError, 'memory'),
+    (FileNotFoundError, 'file_not_found'),
+    (PermissionError, 'permission'),
+    (TimeoutError, 'timeout'),
+    (ConnectionError, 'connection'),
+    (OSError, 'io'),
+    (RuntimeError, 'runtime'),
+)
+
 
 def get_secret_value(name):
     # Only the embedded worker receives the loader's resolved references.
@@ -793,6 +816,19 @@ def usage_reporter(replies, enabled):
     return report
 
 
+def block_failure(error, path):
+    """Return a fixed label and block line. Messages, class names and paths can hold private data."""
+    line, trace = None, error.__traceback__
+    while trace:
+        if trace.tb_frame.f_code.co_filename == path:
+            line = trace.tb_lineno
+        trace = trace.tb_next
+    if not line:
+        return None
+    kind = next((kind for base, kind in FAILURE_KINDS if issubclass(type(error), base)), 'other')
+    return {'kind': kind, 'line': line}
+
+
 def main(project, pipeline, partition):
     replies = os.fdopen(os.dup(1), 'w', encoding='utf-8')
     os.dup2(2, 1)
@@ -802,6 +838,8 @@ def main(project, pipeline, partition):
     root = Path(project).resolve()
     overrides, inputs, defaults, blocks, toolchains = json.loads(commands.readline())
     report = usage_reporter(replies, toolchains.pop('__worker_usage', None))
+    # Older controllers reject unknown events, so they must request this one.
+    locate_failures = toolchains.pop('__block_failure', None) == '1'
     revision = toolchains.pop('__revision', None)
     validate_quality(root)
     spec = pipeline_setting('PIPELARK_CHECKPOINTS', pipeline, dict)
@@ -853,7 +891,8 @@ def main(project, pipeline, partition):
             report('before')
             print(1, file=replies, flush=True)
             kwargs = variables
-            if (blocks[key].get('language') or 'python') == 'python':
+            is_python = (blocks[key].get('language') or 'python') == 'python'
+            if is_python:
                 kwargs = dict(variables, pipeline_uuid=pipeline, block_uuid=key, repo_path=str(root),
                               execution_partition=partition, configuration=blocks[key].get('configuration') or {},
                               context=context, retry={'attempts': 1})
@@ -877,6 +916,13 @@ def main(project, pipeline, partition):
                 del value
                 if save:
                     save(position + 1, None)
+            except BaseException as error:
+                if locate_failures and is_python:
+                    failure = block_failure(error, str(runners[key].args[1]))
+                    if failure:
+                        with suppress(OSError):
+                            print('failure ' + json.dumps(failure), file=replies, flush=True)
+                raise
             finally:
                 report('after')
             print('done', file=replies, flush=True)

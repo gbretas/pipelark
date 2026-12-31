@@ -73,6 +73,7 @@ enum Outcome {
 }
 
 enum BlockEvent {
+    FailureLine(u32),
     Attempt(u64),
     Completed,
 }
@@ -329,6 +330,7 @@ impl Project {
                 |block, event| {
                     trace.block = Some(block.to_owned());
                     match event {
+                        BlockEvent::FailureLine(_) => {}
                         BlockEvent::Attempt(_) => {
                             trace.attempts += 1;
                             trace
@@ -389,6 +391,9 @@ impl Project {
         let mut remote = None;
         let payload = if native {
             let mut settings = plan::native_parameters(&self.root, id, &blocks)?;
+            settings
+                .toolchains
+                .insert("__block_failure".into(), "1".into());
             // Older workers ignore unknown keys here. Project toolchains only allow Go and Rust.
             settings
                 .toolchains
@@ -477,6 +482,7 @@ impl Project {
             for block in blocks {
                 let command = format!("{}\n", serde_json::to_string(&block.uuid)?);
                 let wait_for_block = async {
+                    let mut failure = String::new();
                     input.write_all(command.as_bytes()).await?;
                     loop {
                         let event = tokio::select! {
@@ -487,11 +493,44 @@ impl Project {
                             }
                         }.with_context(|| {
                             if remote.is_some() {
-                                format!("Remote block {} ended without confirmation. Check the executor and destination before retrying.", block.uuid)
+                                format!("Remote block {} ended without confirmation.{failure} Check the executor and destination before retrying.", block.uuid)
                             } else {
-                                format!("Block {} failed. See terminal for details.", block.uuid)
+                                format!("Block {} failed.{failure} See terminal for details.", block.uuid)
                             }
                         })?;
+                        if native && let Some(raw) = event.strip_prefix("failure ") {
+                            if let Ok(info) = serde_json::from_str::<serde_json::Value>(raw)
+                                && let Some(line @ 1..=4294967295) = info["line"].as_u64()
+                                && let Some(kind) = info["kind"].as_str()
+                                && matches!(
+                                    kind,
+                                    "exit"
+                                        | "import"
+                                        | "syntax"
+                                        | "name"
+                                        | "attribute"
+                                        | "key"
+                                        | "index"
+                                        | "type"
+                                        | "encoding"
+                                        | "value"
+                                        | "arithmetic"
+                                        | "assertion"
+                                        | "memory"
+                                        | "file_not_found"
+                                        | "permission"
+                                        | "timeout"
+                                        | "connection"
+                                        | "io"
+                                        | "runtime"
+                                        | "other"
+                                )
+                            {
+                                progress(&block.uuid, BlockEvent::FailureLine(line as u32));
+                                failure = format!(" Python error ({kind}) at line {line}.");
+                            }
+                            continue;
+                        }
                         if native && let Some(sample) = event.strip_prefix("usage ") {
                             *usage =
                                 Some(serde_json::from_str(sample).context("Invalid worker usage")?);
@@ -888,11 +927,6 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
         println!("{usage}");
         return Ok(());
     }
-    if let [cmd, root, options @ ..] = args.as_slice()
-        && cmd == "init"
-    {
-        return studio::init(std::path::Path::new(root), options == ["--empty"]);
-    }
     if let [cmd, root] = args.as_slice()
         && cmd == "inspect"
     {
@@ -1078,6 +1112,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                         BlockEvent::Attempt(attempt) => {
                             eprintln!("Running {b} · attempt {attempt}")
                         }
+                        BlockEvent::FailureLine(_) => {}
                         BlockEvent::Completed => eprintln!("Completed {b}"),
                     },
                 )

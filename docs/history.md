@@ -116,7 +116,7 @@ lets that login delete other projects' rows. Use a dedicated database or
 restrict access at the database level.
 
 Set the same `PIPELARK_PG_HISTORY_MAX_EVENTS` on each writer, for example `10000`.
-After each insert, Pipelark keeps the newest IDs for the current
+After each terminal event, Pipelark keeps the newest IDs for the current
 `PIPELARK_PROJECT_ID` (the canonical project path by default). The first
 write can permanently remove older rows, including those from other writers
 using that key.

@@ -193,6 +193,76 @@ async fn start_lock(dir: &FilePath, id: &str) -> Result<File> {
     bail!("Another backfill is active for this pipeline")
 }
 
+// Closes the batch of a controller that exited. Only the holder of the batch lock can tell.
+// Returns its ID and the minute that may have partial output.
+fn interrupt(ledger: &mut Ledger) -> Option<(String, Option<i64>)> {
+    let batch = ledger.batches.iter_mut().find(|b| b.state == "running")?;
+    let uncertain = batch.minutes.iter().copied().find(|minute| {
+        ledger.attempts.get(minute).is_some_and(|attempt| {
+            attempt.batch == batch.id
+                && matches!(
+                    attempt.state.as_str(),
+                    "reserved" | "started" | "unconfirmed"
+                )
+        })
+    });
+    batch.state = "interrupted".into();
+    batch.reason = Some(match uncertain {
+        Some(minute) => format!(
+            "The controller exited during minute {minute}. Its output may be partial, so check the destination before previewing the remaining minutes"
+        ),
+        None => "The controller exited between runs. Preview the remaining minutes".into(),
+    });
+    batch.clear_retry();
+    Some((batch.id.clone(), uncertain))
+}
+
+/// Closes batches left by a controller that exited and alerts once for each. Never resumes them.
+/// Call at startup, after the alert queue starts and before serving requests.
+pub async fn recover(project: &Project) -> Result<()> {
+    if env::var_os("PIPELARK_SCHEDULE_FILE").is_none() {
+        return Ok(());
+    }
+    let dir = directory()?;
+    for entry in fs::read_dir(&dir)? {
+        let name = entry?.file_name();
+        let Some(id) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(".pipelark-backfill-"))
+            .and_then(|name| name.strip_suffix(".json"))
+            .filter(|id| crate::plan::validate_id(id).is_ok())
+        else {
+            continue;
+        };
+        // One damaged record must not keep the controller down.
+        if let Err(error) = recover_batch(project, &dir, id).await {
+            eprintln!("Cannot recover backfills of {id}: {error:#}");
+        }
+    }
+    Ok(())
+}
+
+async fn recover_batch(project: &Project, dir: &FilePath, id: &str) -> Result<()> {
+    if !load(dir, id)?.batches.iter().any(|b| b.state == "running") {
+        return Ok(());
+    }
+    // Fails while another process still runs the batch.
+    let _lock = start_lock(dir, id).await?;
+    let mut closed = None;
+    update(dir, id, |ledger| closed = interrupt(ledger))?;
+    let Some((batch, uncertain)) = closed else {
+        return Ok(());
+    };
+    eprintln!("Backfill {batch} for {id} was interrupted. Check its reason under Backfill");
+    let marker = stop_path(dir, id, &batch);
+    // Saved first, so another restart cannot repeat the alert. A requested stop is expected.
+    if uncertain.is_some() || !marker.exists() {
+        crate::alerts::backfill_stopped(project, id);
+    }
+    let _ = fs::remove_file(marker);
+    Ok(())
+}
+
 fn stop_path(dir: &FilePath, id: &str, batch: &str) -> PathBuf {
     dir.join(format!(".pipelark-backfill-{id}.{batch}.stop"))
 }
@@ -814,9 +884,7 @@ async fn plan_or_start(
             _lock: lock,
         };
         update(&job.dir, &job.id, |ledger| {
-            for batch in ledger.batches.iter_mut().filter(|b| b.state == "running") {
-                batch.state = "interrupted".into();
-            }
+            interrupt(ledger);
             ledger.batches.push(Batch {
                 id: job.batch.clone(),
                 confirm,

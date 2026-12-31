@@ -26,7 +26,7 @@ function setupShortcuts() {
       ($('buffer').hidden ? $('filename') : code).focus();
     }],
     r:['Run status', () => openTab('runTab')],
-    l:['Logs', () => openTab('logsTab')],
+    l:['Events', () => openTab('logsTab')],
     h:['Run history', () => openTab('historyTab')]
   };
 

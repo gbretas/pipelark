@@ -31,6 +31,8 @@ struct Run {
     progress_ms: u64,
     state: &'static str,
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_line: Option<u32>,
     #[serde(skip)]
     stop: Option<oneshot::Sender<()>>,
 }
@@ -289,6 +291,7 @@ pub fn admit(
             progress_ms: started_ms,
             state: "running",
             message: format!("Starting {id}"),
+            error_line: None,
             stop: Some(stop),
         },
     );
@@ -324,12 +327,15 @@ pub fn admit(
             let index = run.completed;
             run.progress_ms = now();
             match event {
+                BlockEvent::FailureLine(line) => run.error_line = Some(line),
                 BlockEvent::Attempt(attempt) => {
+                    run.error_line = None;
                     run.stage_start_ms.get_or_insert(run.progress_ms);
                     run.attempts[index] = attempt;
                     run.message = format!("Running {id} · {block} · attempt {attempt}");
                 }
                 BlockEvent::Completed => {
+                    run.error_line = None;
                     if run.stage_start_ms.is_none() {
                         // Restored blocks complete without a fresh attempt.
                         run.stage_ms.push(0);

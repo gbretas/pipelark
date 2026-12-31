@@ -59,22 +59,34 @@ schedule alone does not disable manual starts or webhooks.
 
 - **202** returns the pipeline, partition and revision. Save this receipt
   and check History for the terminal outcome.
-- **409** with `Event already claimed` means an earlier request reserved
-  the ID. Reconcile History and destination receipts before taking action.
-  A different conflict can indicate an active run or a schedule hold.
+- **409** starting with `Event already claimed` means an earlier request
+  reserved the ID. The rest of the message tells you what to do next:
+  - `Started partition …` is the run that this event started. Find that
+    partition in History. If it has no terminal outcome and is no longer
+    active, the run was interrupted. Check the destination.
+  - `Start not confirmed` means no receipt was saved. The first request may
+    still be in progress, so retry once with the same ID. If the message
+    persists, reconcile active runs, History and the destination.
+    Claims created before receipts were introduced also report this.
+- **409** without that message can indicate an active run or a schedule hold.
 - **429** means capacity is busy. Back off and retry with the same ID.
   Webhook events do not enter the time-based schedule backlog.
 - **412** means the expected revision differs. Review the new revision.
   For other failures, investigate before retrying with the same ID.
 
 The controller persists one claim per pipeline and event ID before
-dispatch. A rejected admission can release the claim. An interruption
-between claim and dispatch can leave an unexecuted claim. Even a
-successful start can leave a partially written destination. Never issue
-a fresh ID merely to bypass a previous claim.
+dispatch, then saves the 202 receipt in it. A sender that disconnects or
+times out after the claim begins does not interrupt the start. Retry with
+the same ID to get the partition. A rejected admission can release the
+claim. A controller crash between claim and dispatch can leave an
+unexecuted claim, and a crash just after dispatch can leave a started run
+without a receipt. Both report `Start not confirmed` and never start again
+automatically. Even a successful start can leave a partially written
+destination. Never issue a fresh ID merely to bypass a previous claim.
 
 Each claim uses one file named after the SHA-256 digest of the pipeline
-ID, a zero byte and the event ID. Claims have no automatic expiry.
+ID, a zero byte and the event ID. It holds the pipeline, partition and
+revision, never the event ID or token. Claims have no automatic expiry.
 Monitor available inodes and retain claims for the full replay horizon.
 If claim storage is lost or rolled back, keep delivery disabled until
 you reconcile it with the sender and destination. Use idempotent writes

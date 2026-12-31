@@ -120,3 +120,18 @@ you reload the block or the page.
 If the branch moves again, repeat the comparison. The publisher requires
 the remote tip to match the parent of the new commit. Never force-push to
 resolve a conflict.
+
+## Recover a paused sync
+
+Active runs keep the snapshot they started with while the branch moves.
+Closing Studio during a sync does not interrupt the checkout update.
+
+If a rejected commit is removed from `origin`, the next sync accepts a
+replacement that descends from the local commit. If `origin` no longer
+contains the local commit, sync pauses, reports its short ID and leaves the
+checkout unchanged. Restore that commit on `origin` and add a revert when you
+need to undo it. Otherwise, ask the operator to realign the checkout.
+
+Stopping the controller or host can still interrupt Git. If later updates
+fail, ask the operator to check for a running Git process, a stale
+`.git/index.lock` and partial changes in `git status` before repairing it.

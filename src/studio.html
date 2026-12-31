@@ -735,7 +735,7 @@ pipelark dev --cwd sales-demo</textarea>
     <section id="monitor" aria-label="Run monitor">
       <div class="row pane-head">
         <button id="runTab" class="tab" aria-controls="execution" aria-pressed="true"><svg><use href="#activity"/></svg>Run</button>
-        <button id="logsTab" class="tab" aria-controls="logs" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 6 6-6 6m8 0h8"/></svg>Logs</button>
+        <button id="logsTab" class="tab" aria-controls="logs" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m4 5 6 6-6 6m8 0h8"/></svg>Events</button>
         <button id="historyTab" class="tab" aria-controls="history" aria-pressed="false"><svg><use href="#historyIcon"/></svg>History</button>
         <button id="update" class="icon" aria-label="Refresh status" title="Refresh status"><svg><use href="#refreshIcon"/></svg></button>
       </div>
@@ -1290,10 +1290,11 @@ function controls() {
   $('save').hidden = gitMode() && !canPublish();
   $('save').firstChild.textContent = gitMode() ? 'Commit & push ' : 'Save ';
   $('save').title = gitMode() ? 'Publish this block to origin/' + gitBranch() : 'Save changes';
-  code.readOnly = !!file?.pendingRevision || current?.edit === false || !file?.loaded || !canEdit() || !!locked;
-  $('save').disabled = code.readOnly || !dirty();
+  const draftOnly = !recovering() && canPublish() && online && plan?.revision && !changed() && (busy() || run?.editing_locked);
+  code.readOnly = !!file?.pendingRevision || current?.edit === false || !file?.loaded || (!draftOnly && !canEdit()) || !!locked;
+  $('save').disabled = code.readOnly || !canEdit() || !dirty();
   $('dirty').hidden = !dirty();
-  $('fileState').textContent = file?.saving ? 'Saving…' : dirty() ? 'Unsaved changes'
+  $('fileState').textContent = file?.saving ? 'Saving…' : draftOnly && !code.readOnly ? 'Local draft · publish after the run' : dirty() ? 'Unsaved changes'
     : file?.pendingRevision ? 'Published · review revision'
     : !file?.loaded ? '' : recovering() ? 'Read-only · recovery' : current?.edit === false ? 'Read-only · team policy'
     : !online ? 'Read-only · offline' : busy() || run?.editing_locked ? 'Read-only during run'
@@ -2571,11 +2572,23 @@ function blockState(index) {
   if (run.attempts[index]) return run.state;
   return active(run) || run.state === 'unknown' ? 'waiting' : 'skipped';
 }
-function inspectBlock(name) {
+async function inspectBlock(name, line) {
+  const source = plan;
   if (file?.uuid !== name && !canLeave()) return;
-  if (file?.uuid !== name) openBlock(name);
+  if (file?.uuid !== name) await openBlock(name);
   else revealSelection();
   $('editor').scrollIntoView({block:'nearest'});
+  if (source !== plan || file?.uuid !== name) return;
+  if (line && file.loaded && !dirty()) {
+    const lines = code.value.split('\n');
+    if (line <= lines.length) {
+      const start = lines.slice(0, line - 1).reduce((n, row) => n + row.length + 1, 0);
+      code.focus({preventScroll:true});
+      code.setSelectionRange(start, start + lines[line - 1].length);
+      code.scrollTop = Math.max(0, (line - 1) * parseFloat(getComputedStyle(code).lineHeight) - code.clientHeight / 2);
+      return;
+    }
+  }
   $('filename').focus({preventScroll:true});
 }
 function showProgress() {
@@ -2596,8 +2609,9 @@ function showProgress() {
   const failed = match && state === 'failed' && names.find((name, i) => blockState(i) === 'failed');
   $('inspectBlock').hidden = !failed;
   if (failed) {
-    $('inspectBlock').lastElementChild.textContent = 'Inspect ' + failed;
-    $('inspectBlock').onclick = () => inspectBlock(failed);
+    const line = run.error_line;
+    $('inspectBlock').lastElementChild.textContent = 'Inspect ' + failed + (line ? ' · line ' + line : '');
+    $('inspectBlock').onclick = () => inspectBlock(failed, line);
   }
   $('pinned').hidden = !own || !run.revision;
   $('pinned').textContent = run?.revision ? (running() ? 'Running ' : 'Last run ') + short(run.revision) : '';
@@ -2787,6 +2801,10 @@ async function loadSchedule(p, refresh = false) {
       element('li', '', new Date(minute * 60000).toISOString().slice(0,16).replace('T',' '))));
     if (queue) {
       line.replaceChildren(element(count ? 'b' : 'span', '', count + ' queued'));
+      if (queue.coverage_gap) {
+        const dates = queue.coverage_gap.map(m => new Date(m * 60000).toISOString().slice(0,16).replace('T',' '));
+        line.append(element('span', 'warning', 'Not scanned: ' + dates.join(' – ') + ' UTC. Check deliveries before backfilling.'));
+      }
       if (queue.unsaved) line.append(element('span', 'warning', 'Queue changes not persisted'));
       const parts = [];
       if (queue.dropped) parts.push(queue.dropped + ' dropped');
@@ -2803,7 +2821,7 @@ async function loadSchedule(p, refresh = false) {
       $('scheduleState').dataset.state = 'waiting';
     }
     $('scheduleToggle').hidden = !schedule.times.length || (recovering() && !schedule.enabled);
-    $('scheduleToggle').textContent = schedule.enabled ? 'Pause' : 'Resume';
+    $('scheduleToggle').textContent = schedule.enabled ? (pendingStarts.length ? 'Pause and cancel queued starts' : 'Pause') : 'Resume';
     $('scheduleEdit').textContent = schedule.times.length ? 'Edit schedule' : 'Set schedule';
     $('forecast').hidden = !schedule.times.length;
     if (schedule.times.length) renderCalendar($('forecast'), schedule);

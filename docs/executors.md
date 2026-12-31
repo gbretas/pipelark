@@ -90,14 +90,18 @@ separate accounts and controllers for projects that do not trust each other.
 
 ## Scheduling and failures
 
-- Round-robin selection is independent per pool and controller process.
-  A running controller picks `sales-a`, then `sales-b`, then `sales-a`.
-  Each new CLI process starts at the first entry. Selection ignores
-  worker load, health and capacity.
+- Round-robin selection is independent per pool, pipeline and controller
+  process. For one pipeline, a running controller picks `sales-a`, then
+  `sales-b`, then `sales-a`. The next pipeline to use the pool begins one
+  entry later. Each new CLI process starts at the first entry. Selection
+  ignores worker load, health and capacity, so two pipelines can run on the
+  same worker while another is idle.
 - Unknown or empty pools and invalid targets fail before SSH starts. A failed
   connection still advances the rotation. Pipelark never tries another target
-  within the same attempt or falls back to a local worker. A later attempt
-  picks the next target, which can be a different worker.
+  within the same attempt or falls back to a local worker. The pipeline's
+  next attempt in the same controller process picks the next entry, whatever
+  other pipelines started in between. With distinct workers in the pool, one
+  unavailable worker cannot hold every retry of a pending scheduled minute.
 - Every remote start begins with a [preflight check](#preflight-check).
   Worker initialization then has a 60-second deadline. Shutdown has a separate
   30-second deadline. A shutdown failure can occur after all blocks completed.

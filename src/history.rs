@@ -167,3 +167,10 @@ pub fn recent(root: &Path, limit: usize, slot: Option<(&str, i64)>) -> Result<Va
     events.truncate(limit);
     Ok(json!({"events":events}))
 }
+
+pub fn recent_for(root: &Path, limit: usize, pipelines: &[String]) -> Result<Value> {
+    let mut events = read(&history_path(root)?)?;
+    events.retain(|e| pipelines.contains(&e.pipeline));
+    events.truncate(limit);
+    Ok(json!({"events":events}))
+}

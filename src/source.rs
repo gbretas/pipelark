@@ -298,7 +298,8 @@ pub async fn sync(project: &Project, branch: &str) -> Result<String> {
         .parse::<NonZeroU32>()
         .context("PIPELARK_GIT_FETCH_TIMEOUT_SECONDS must be a positive integer")?;
     let before = branch_head(root, branch).await?;
-    let remote = format!("refs/heads/{branch}:refs/pipelark/{branch}");
+    // Mirror origin even after a rewrite. The ancestor check below protects the checkout.
+    let remote = format!("+refs/heads/{branch}:refs/pipelark/{branch}");
     raw_output(
         git(root).args([
             "fetch",
@@ -322,7 +323,13 @@ pub async fn sync(project: &Project, branch: &str) -> Result<String> {
             git(root).args(["merge-base", "--is-ancestor", &before, &sha]),
             "fast-forward check",
         )
-        .await?;
+        .await
+        .with_context(|| {
+            format!(
+                "Git sync paused. Origin does not contain local commit {}. Restore it on origin and revert it there if needed, or ask the operator to realign the checkout.",
+                &before[..12]
+            )
+        })?;
         if env::var_os("PIPELARK_GIT_REQUIRED_PIPELINES").is_some() {
             validate_candidate(project, &sha).await?;
         } else {
@@ -566,29 +573,34 @@ pub async fn watch(project: Project, branch: String, seconds: u64) {
 }
 
 pub async fn refresh(project: &Project, branch: &str) -> Result<String> {
-    let _guard = REFRESH.lock().await;
-    project.sync.lock().unwrap().checking = true;
-    let result = sync(project, branch).await;
-    let (revision, error) = match &result {
-        Ok(sha) => (Some(sha.clone()), None),
-        Err(e) => {
-            eprintln!("Git sync: {e:#}");
-            (
-                usable_revision(&project.root, branch).await,
-                Some(e.to_string()),
-            )
-        }
-    };
-    *project.sync.lock().unwrap() = SyncStatus {
-        revision,
-        error,
-        checking: false,
-        checked_at: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .map(|d| d.as_secs()),
-    };
-    result
+    let (project, branch) = (project.clone(), branch.to_owned());
+    // A dropped Studio request must not kill Git halfway through a checkout update.
+    tokio::spawn(async move {
+        let _guard = REFRESH.lock().await;
+        project.sync.lock().unwrap().checking = true;
+        let result = sync(&project, &branch).await;
+        let (revision, error) = match &result {
+            Ok(sha) => (Some(sha.clone()), None),
+            Err(e) => {
+                eprintln!("Git sync: {e:#}");
+                (
+                    usable_revision(&project.root, &branch).await,
+                    Some(e.to_string()),
+                )
+            }
+        };
+        *project.sync.lock().unwrap() = SyncStatus {
+            revision,
+            error,
+            checking: false,
+            checked_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs()),
+        };
+        result
+    })
+    .await?
 }
 
 pub fn start_watch(project: &Project) -> Result<()> {

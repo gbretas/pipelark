@@ -145,6 +145,10 @@ It contains no recipient addresses, passwords, tokens or block output.
 The sender attempts delivery up to five times. The earliest retry times
 are 15 seconds, one minute, five minutes and 15 minutes after the preceding
 attempt started. A confirmed success removes that channel from retries.
+The first attempt sends email and SMS together. If neither is confirmed,
+later attempts send and record each channel separately, so a slow SMTP host
+cannot keep repeating an SMS that Twilio accepted. That first SMS can still
+arrive twice. The controller log names the channel that failed.
 If a controller dies after sending but before recording the result, a
 recipient may receive a duplicate. A timeout also leaves delivery uncertain.
 Check the partition before taking action. Changing channel settings blocks

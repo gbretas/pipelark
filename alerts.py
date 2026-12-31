@@ -24,8 +24,8 @@ NOT_STARTED = {
         "Preflight check failed before start. Review the schedule queue in Pipe Studio.",
     ),
     "expired": (
-        "scheduled run expired",
-        "It left the queue without starting. More may have expired since."
+        "schedule needs review",
+        "Starts were dropped or the scheduler could not check the full interval."
         " Fix the cause, then preview a backfill in Pipe Studio.",
     ),
     "backfill_stopped": (

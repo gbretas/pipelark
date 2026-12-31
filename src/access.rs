@@ -238,6 +238,14 @@ impl Policy {
 }
 
 impl Access {
+    pub fn visible_pipelines(&self) -> Vec<String> {
+        self.pipelines
+            .keys()
+            .filter(|id| self.allows(id, "view"))
+            .cloned()
+            .collect()
+    }
+
     pub fn can_create(&self) -> bool {
         !self.read_only
             && self

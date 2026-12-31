@@ -66,7 +66,7 @@ To roll back:
 
 1. Record pending minutes, pause schedules, drain runs and backfills, and
    reconcile uncertain writes. Confirm the saved queues no longer contain
-   `preflight_error` or `retry_at` before switching back. Beta 13 rejects
+   `preflight_error`, `coverage_gap` or `retry_at` before switching back. Beta 13 rejects
    those fields. Use Beta 14 to pause affected schedules before rollback.
 2. If you use [alerts](alerts.md), keep Beta 14 running until the delivery queue
    is empty. Beta 13 cannot send the scheduling and backfill notices added in

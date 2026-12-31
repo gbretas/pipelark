@@ -407,13 +407,27 @@ async fn check(access: Option<Extension<Access>>, State((project, _)): State<App
     }
 }
 
+pub async fn visible_history(
+    project: &Project,
+    access: Option<&Access>,
+) -> Result<serde_json::Value> {
+    match access {
+        Some(a) => storage::recent_for(&project.root, &a.visible_pipelines()).await,
+        None => storage::recent(&project.root).await,
+    }
+}
+
 async fn history(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
-    respond(storage::recent(&project.root).await.map(|mut data| {
-        if let Some(Extension(a)) = access {
-            scope(&mut data, &a);
-        }
-        Json(data)
-    }))
+    respond(
+        visible_history(&project, access.as_ref().map(|a| &a.0))
+            .await
+            .map(|mut data| {
+                if let Some(Extension(a)) = access {
+                    scope(&mut data, &a);
+                }
+                Json(data)
+            }),
+    )
 }
 
 async fn graph(State((project, _)): State<App>, Path(id): Path<String>) -> Response {
@@ -653,6 +667,7 @@ pub async fn serve(project: Project) -> Result<()> {
     } else {
         crate::source::start_watch(&project)?;
         crate::outbox::start(&project)?;
+        crate::backfill::recover(&project).await?;
     }
     #[cfg(unix)]
     if role == "combined"

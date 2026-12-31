@@ -196,3 +196,8 @@ A local relay stalls one executor while a healthy pipeline shares the only slot.
 Both the combined and split controllers must keep the healthy pipeline moving,
 respect retry delays and recover the blocked minute without duplicate effects.
 The relay does not use real SSH credentials or contact external hosts.
+
+Run `python3 -B -S tests/stress_schedule_priority.py` to check a scheduled
+retry competing with a backfill on the same pipeline. A recovered worker
+must serve the scheduled minute first. A failed check must leave that minute
+queued without blocking the rest of the batch.

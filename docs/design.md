@@ -27,7 +27,7 @@ positions. **Order** always shows the planner’s sequence.
 
 ## Reading a run
 
-- **Logs** follows the latest partition for the selected pipeline. Filter
+- **Events** follows the latest partition for the selected pipeline. Filter
   by block or turn off **Follow** to read earlier entries. Studio polls
   status every second during execution and keeps up to 500 events in the
   tab. It can recover completed block timings from the current snapshot.

@@ -26,6 +26,8 @@ use tempfile::NamedTempFile;
 mod leader;
 
 const WINDOW_MINUTES: i64 = 24 * 60;
+// Longer gaps are reported without checking whether any start was due.
+const MAX_GAP_SCAN: i64 = 7 * WINDOW_MINUTES;
 const PER_PIPELINE: usize = 24;
 const MAX_PENDING: usize = 1024;
 const TICK: Duration = Duration::from_secs(5);
@@ -73,6 +75,18 @@ struct Queue {
     preflight_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_at: Option<i64>,
+    // First and last minute never checked because the scheduler was down too long.
+    // Starts due then are not in `dropped`, because their number is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    coverage_gap: Option<(i64, i64)>,
+}
+
+impl Queue {
+    // Ignore a retry time left in the far future by a clock change.
+    fn retry_due(&self, seconds: i64) -> bool {
+        self.retry_at
+            .is_none_or(|at| at <= seconds || at > seconds + MAX_BACKOFF)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -102,33 +116,46 @@ pub struct Schedule {
 
 #[cfg(unix)]
 impl Schedule {
+    fn due(&self, minute: i64) -> Result<bool> {
+        if self.last.is_some_and(|last| minute <= last) {
+            return Ok(false);
+        }
+        let stamp = (minute * 60) as libc::time_t;
+        let mut local = unsafe { std::mem::zeroed::<libc::tm>() };
+        ensure!(
+            !unsafe { libc::localtime_r(&stamp, &mut local) }.is_null(),
+            "Cannot read local time"
+        );
+        Ok(self.calendar.as_ref().map_or_else(
+            || self.days.contains(&local.tm_wday),
+            |rule| rule.matches(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday),
+        ) && self
+            .times
+            .contains(&format!("{:02}:{:02}", local.tm_hour, local.tm_min)))
+    }
+
     fn scan(&mut self, now: i64, available: &mut usize) -> Result<()> {
-        let q = &mut self.queue;
         // Legacy schedules have no cursor. Start at this minute on upgrade.
-        let first = q
-            .checked_through
-            .map_or(now, |m| m + 1)
-            .max(now - WINDOW_MINUTES + 1);
-        for minute in first..=now {
-            if self.last.is_some_and(|last| minute <= last) {
-                continue;
+        let first = self.queue.checked_through.map_or(now, |m| m + 1);
+        let oldest = now - WINDOW_MINUTES + 1;
+        if first < oldest {
+            let mut missed = oldest - first > MAX_GAP_SCAN;
+            for minute in first..oldest {
+                if missed {
+                    break;
+                }
+                missed = self.due(minute)?;
             }
-            let stamp = (minute * 60) as libc::time_t;
-            let mut local = unsafe { std::mem::zeroed::<libc::tm>() };
-            ensure!(
-                !unsafe { libc::localtime_r(&stamp, &mut local) }.is_null(),
-                "Cannot read local time"
-            );
-            if !self.calendar.as_ref().map_or_else(
-                || self.days.contains(&local.tm_wday),
-                |rule| rule.matches(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday),
-            ) || !self
-                .times
-                .contains(&format!("{:02}:{:02}", local.tm_hour, local.tm_min))
-            {
+            if missed {
+                self.queue.coverage_gap = Some((first, oldest - 1));
+            }
+        }
+        for minute in first.max(oldest)..=now {
+            if !self.due(minute)? {
                 continue;
             }
             self.last = Some(minute);
+            let q = &mut self.queue;
             if q.pending.len() < PER_PIPELINE && *available > 0 {
                 q.pending.push_back(minute);
                 *available -= 1;
@@ -136,7 +163,7 @@ impl Schedule {
                 q.dropped += 1;
             }
         }
-        q.checked_through = Some(now);
+        self.queue.checked_through = Some(now);
         Ok(())
     }
 }
@@ -419,9 +446,11 @@ impl Store {
     /// True while a backfill of `id` should leave the next slot to a scheduled start.
     /// Split roles must refresh the state with `transaction()` or `settings()` first.
     /// Starts that cannot proceed never count: held, busy, failing their worker check,
-    /// or left behind by a scheduler that stopped scanning.
+    /// or left behind by a scheduler that stopped scanning. After a failed check, `id`
+    /// still yields to its own start once the retry is due. Another failure postpones it.
     pub fn should_yield(&self, id: &str) -> bool {
-        let now = now_seconds() / 60;
+        let seconds = now_seconds();
+        let now = seconds / 60;
         let ready: Vec<String> = {
             let state = self.state.lock().unwrap();
             if state.unsaved {
@@ -435,7 +464,8 @@ impl Store {
                     (!self.split || *other == id)
                         && s.enabled
                         && s.queue.last_uncertain.is_none()
-                        && s.queue.preflight_error.is_none()
+                        && (s.queue.preflight_error.is_none()
+                            || (*other == id && s.queue.retry_due(seconds)))
                         && s.queue.checked_through.is_some_and(|m| m >= now - 2)
                         && s.queue
                             .pending
@@ -538,18 +568,15 @@ impl Store {
                 continue;
             }
             if s.queue.checked_through.is_none_or(|m| m < now) {
-                let dropped = s.queue.dropped;
+                let before = (s.queue.dropped, s.queue.coverage_gap);
                 s.scan(now, &mut available)?;
-                if s.queue.dropped > dropped {
+                if (s.queue.dropped, s.queue.coverage_gap) != before {
                     expired.insert(id.clone());
                 }
                 changed = true;
             }
-            // Ignore a retry time left in the far future by a clock change.
             if s.queue.last_uncertain.is_none()
-                && s.queue
-                    .retry_at
-                    .is_none_or(|at| at <= seconds || at > seconds + MAX_BACKOFF)
+                && s.queue.retry_due(seconds)
                 && !tried.contains_key(id)
                 && let Some(&minute) = s.queue.pending.front()
                 && minute <= now
@@ -806,7 +833,9 @@ impl Store {
             if next.is_ok() {
                 for id in std::mem::take(&mut expired) {
                     crate::alerts::expired(&project, &id);
-                    eprintln!("Scheduled starts dropped for {id}. Recover them with a backfill");
+                    eprintln!(
+                        "Scheduled starts dropped or never checked for {id}. Review its queue, then preview a backfill"
+                    );
                 }
             }
             match next {
@@ -1014,6 +1043,10 @@ pub async fn settings(
             )
                 .into_response();
         }
+        // Pausing or replacing the rule clears a gap already shown. The scan below can find a new one.
+        if reset {
+            current.queue.coverage_gap = None;
+        }
         // Count starts that came due since the last pass before cancelling them.
         #[cfg(unix)]
         if reset && current.enabled && current.queue.checked_through.is_none_or(|m| m < now) {
@@ -1090,6 +1123,7 @@ pub async fn settings(
     queue["unsaved"] = json!(state.unsaved);
     queue["preflight_error"] = json!(current.queue.preflight_error);
     queue["retry_at"] = json!(current.queue.retry_at);
+    queue["coverage_gap"] = json!(current.queue.coverage_gap);
     Json(json!({
         "settings": settings,
         "server_date": clock.as_ref().map(|c| &c.0),

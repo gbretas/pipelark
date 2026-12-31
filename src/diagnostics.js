@@ -121,6 +121,7 @@ function diagnoseBlock(block) {
   if (attempts && !active(run) && Number.isFinite(elapsed)) facts.Duration = duration(elapsed);
   const logs = 'Find “Running ' + run.pipeline + ' in ' + run.partition +
     '” in the terminal or service log of the controller that ran it. Read the error that follows.';
+  const confirmStopped = 'Confirm that no worker from this run is still active' + (remote ? ' on ' + plan.executor : '') + '.';
   const reviewWrites = () => {
     steps.push((block.kind === 'data_exporter' || language === 'sql' ? 'Check' : 'If this block writes to an external system, check') +
       ' the destination for partial or committed writes before running again.');
@@ -135,6 +136,7 @@ function diagnoseBlock(block) {
       : attempts > 1 ? 'Completed after ' + attempts + ' attempts.' : 'Completed in the latest run.';
     if (attempts > 1) steps.push('Review earlier attempts for repeated writes. ' + logs);
     if (at === run.blocks.length && run.state === 'failed') {
+      result.code = 'Worker shutdown failed';
       result.summary += ' The run failed after its last block, while the worker was closing.';
       steps.push(logs, 'Check external writes before running again.');
     }
@@ -150,6 +152,7 @@ function diagnoseBlock(block) {
     } else if (!run.stalled) {
       result.summary = attempts ? 'Running now. No problem reported.' : 'Next in order. No attempt reported yet.';
     } else {
+      result.code = 'No recent progress';
       result.summary = 'No recent progress from this block.';
       causes.push('The block is still working. Progress is reported only when an attempt starts or finishes.');
       causes.push(language === 'sql' ? 'The query is slow or waiting for a database lock.' : 'The block is waiting for a network service, lock or large input.');
@@ -163,10 +166,11 @@ function diagnoseBlock(block) {
   }
 
   if (run.state === 'unknown') {
+    result.code = 'Controller disconnected';
     result.summary = attempts ? 'The controller disconnected while this block was running. Its result is unknown.'
       : 'The controller disconnected before this block reported an attempt.';
     causes.push('The controller restarted, stopped or lost its host.');
-    steps.push('Confirm that no worker from this run is still active' + (remote ? ' on ' + plan.executor : '') + '.');
+    steps.push(confirmStopped);
     if (index === at) reviewWrites();
     else if (last) steps.push('Select ' + last + ' to review where progress stopped.');
     return result;
@@ -176,6 +180,17 @@ function diagnoseBlock(block) {
     result.summary = attempts ? 'The run was stopped while this block was running.' : 'Not started. The run was stopped first.';
     if (index === at) reviewWrites();
     else if (last) steps.push('Select ' + last + ' to review where the run stopped.');
+    return result;
+  }
+
+  // The controller gave up waiting, so the worker can outlive this failed run.
+  if (message.includes('Stop unconfirmed. ')) {
+    result.code = 'Stop unconfirmed';
+    result.summary = 'Stop was requested, but the executor did not confirm it. The worker may still be running.';
+    causes.push('The executor did not finish stopping within 8 seconds, or its connection closed first.');
+    steps.push(confirmStopped);
+    if (index === at) reviewWrites();
+    else steps.push('Select ' + last + ' to review where the run stopped.');
     return result;
   }
 
@@ -194,8 +209,9 @@ function diagnoseBlock(block) {
       ['Could not start the selected worker', 'The worker command could not be started.', 'Check the PIPELARK_PYTHON path' + (remote ? ' and that ssh is installed on the controller' : '') + '.'],
       ['Cannot confirm start in history', 'Run history could not record the start, so no worker was launched.', 'Check history storage and its permissions.']
     ].find(([text]) => message.includes(text));
+    result.code = known?.[0] ?? 'Failed before the first block';
     if (known) causes.push(known[1]);
-    steps.push(known?.[2] ?? logs);
+    steps.push(known?.[2] ?? 'Read the run message first. Controller settings errors appear there, not in the log. ' + logs);
     if (native && known?.[0].startsWith('Python worker init')) {
       steps.push('For this block, check ' + ({
         python:'its file, syntax, imports and decorator.',
@@ -211,10 +227,12 @@ function diagnoseBlock(block) {
   }
 
   if (message.includes('Block ' + uuid + ' timed out after ')) {
-    result.summary = 'The block exceeded its time limit and the worker was stopped.';
+    result.code = 'Block timed out';
+    result.summary = 'The block exceeded its time limit and the ' + (remote ? 'controller closed the connection. The worker may still be stopping.' : 'worker was stopped.');
     causes.push(language === 'sql' ? 'The query is slow, reads more data than usual or waits for a lock.'
       : 'The block processes more data than usual or waits for an external service.');
     if (['go', 'rust'].includes(language)) causes.push('Compilation counts toward the block time limit.');
+    if (remote) steps.push(confirmStopped);
     steps.push('Use Inspect runs to compare this block with its earlier durations.');
     steps.push(limits[0]?.[0] === 'worker limit'
       ? 'Reduce the work per run, or raise PIPELARK_BLOCK_LIMIT if this duration is expected.'
@@ -225,6 +243,7 @@ function diagnoseBlock(block) {
 
   // Drop the block ID first, so a block with the same name as the code cannot match.
   if (/\bQUALITY_FAILED\b/.test(message.replace('Block ' + uuid + ' ', ''))) {
+    result.code = 'QUALITY_FAILED';
     result.summary = 'The block returned, but its output failed a quality check. Later blocks did not start.';
     const quality = qualityGuidance();
     causes.push(...quality.causes);
@@ -235,12 +254,15 @@ function diagnoseBlock(block) {
 
   const lost = message.includes('Remote block ' + uuid + ' ended without confirmation');
   if (!lost && !message.includes('Block ' + uuid + ' failed.')) {
+    result.code = 'Block result unconfirmed';
     result.summary = 'The run failed at this block without a confirmed result.';
     causes.push('The worker process ended, or its connection to the controller closed.');
+    if (remote) steps.push(confirmStopped);
     steps.push(logs);
     reviewWrites();
     return result;
   }
+  result.code = lost ? 'Remote block unconfirmed' : 'Block failed';
   result.summary = lost ? 'The remote block ended without confirming its result.'
     : 'The worker ended before this block completed.';
   if (language === 'sql') {
@@ -258,11 +280,54 @@ function diagnoseBlock(block) {
   }
   causes.push(lost ? 'The connection to ' + (plan.executor || 'the executor') + ' closed, or its worker was killed.'
     : 'The operating system killed the worker, for example when memory ran out.');
+  if (lost) steps.push(confirmStopped);
   steps.push(logs);
   if (language === 'sql') steps.push('The log shows only the driver and error type. Test the statement on a safe copy with your database client for the full error.');
   else if (!['python', 'sql'].includes(language)) steps.push('Send program logs to stderr and keep stdout for the JSON result.');
   reviewWrites();
   return result;
+}
+
+// Fixed labels and numbers only, so the text is safe to paste into a public issue.
+// Never add IDs, aliases, the run message or a source check finding.
+function supportDetails(block, {code, state, facts}) {
+  const local = !plan.executor || plan.executor === 'local';
+  const text = Object.entries({
+    Pipelark:inventory?.version,
+    Runtime:inventory?.runtime === 'native' ? 'native' : 'mage',
+    Controller:inventory?.role === 'web' ? 'split' : 'combined',
+    Executor:local ? 'local' : 'remote',
+    Source:gitMode() ? 'Git' : 'local files',
+    Block:block.kind + ' · ' + (block.language || 'python') + ' · ' + (plan.blocks.indexOf(block) + 1) + ' of ' + plan.blocks.length,
+    State:state,
+    Diagnosis:code,
+    Attempts:facts.Attempts,
+    Duration:facts.Duration,
+    'Time limit':facts['Time limit']
+  }).filter(([, value]) => value != null).map(([name, value]) => name + ': ' + value).join('\n');
+  const section = element('details'), row = element('div', 'row copy-line');
+  const field = element('textarea'), button = element('button', '', 'Copy');
+  field.readOnly = true;
+  field.value = text;
+  field.rows = text.split('\n').length;
+  field.setAttribute('aria-label', 'Support details');
+  button.type = 'button';
+  button.setAttribute('aria-live', 'polite');
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = 'Copied';
+    } catch {
+      field.focus();
+      field.select();
+      button.textContent = 'Copy manually';
+    }
+    setTimeout(() => button.textContent = 'Copy', 2200);
+  };
+  row.append(field, button);
+  section.append(element('summary', '', 'Support details'), row,
+    element('small', '', 'Leaves out names, hosts, paths, variables and error text. Add the worker’s OS and Python version.'));
+  return section;
 }
 
 function setupDiagnostics() {
@@ -288,6 +353,7 @@ function setupDiagnostics() {
   const facts = element('dl');
   details(facts, result.facts);
   body.replaceChildren(element('p', '', result.summary), facts, ...diagnosisLists(result.causes, result.steps));
+  if (result.code) body.append(supportDetails(block, result));
   body.append(element('small', '', 'Based on run status and block metadata. Studio does not receive tracebacks or block output.' +
     (run?.pipeline === current.uuid && !run.revision ? ' Edits saved after the run started are not reflected.' : '')));
 }

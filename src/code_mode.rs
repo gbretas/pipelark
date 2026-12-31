@@ -1,5 +1,5 @@
 use crate::studio::operations;
-use crate::{Project, access::Access, approval, control, inventory, storage, studio};
+use crate::{Project, access::Access, approval, control, inventory, studio};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -302,7 +302,7 @@ pub async fn call(
     let native = project.runtime == "native";
     let (report, events) = tokio::join!(
         tokio::task::spawn_blocking(move || inventory::inventory(&root, native)),
-        storage::recent(&project.root)
+        studio::visible_history(project, access)
     );
     let mut report = report??;
     let mut events = events.ok();

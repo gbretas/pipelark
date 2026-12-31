@@ -45,6 +45,7 @@ function setupPalette() {
   opener.setAttribute('aria-keyshortcuts', mac ? 'Meta+K' : 'Control+K');
   opener.append(icon('searchIcon'), element('span', '', 'Search'), element('kbd', '', mac ? '⌘ K' : 'Ctrl K'));
   $('source').before(opener);
+  $('title').tabIndex = -1;
 
   const dialog = element('dialog');
   dialog.id = 'palette';
@@ -66,7 +67,7 @@ function setupPalette() {
   list.id = 'paletteList';
   list.setAttribute('role', 'listbox');
   list.setAttribute('aria-label', 'Results');
-  const empty = element('div', 'center', 'No matches. Block search covers the open pipeline.');
+  const empty = element('div', 'center', 'No matches. Block search covers the open pipeline. Actions unavailable right now are not listed.');
   const count = element('span', 'sr-only');
   count.setAttribute('role', 'status');
   const footer = element('footer', 'row');
@@ -89,8 +90,13 @@ function setupPalette() {
   const press = target => () => find(target).click();
   const view = id => () => { expand(false); $(id).click(); $(id).focus(); };
   const monitor = id => () => { $('jumpRun').click(); $(id).click(); $(id).focus({preventScroll:true}); };
-  const editInputs = () => current && current.edit !== false && !gitMode() && !recovering() &&
-    Array.from($('inspectorPanel').querySelectorAll(':scope > .row > button')).find(button => button.textContent === 'Edit inputs');
+  const tool = name => Array.from($('inspectorPanel').querySelectorAll(':scope > .row > button')).find(button => button.textContent === name);
+  const editInputs = () => current && current.edit !== false && !gitMode() && !recovering() && tool('Edit inputs');
+  // Report dialogs live inside the Run tab and cannot show while it is hidden.
+  const report = (name, detail, symbol) => [() => tool(name), name, detail, symbol, () => {
+    monitor('runTab')();
+    tool(name).click();
+  }];
   const diagnose = () => {
     monitor('runTab')();
     const panel = $('blockDiagnosis');
@@ -104,10 +110,15 @@ function setupPalette() {
     ['showGraph', 'Show graph', 'Plan view', 'flow', view('showGraph')],
     ['showOrder', 'Show order', 'Plan view', 'listIcon', view('showOrder')],
     ['jumpRun', 'Go to run controls', 'Does not start a run', 'activity', monitor('runTab')],
-    ['logsTab', 'Show logs', 'Run monitor', 'listIcon', monitor('logsTab')],
+    ['logsTab', 'Show run events', 'Run monitor', 'listIcon', monitor('logsTab')],
     ['historyTab', 'Show history', 'Run monitor', 'historyIcon', monitor('historyTab')],
     ['blockDiagnosis', 'Diagnose selected block', 'Possible causes and next steps', 'issue', diagnose],
     [editInputs, 'Edit inputs', 'Block dependencies', 'flow'],
+    report('Inspect runs', 'Durations, failures and slow blocks', 'activity'),
+    report('Dry run', 'Static preview, runs no blocks', 'listIcon'),
+    report('Lineage', 'Data read and written by blocks', 'flow'),
+    report('Costs', 'Estimates from run history', 'historyIcon'),
+    [() => $('gitPanel').querySelector(':scope > button'), 'Compare revisions', 'Selected block in Git', 'branch'],
     ['scheduleEdit', null, 'Open the schedule form', 'historyIcon'],
     ['backfillOpen', 'Backfill', 'Preview missed scheduled runs, view or stop batches', 'historyIcon'],
     ['check', 'Check sources', 'Read saved files without running blocks', 'fileIcon'],
@@ -127,7 +138,10 @@ function setupPalette() {
           detail:[p.uuid === owner && 'Open now', ...(p.groups || []), review ? 'Review' : countLabel(p.executable_blocks)].filter(Boolean).join(' · '),
           run() {
             const target = inventory.pipelines.find(item => item.uuid === p.uuid);
-            if (target && target !== current && canLeave()) selectPipeline(target);
+            if (!target || (target !== current && !canLeave())) return;
+            if (target !== current) selectPipeline(target);
+            // The previous focus may have been in the old list or editor.
+            $('title').focus();
           }
         };
       })],

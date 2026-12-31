@@ -9,6 +9,31 @@ The panel describes the latest run in this controller. If the pipeline
 revision or block list has changed since that run, it says so and gives no
 cause.
 
+## Share a failure safely
+
+When a run failed, stalled or lost its controller, open **Support details** in
+the panel and select **Copy**. Paste the text into a bug report and add the OS
+and Python version of the worker.
+
+It contains the Pipelark version, runtime, controller and executor type, source
+type, block kind, language and position, state, a fixed diagnosis label,
+attempts, duration and time limit. It leaves out pipeline and block names,
+executor aliases, hosts, paths, variables, revisions and error text. Studio
+sends nothing. The text only goes to your clipboard.
+
+## Remote workers that may still be running
+
+A failed run does not prove that a remote worker stopped. The panel asks you to
+confirm that no worker from the run is active when:
+
+- **Stop run** was not confirmed by the executor (`Stop unconfirmed`).
+- A remote block timed out or ended without confirmation.
+- The controller disconnected during the run.
+
+Check the executor first, then the destination. A second run started too early
+can write at the same time as the first.
+See [lost controller connection](executors.md#lost-controller-connection).
+
 ## Remote startup failures
 
 Before sending inputs to a [remote executor](executors.md), the controller
