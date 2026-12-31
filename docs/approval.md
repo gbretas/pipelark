@@ -20,10 +20,11 @@ to approve.
 | Calls | Approval |
 | --- | --- |
 | `search`, JavaScript expressions, reports, block reads, `runs.active`, `runs.history`, `runs.status`, `backfills.get`, `backfills.run` without `confirm`, `schedules.get`, `pipelines.list`, `pipelines.check`, `pipelines.plan`, `blocks.show`, `connections.list`, `connections.check`, `alerts.get`, `ssh.list`, `edges.get` | Not needed |
-| Block edits, `edges.set`, `runs.start`, `runs.stop`, `backfills.run` with `confirm`, `schedules.set`, `pipelines.create`, `alerts.set`, `alerts.retry`, `ssh.generate`, `ssh.register`, `git.sync` | Required for every call |
+| Block edits, `edges.set`, `runs.start`, `runs.stop`, `backfills.run` with `confirm`, `backfills.stop`, `schedules.set`, `pipelines.create`, `alerts.set`, `alerts.retry`, `ssh.generate`, `ssh.register`, `git.sync` | Required for every call |
 
-To stop a run urgently, use Studio or `pipelark studio runs.stop` instead of
-waiting for a proposal.
+To stop a run or a batch urgently, use Studio, `pipelark studio runs.stop` or
+`pipelark studio backfills.stop` instead of waiting for a proposal. A batch
+keeps starting minutes while its stop waits for review.
 
 ## Review a proposal
 
@@ -76,12 +77,36 @@ server finds these blocks with a text search when it creates the proposal, so
 an empty list does not prove that a replay is safe. If the review says
 `not checked`, compare `current_data_blocks` in the preview.
 
-Set `PIPELARK_GIT_BRANCH` in that terminal as on the server. Without it, the
-review reports local files. The backfill is refused if the code or saved
-schedule changed after the preview.
+In Git mode, the proposal stores the accepted revision its blocks were read
+from. Set `PIPELARK_GIT_BRANCH` in that terminal as on the server, or `approve`
+refuses the review. If the branch accepts another commit, even for another
+pipeline, `approve` and the approved call are both refused. Preview and propose
+the backfill again. For local files there is no revision to compare, and the
+review shows `local files`.
+
+Pipelark checks the plan when creating a proposal and again before consuming
+the approval. Starting the batch repeats those checks under its own lock. It can still be refused, for example if
+the schedule or local code changed after the preview, a minute was recorded
+meanwhile, a scheduled start is held for review or another batch is active.
+Preview again and request a new approval.
 
 One approval covers the whole batch. Rejecting a proposal does not stop a batch
-that already started. See [Follow or stop a batch](backfill.md#follow-or-stop-a-batch).
+that already started.
+
+### Stop a batch
+
+`backfills.stop` needs the same `view`, `run` and `schedule` grants as
+`backfills.run`, on every surface. Through MCP it also needs its own approval.
+The one that started the batch does not cover it. Copy the `batch` ID from
+`backfills.get`.
+
+```json
+{"action":"backfills.stop","pipeline":"daily_sales","input":{"batch":"backfill_1796094000000"}}
+```
+
+It prevents later minutes from starting and does not interrupt the current run.
+If the batch ends before the approved call, the call is refused and the approval
+is spent. See [Stop the remaining minutes](backfill.md#stop-the-remaining-minutes).
 
 ## What an approval covers
 

@@ -120,6 +120,9 @@ async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",
         "GIT_OBJECT_DIRECTORY",
+        // Git ranks these above the preview's own config, so they could restore hooks.
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
     ] {
         ensure!(env::var_os(name).is_none(), "Unset {name} before a preview");
     }

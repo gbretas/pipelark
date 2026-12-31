@@ -32,7 +32,9 @@ copying files.
   cannot commit or push.
 - **Git configuration.** Checkout ignores the source repository's
   configuration and skips hooks and content filters. Git LFS files appear as
-  pointers and line endings stay as committed.
+  pointers and line endings stay as committed. The command stops if
+  `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` is set, because those settings
+  could turn hooks back on. Unset them first.
 - **Execution.** Studio rejects every run. No schedule, webhook, executor or
   alert is configured. **Check sources** still starts Python to compile code
   without running it.

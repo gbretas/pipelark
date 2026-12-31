@@ -19,7 +19,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env,
     fs::{self, File, TryLockError},
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path as FilePath, PathBuf},
     time::Duration,
 };
@@ -147,6 +147,21 @@ fn batch_lock(dir: &FilePath, id: &str) -> Result<Option<File>> {
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(error)) => Err(error.into()),
     }
+}
+
+async fn start_lock(dir: &FilePath, id: &str) -> Result<File> {
+    // Reading recent batches holds this lock for a moment.
+    for _ in 0..20 {
+        if let Some(lock) = batch_lock(dir, id)? {
+            return Ok(lock);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    bail!("Another backfill is active for this pipeline")
+}
+
+fn stop_path(dir: &FilePath, id: &str, batch: &str) -> PathBuf {
+    dir.join(format!(".pipelark-backfill-{id}.{batch}.stop"))
 }
 
 #[cfg(unix)]
@@ -437,13 +452,22 @@ impl Job {
         })
     }
 
+    fn check_stop(&self) -> Result<()> {
+        ensure!(
+            !stop_path(&self.dir, &self.id, &self.batch).try_exists()?,
+            "Stop requested before this minute started"
+        );
+        Ok(())
+    }
+
     // Returns the partition, or None while the pipeline or a run slot is busy.
     async fn start(&self, minute: i64) -> Result<Option<String>> {
+        self.check_stop()?;
         let (runs, id) = (&self.runs, &self.id);
         if !runs.can_start(id) {
             return Ok(None);
         }
-        let plan = inspect(&self.project, runs, id, minute, minute).await?;
+        let mut plan = inspect(&self.project, runs, id, minute, minute).await?;
         ensure!(
             plan.revision.sha == self.revision,
             "Accepted Git revision changed from {} to {}. Preview the remaining minutes again",
@@ -466,6 +490,7 @@ impl Job {
         let Ok(permit) = runs.reserve() else {
             return Ok(None);
         };
+        plan.revision.session = plan.revision.project.prepare_remote(id).await?;
         // admit() leaves this check to its caller when it receives a scheduled minute.
         let Ok(transaction) = store.transaction() else {
             return Ok(None);
@@ -473,6 +498,8 @@ impl Job {
         if store.held(id) {
             return Ok(None);
         }
+        // Planning can take a while, so check again before reserving the minute.
+        self.check_stop()?;
         // A crash after this write leaves the minute recorded, never open for another batch.
         self.record(minute, "reserved", None)?;
         let response = runs::admit(
@@ -567,39 +594,37 @@ impl Job {
         if let Err(error) = saved {
             eprintln!("Cannot record backfill {}: {error:#}", self.batch);
         }
+        // Remove after saving the state. request_stop() relies on this order.
+        let _ = fs::remove_file(stop_path(&self.dir, &self.id, &self.batch));
     }
 }
 
-async fn plan_or_start(
-    project: Project,
-    runs: Runs,
-    id: String,
-    access: Option<Extension<Access>>,
-    input: Request,
-) -> Result<Value> {
+async fn checked_plan(
+    project: &Project,
+    runs: &Runs,
+    id: &str,
+    input: &Request,
+) -> Result<(Plan, BTreeSet<i64>, String, Option<File>)> {
     // Lock before planning, so another batch cannot change the evidence after the check.
     let lock = if input.confirm.is_some() {
         ensure!(
             !crate::studio::recovery() && env::var("PIPELARK_DISABLE_RUNS").as_deref() != Ok("1"),
             "This controller blocks starts"
         );
-        Some(
-            batch_lock(&directory()?, &id)?
-                .context("Another backfill is active for this pipeline")?,
-        )
+        Some(start_lock(&directory()?, id).await?)
     } else {
         None
     };
-    let plan = inspect(&project, &runs, &id, input.from, input.to).await?;
-    let selected = select(&plan, input.minutes)?;
+    let plan = inspect(project, runs, id, input.from, input.to).await?;
+    let selected = select(&plan, input.minutes.clone())?;
     let confirm = format!(
         "{:x}",
         Sha256::digest(json!([plan.context, input.from, input.to, selected]).to_string())
     );
-    if let (Some(lock), Some(given)) = (lock, input.confirm) {
+    if let Some(given) = &input.confirm {
         ensure!(!selected.is_empty(), "No scheduled minutes selected");
         ensure!(
-            given == confirm,
+            given == &confirm,
             "Confirmation does not match the current plan. Preview again"
         );
         ensure!(
@@ -611,6 +636,31 @@ async fn plan_or_start(
             plan.queue["review_minute"].is_null(),
             "Review the held scheduled start first"
         );
+    }
+    Ok((plan, selected, confirm, lock))
+}
+
+pub(crate) async fn proposal(
+    project: &Project,
+    runs: &Runs,
+    id: &str,
+    value: &Value,
+) -> Result<(Vec<String>, Option<String>)> {
+    let input: Request = serde_json::from_value(value.clone())?;
+    ensure!(input.confirm.is_some(), "Expected a backfill confirmation");
+    let (plan, ..) = checked_plan(project, runs, id, &input).await?;
+    Ok((plan.current_data_blocks, plan.revision.sha))
+}
+
+async fn plan_or_start(
+    project: Project,
+    runs: Runs,
+    id: String,
+    access: Option<Extension<Access>>,
+    input: Request,
+) -> Result<Value> {
+    let (plan, selected, confirm, lock) = checked_plan(&project, &runs, &id, &input).await?;
+    if let Some(lock) = lock {
         let now = runs::now();
         let job = Job {
             batch: format!("backfill_{now}"),
@@ -704,6 +754,53 @@ pub async fn request(
         Ok(data) => (success, Json(data)).into_response(),
         Err(error) => (failure, format!("{error:#}")).into_response(),
     }
+}
+
+/// Prevents the remaining minutes of an active batch from starting. The current run continues.
+pub async fn stop(
+    State((_, runs)): State<(Project, Runs)>,
+    Path(id): Path<String>,
+    access: Option<Extension<Access>>,
+    batch: String,
+) -> Response {
+    if let Err(status) = guard(&runs, &id, &access) {
+        return status.into_response();
+    }
+    match request_stop(&id, &batch) {
+        Ok(()) => (
+            StatusCode::ACCEPTED,
+            Json(json!({"pipeline": id, "batch": batch, "state": "stopping"})),
+        )
+            .into_response(),
+        Err(error) => (StatusCode::CONFLICT, format!("{error:#}")).into_response(),
+    }
+}
+
+fn request_stop(id: &str, batch: &str) -> Result<()> {
+    // The batch ID becomes part of a file name.
+    ensure!(
+        batch
+            .strip_prefix("backfill_")
+            .is_some_and(|ms| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit())),
+        "Invalid batch ID"
+    );
+    let dir = directory()?;
+    let marker = stop_path(&dir, id, batch);
+    // Mark before reading the state, so a batch that finishes meanwhile leaves no marker behind.
+    match File::options().write(true).create_new(true).open(&marker) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => (),
+        result => drop(result?),
+    }
+    let running = load(&dir, id)?
+        .batches
+        .iter()
+        .any(|b| b.id == batch && b.state == "running");
+    // A free lock means the controller running this batch has exited.
+    if !running || batch_lock(&dir, id)?.is_some() {
+        let _ = fs::remove_file(&marker);
+        bail!("Batch {batch} is not active");
+    }
+    Ok(())
 }
 
 /// Returns the most recent batches from the durable record, newest first.

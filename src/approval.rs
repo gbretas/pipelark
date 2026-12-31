@@ -26,6 +26,9 @@ struct Proposal {
     // Blocks that can repeat current data in a backfill. None when they were not checked.
     #[serde(default)]
     risk_blocks: Option<Vec<String>>,
+    // Accepted Git revision those blocks were read from. None for local files and other actions.
+    #[serde(default)]
+    revision: Option<String>,
 }
 
 // Any value except 0 enables the gate, so a typo cannot silently disable it.
@@ -85,7 +88,7 @@ fn authorize(action: &str, args: &Value, access: Option<&Access>) -> Result<bool
         "backfills.run" if args["input"].is_object() && args["input"]["confirm"].is_null() => {
             return Ok(false);
         }
-        "schedules.set" | "backfills.run" => Some("schedule"),
+        "schedules.set" | "backfills.run" | "backfills.stop" => Some("schedule"),
         "edges.get" => return Ok(false),
         "edges.set" | "blocks.edit" => Some("edit"),
         "pipelines.create" => Some("create"),
@@ -119,12 +122,19 @@ fn authorize(action: &str, args: &Value, access: Option<&Access>) -> Result<bool
     ensure!(
         access.is_none_or(|a| a.allows(id, "view")
             && a.allows(id, permission)
-            && (action != "backfills.run" || a.allows(id, "run"))),
+            && (!matches!(action, "backfills.run" | "backfills.stop") || a.allows(id, "run"))),
         "Access denied"
     );
     ensure!(
         action != "backfills.run" || selected_minutes(args).is_some_and(|m| !m.is_empty()),
         "Set input.minutes to the selected minutes from the preview, so the operator can review them"
+    );
+    ensure!(
+        action != "backfills.stop"
+            || args["input"]["batch"]
+                .as_str()
+                .is_some_and(|batch| !batch.is_empty()),
+        "Set input.batch to a batch ID from backfills.get"
     );
     Ok(true)
 }
@@ -134,12 +144,20 @@ fn selected_minutes(args: &Value) -> Option<BTreeSet<i64>> {
     minutes.iter().map(Value::as_i64).collect()
 }
 
-/// Refuses a backfill that would fail on confirmation, before it can use up an approval.
-fn check_risk(args: &Value, blocks: &[String]) -> Result<()> {
+async fn accepted_revision(project: &Project) -> Result<Option<String>> {
+    let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") else {
+        return Ok(None);
+    };
+    Ok(Some(crate::source::accepted(&project.root, &branch).await?))
+}
+
+/// Refuses a backfill whose risks were read from another revision. Local files have none to compare.
+fn check_revision(proposal: &Proposal, current: Option<&str>) -> Result<()> {
     ensure!(
-        blocks.is_empty() || args["input"]["accept_current_data"] == true,
-        "Nothing was proposed. Blocks without pipelark_scheduled_minute can repeat current data: {}. Fix them, or set input.accept_current_data to true after review",
-        blocks.join(", ")
+        proposal.action != "backfills.run" || proposal.revision.as_deref() == current,
+        "Accepted Git revision changed from {} to {} after the proposal. Preview the backfill again and propose it again",
+        proposal.revision.as_deref().unwrap_or("none"),
+        current.unwrap_or("none")
     );
     Ok(())
 }
@@ -162,6 +180,7 @@ fn risk_summary(blocks: Option<&[String]>) -> String {
 /// Returns a proposal for the client, or None when the call can continue to its own checks.
 /// Spends a matching approval and removes its ID from `args`.
 pub async fn gate(
+    runs: Option<&crate::runs::Runs>,
     project: &Project,
     access: Option<&Access>,
     action: &str,
@@ -175,6 +194,16 @@ pub async fn gate(
         .context("Expected an arguments object")?
         .remove("approval");
     let payload = args.to_string();
+    ensure!(payload.len() <= MAX_BYTES, "Proposal exceeds 1 MB");
+    let (risk_blocks, revision) = if action == "backfills.run" {
+        let id = args["pipeline"].as_str().context("Expected pipeline")?;
+        let (blocks, sha) =
+            crate::backfill::proposal(project, runs.context("Missing Studio")?, id, &args["input"])
+                .await?;
+        (Some(blocks), sha)
+    } else {
+        (None, None)
+    };
     if let Some(id) = approval {
         let id = id.as_str().context("Expected a proposal ID")?;
         // Spend it before acting. A crash must not leave a reusable approval.
@@ -190,22 +219,12 @@ pub async fn gate(
                 items[index].approved,
                 "The operator has not approved this proposal"
             );
+            check_revision(&items[index], revision.as_deref())?;
             items.remove(index);
             Ok(())
         })?;
         crate::audit::spent(id);
         return Ok(None);
-    }
-    ensure!(payload.len() <= MAX_BYTES, "Proposal exceeds 1 MB");
-    let risk_blocks = if action == "backfills.run" {
-        let id = args["pipeline"].as_str().context("Expected pipeline")?;
-        let revision = project.revision().await?;
-        Some(crate::backfill::risk_blocks(&revision.project, id)?)
-    } else {
-        None
-    };
-    if let Some(blocks) = &risk_blocks {
-        check_risk(args, blocks)?;
     }
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)
@@ -226,6 +245,7 @@ pub async fn gate(
             expires,
             approved: false,
             risk_blocks,
+            revision,
         });
         Ok(())
     })?;
@@ -294,14 +314,18 @@ fn local_time(_: i64) -> Option<String> {
     None
 }
 
-// A backfill confirmation fails when the code differs from its preview, so this is what can run.
-fn revision(project: &Project) -> Result<String> {
-    let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") else {
-        return Ok("local files (PIPELARK_GIT_BRANCH is not set in this terminal)".into());
-    };
-    tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(crate::source::accepted(&project.root, &branch))
-    })
+fn review_revision(project: &Project, proposal: &Proposal) -> Result<()> {
+    if proposal.action != "backfills.run" {
+        return Ok(());
+    }
+    ensure!(
+        proposal.revision.is_none() || env::var_os("PIPELARK_GIT_BRANCH").is_some(),
+        "Set PIPELARK_GIT_BRANCH in this terminal as on the server, so the proposed revision can be checked"
+    );
+    let current = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(accepted_revision(project))
+    })?;
+    check_revision(proposal, current.as_deref())
 }
 
 fn describe(proposal: &Proposal) -> Result<String> {
@@ -365,6 +389,7 @@ pub fn approve(project: &Project, id: &str) -> Result<()> {
             .context("Proposal unknown, expired, rejected or already used")
     })?;
     ensure!(!shown.approved, "Proposal already approved");
+    review_revision(project, &shown)?;
     println!("{}", describe(&shown)?);
     println!(
         "Action   {}\nProject  {}\nExpires  in {}s",
@@ -373,13 +398,18 @@ pub fn approve(project: &Project, id: &str) -> Result<()> {
         shown.expires.saturating_sub(now()?)
     );
     if shown.action == "backfills.run" {
-        println!("Revision {}", revision(project)?);
+        println!(
+            "Revision {}",
+            shown.revision.as_deref().unwrap_or("local files")
+        );
     }
     print!("Type approve to allow this exact change once: ");
     io::stdout().flush()?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
     ensure!(answer.trim() == "approve", "Not approved");
+    // The review can stay open for minutes, so check again before recording the answer.
+    review_revision(project, &shown)?;
     update(project, |items| {
         let proposal = items.iter_mut().find(|p| **p == shown);
         proposal

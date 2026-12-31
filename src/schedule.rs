@@ -493,7 +493,15 @@ impl Store {
             return Ok(());
         };
         // Snapshot before consuming the slot. A missing accepted revision leaves it pending.
-        let revision = project.revision().await?;
+        let mut revision = project.revision().await?;
+        match revision.project.prepare_remote(id).await {
+            Ok(session) => revision.session = session,
+            Err(e) => {
+                eprintln!("Scheduled minute still pending for {id}: {e}");
+                return Ok(());
+            }
+        }
+        self.check_leader()?;
         // Serialize edits with admission. admit() reads defaults under the state lock.
         let _guard = self.dispatch.lock().await;
         let _transaction = self.transaction()?;

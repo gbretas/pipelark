@@ -212,7 +212,8 @@ fn operation(args: &Value) -> (String, String) {
     let item = ["partition", "alias"]
         .iter()
         .find_map(|key| args[*key].as_str())
-        .or_else(|| args["input"]["block"].as_str());
+        .or_else(|| args["input"]["block"].as_str())
+        .or_else(|| args["input"]["batch"].as_str());
     (
         action.unwrap_or("invalid").to_owned(),
         target([args["pipeline"].as_str(), item]),

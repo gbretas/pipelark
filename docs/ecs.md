@@ -260,7 +260,90 @@ the combined controller has stopped.
 ### Worker quality rules
 
 Set the optional `QualitySecretId` to a secret containing the entire
-[quality map](quality.md). Roll out the controller, scheduler and executors
-together after rotation. A remote run stops before sending inputs if the
-controller and worker have different maps. Leave the parameter empty to
-run without these checks.
+[quality map](quality.md). Leave the parameter empty to run without these
+checks. In split mode, a run stops before sending inputs if the controller
+and executor have different maps.
+
+#### Rotate the rules
+
+ECS reads the secret only when a task starts. Changing its value does not
+update running tasks, and redeploying the stack with the same parameters does
+not replace them. If one task restarts alone, split mode has two different maps.
+A start refused for that reason can still be recorded as failed, and
+[backfill](backfill.md) never repeats a recorded minute. Stop every service
+before changing the secret. Expect downtime.
+
+1. Stop the [autoscaler](autoscale.md) if you use it. Record each schedule's
+   settings and pending minutes, then pause it. Pausing cancels its pending
+   starts and prevents the remaining starts of a
+   [backfill batch](backfill.md#follow-or-stop-a-batch).
+2. Stop manual, webhook and agent starts at their source. A pause does not
+   block them. Wait until `pipelark studio runs.active` lists no runs and no
+   backfill batch is `running`. Stopping a task interrupts its active work.
+3. Stop the services. Use `STACK`, `CLUSTER` and `SERVICE` from
+   [Open Pipe Studio](#open-pipe-studio).
+
+   ```sh
+   output() {
+     aws cloudformation describe-stacks --stack-name "$STACK" \
+       --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text
+   }
+   scale() {
+     aws ecs update-service --cluster "$CLUSTER" --service "$1" --desired-count "$2" \
+       --query service.desiredCount --output text &&
+       aws ecs wait services-stable --cluster "$CLUSTER" --services "$1"
+   }
+   SCHEDULER=$(output SchedulerServiceName)   # split only
+   EXECUTOR=$(output ExecutorServiceName)     # split only
+   scale "$SCHEDULER" 0                       # split only
+   scale "$SERVICE" 0
+   scale "$EXECUTOR" 0                        # split only
+   ```
+
+4. Note the current version ID for rollback, then store the new map from a
+   private file. These commands do not print the rules.
+
+   ```sh
+   QUALITY=pilot/quality
+   python3 -m json.tool quality.json > /dev/null &&
+     aws secretsmanager list-secret-version-ids --secret-id "$QUALITY" \
+       --query 'Versions[].[VersionId,VersionStages]' --output json
+   aws secretsmanager put-secret-value --secret-id "$QUALITY" \
+     --secret-string file://quality.json --query VersionId --output text
+   ```
+
+5. Start the services in this order. Continue only after each one is stable.
+
+   ```sh
+   scale "$SERVICE" 1
+   scale "$EXECUTOR" 1    # split only
+   scale "$SCHEDULER" 1   # split only
+   ```
+
+6. Reopen the tunnel with the new task IP. Run a pipeline that is safe to
+   repeat. In split mode this checks web and the executor, not the scheduler.
+7. Resume one schedule and check its first run in History before resuming the
+   others. Schedules restart from the next minute. Use
+   [backfill](backfill.md) to preview the minutes missed during the pause.
+
+Adding, replacing or clearing `QualitySecretId` changes the task definitions.
+CloudFormation then updates web, the executor and the scheduler one after
+another. Complete steps 1 and 2 before executing that change set, and steps 6
+and 7 after the stack finishes.
+
+#### Roll back the rules
+
+Pause, drain and stop the services again with steps 1 to 3. Restore the
+previous version using the IDs from step 4, then continue from step 5.
+
+```sh
+aws secretsmanager update-secret-version-stage --secret-id "$QUALITY" \
+  --version-stage AWSCURRENT --move-to-version-id "$PREVIOUS_VERSION" \
+  --remove-from-version-id "$NEW_VERSION"
+```
+
+A CloudFormation or ECS deployment rollback does not restore the secret value.
+If you changed `QualitySecretId`, redeploy its previous value instead. Neither
+rollback undoes writes or reopens recorded minutes. Reconcile runs that failed
+during the rotation [at the destination](reconciliation.md#before-replaying-a-write)
+before resuming.

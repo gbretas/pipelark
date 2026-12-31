@@ -39,6 +39,15 @@ same reports with read access.
 - [Declare lineage](docs/lineage.md) · [Estimate costs](docs/costs.md) · [Diagnose regressions](docs/inspector.md)
 - [Compare exported partitions offline](docs/reconciliation.md#batch-parity) · [Resume from a checkpoint](docs/checkpoints.md) · [Pool SQL connections](docs/connections.md)
 
+## Coming in Beta 14
+
+Available when you [build from source](#quickstart). The Beta 13 binaries
+do not include these features.
+
+- **Recover and diagnose.** [Backfill missed minutes](docs/backfill.md) · [Diagnose a block](docs/diagnostics.md) · [Check block outputs](docs/quality.md)
+- **Control changes.** [Approve agent changes](docs/approval.md) · [Keep an audit trail](docs/audit.md) · [Edit dependencies](docs/edges.md) · [Preview a Git revision](docs/preview.md)
+- **Migrate and operate.** [Gate a Mage migration](docs/migration-gate.md) · [Reuse transformer outputs](docs/block-cache.md) · [Scale ECS executors](docs/autoscale.md) (experimental) · [Rehearse a lost service](docs/chaos.md)
+
 ## From a failed run to the line of code
 
 Select **Inspect regional_sales** to open the failed transformer alongside

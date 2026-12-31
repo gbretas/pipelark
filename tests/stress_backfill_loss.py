@@ -121,14 +121,16 @@ def exercise(role, window, base):
             wait(lambda: latest() == (False, 'completed', ['completed']), 'the first minute')
             before = effects()
             assert [(r[0], r[2]) for r in before] == [(str(first), 'first'), (str(first), 'last')], before
-            # A worker starts only after its "running" event, and that write waits for this lock.
-            # The kill therefore lands before the worker, however long the steps take.
+            # Payload delivery starts only after its "running" event, and that write waits for this lock.
+            # The kill therefore lands before block execution, however long the steps take.
             history_lock, = (state / 'history/history').glob('*.lock')
             with history_lock.open('r+') as held:
                 fcntl.flock(held, fcntl.LOCK_EX)
                 confirm = begin(batch)
                 wait(lambda: latest() == (True, 'running', states), 'the reservation')
-                assert children(processes['before'].pid) == [], 'A worker started without its history event'
+                expected = [json.loads((base / 'link.json').read_text())['connection']] if role == 'web' else []
+                assert [int(row.split()[1]) for row in children(processes['before'].pid)] == expected
+                assert effects() == before
                 kill()
 
         port = serve('after')

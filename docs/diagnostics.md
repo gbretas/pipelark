@@ -9,6 +9,21 @@ The panel describes the latest run in this controller. If the pipeline
 revision or block list has changed since that run, it says so and gives no
 cause.
 
+## Remote startup failures
+
+Before sending inputs to a [remote executor](executors.md), the controller
+compares its project files and quality settings with the executor. If this
+check fails, no block runs. The panel tells these messages apart:
+
+| Message | Meaning | What to do |
+| --- | --- | --- |
+| `Remote project differs` | The executor has different files for this pipeline | Sync both sides to the same source |
+| `Remote quality settings differ` | `PIPELARK_QUALITY` is not identical, or only one side sets it | Use the [same JSON text](quality.md) on both sides, including key order and whitespace |
+| `Remote worker unavailable` | The executor did not return a valid project check | Check SSH access, the Pipelark installation and the project path, then read the controller log |
+
+Earlier versions report these cases in one combined message. For those runs,
+the panel lists all of them as possible causes.
+
 ## Quality check failures
 
 When the run message contains the code `QUALITY_FAILED`, the panel reports

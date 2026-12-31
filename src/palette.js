@@ -109,7 +109,7 @@ function setupPalette() {
     ['blockDiagnosis', 'Diagnose selected block', 'Possible causes and next steps', 'issue', diagnose],
     [editInputs, 'Edit inputs', 'Block dependencies', 'flow'],
     ['scheduleEdit', null, 'Open the schedule form', 'historyIcon'],
-    ['backfillOpen', 'Backfill', 'Preview and select scheduled minutes', 'historyIcon'],
+    ['backfillOpen', 'Backfill', 'Preview missed scheduled runs, view or stop batches', 'historyIcon'],
     ['check', 'Check sources', 'Read saved files without running blocks', 'fileIcon'],
     ['refresh', 'Reload workspace', 'Read plans again', 'refreshIcon'],
     ['openMigration', 'Migrate from Mage', 'Open the assistant', 'right'],

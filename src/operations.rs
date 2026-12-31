@@ -19,6 +19,11 @@ struct BlockWrite {
     block: String,
     edit: Edit,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchStop {
+    batch: String,
+}
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Starter {
@@ -53,6 +58,8 @@ enum Action {
         pipeline: String,
         input: Box<crate::backfill::Request>,
     },
+    #[serde(rename = "backfills.stop")]
+    StopBackfill { pipeline: String, input: BatchStop },
     #[serde(rename = "schedules.get")]
     Schedule { pipeline: String },
     #[serde(rename = "schedules.set")]
@@ -161,6 +168,7 @@ pub async fn call(
         Start { pipeline, .. } | Stop { pipeline, .. } => Some((pipeline, "run")),
         Backfills { pipeline }
         | Backfill { pipeline, .. }
+        | StopBackfill { pipeline, .. }
         | Schedule { pipeline }
         | SetSchedule { pipeline, .. } => Some((pipeline, "schedule")),
         Show { pipeline, .. } | Save { pipeline, .. } | SetEdges { pipeline, .. } => {
@@ -245,6 +253,9 @@ pub async fn call(
         Backfills { pipeline } => crate::backfill::history(state, Path(pipeline), access).await,
         Backfill { pipeline, input } => {
             crate::backfill::request(state, Path(pipeline), access, Json(*input)).await
+        }
+        StopBackfill { pipeline, input } => {
+            crate::backfill::stop(state, Path(pipeline), access, input.batch).await
         }
         Schedule { pipeline } => {
             crate::schedule::settings(state, Path(pipeline), access, None).await

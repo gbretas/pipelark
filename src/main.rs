@@ -148,7 +148,93 @@ impl Drop for WorkerGroup {
     }
 }
 
+struct RemoteSession {
+    child: tokio::process::Child,
+    partition: String,
+    alias: String,
+    expected: String,
+}
+
+fn spawn_worker(mut command: Command) -> Result<tokio::process::Child> {
+    #[cfg(unix)]
+    command.process_group(0);
+    command
+        .kill_on_drop(true)
+        .env_remove("PIPELARK_ACCESS_FILE")
+        .env_remove("PIPELARK_SMTP_FILE")
+        .env_remove("PIPELARK_AUTH_DIR")
+        .env_remove("PIPELARK_AUTH_POSTGRES_FILE")
+        .env_remove("PIPELARK_AUTH_USERS")
+        .env_remove("PIPELARK_SCHEDULE_CLAIM_DIR")
+        .env_remove("PIPELARK_NOTIFY")
+        .env_remove("PIPELARK_TOKEN_FILE")
+        .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
+        .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
+        .env_remove("PIPELARK_SMTP_CA_FILE")
+        .env_remove("PIPELARK_ALERTS_FILE")
+        .env_remove("PIPELARK_SSH_HOME")
+        .env_remove("PIPELARK_INTERNAL_TOKEN")
+        .env_remove("DEFAULT_OWNER_PASSWORD")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("Could not start the selected worker")
+}
+
+async fn check_worker(child: &mut tokio::process::Child, expected: &str) -> Result<()> {
+    let stdout = child.stdout.as_mut().context("Missing worker stdout")?;
+    let digest = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        BufReader::new(stdout).lines().next_line().await
+    })
+    .await
+    .context("Remote worker unavailable")?
+    .context("Remote worker unavailable")?
+    .context("Remote worker unavailable")?;
+    ensure!(
+        digest.split(':').next() == expected.split(':').next(),
+        "Remote project differs"
+    );
+    ensure!(digest == expected, "Remote quality settings differ");
+    Ok(())
+}
+
+impl Project {
+    fn remote_command(&self, alias: &str, id: &str, partition: &str) -> Result<Command> {
+        let pinned = matches!(
+            env::var("PIPELARK_ROLE").as_deref(),
+            Ok("web" | "scheduler")
+        );
+        executor::command(
+            alias,
+            id,
+            partition,
+            self.revision.as_deref().filter(|_| pinned),
+            &self.workspace,
+        )
+    }
+    async fn prepare_remote(&self, id: &str) -> Result<Option<RemoteSession>> {
+        if self.runtime != "native" {
+            return Ok(None);
+        }
+        let blocks = plan::load(&self.root, id)?;
+        let Some(alias) = plan::native_parameters(&self.root, id, &blocks)?.executor else {
+            return Ok(None);
+        };
+        let partition = partition();
+        let expected = worker_fingerprint(plan::fingerprint(&self.root, id, &blocks)?)?;
+        let mut child = spawn_worker(self.remote_command(&alias, id, &partition)?)?;
+        check_worker(&mut child, &expected).await?;
+        Ok(Some(RemoteSession {
+            child,
+            partition,
+            alias,
+            expected,
+        }))
+    }
+}
+
 struct RunInput<'a> {
+    session: Option<RemoteSession>,
     locks: &'a [std::fs::File],
     started_ms: u64,
     started: std::time::Instant,
@@ -325,73 +411,49 @@ impl Project {
             );
             serde_json::to_string(&(overrides, inputs))?
         };
-        let mut command = if let Some(alias) = &remote {
-            let pinned = matches!(
-                env::var("PIPELARK_ROLE").as_deref(),
-                Ok("web" | "scheduler")
+        let mut worker = if let Some(session) = input.session {
+            ensure!(
+                remote.as_ref() == Some(&session.alias)
+                    && session.expected
+                        == worker_fingerprint(plan::fingerprint(&self.root, id, &blocks)?)?,
+                "Remote configuration changed after validation"
             );
-            executor::command(
-                alias,
-                id,
-                partition,
-                self.revision.as_deref().filter(|_| pinned),
-                &self.workspace,
-            )?
+            session.child
         } else {
-            let mut cmd = self.local_worker(locks)?;
-            cmd.arg("-c")
-                .arg(if native {
-                    NATIVE
-                } else {
-                    concat!(
-                        include_str!("../secret_files.py"),
-                        "\n",
-                        include_str!("../worker.py")
-                    )
-                })
-                .arg(&self.root)
-                .args([id, partition]);
-            cmd
+            let command = if let Some(alias) = &remote {
+                self.remote_command(alias, id, partition)?
+            } else {
+                let mut cmd = self.local_worker(locks)?;
+                cmd.arg("-c")
+                    .arg(if native {
+                        NATIVE
+                    } else {
+                        concat!(
+                            include_str!("../secret_files.py"),
+                            "\n",
+                            include_str!("../worker.py")
+                        )
+                    })
+                    .arg(&self.root)
+                    .args([id, partition]);
+                cmd
+            };
+            let mut child = spawn_worker(command)?;
+            if remote.is_some() {
+                check_worker(
+                    &mut child,
+                    &worker_fingerprint(plan::fingerprint(&self.root, id, &blocks)?)?,
+                )
+                .await?;
+            }
+            child
         };
-        #[cfg(unix)]
-        command.process_group(0);
-        let mut worker = command
-            .kill_on_drop(true)
-            .env_remove("PIPELARK_ACCESS_FILE")
-            .env_remove("PIPELARK_SMTP_FILE")
-            .env_remove("PIPELARK_AUTH_DIR")
-            .env_remove("PIPELARK_AUTH_POSTGRES_FILE")
-            .env_remove("PIPELARK_AUTH_USERS")
-            .env_remove("PIPELARK_SCHEDULE_CLAIM_DIR")
-            .env_remove("PIPELARK_NOTIFY")
-            .env_remove("PIPELARK_TOKEN_FILE")
-            .env_remove("PIPELARK_TWILIO_TOKEN_FILE")
-            .env_remove("PIPELARK_SMTP_PASSWORD_FILE")
-            .env_remove("PIPELARK_SMTP_CA_FILE")
-            .env_remove("PIPELARK_ALERTS_FILE")
-            .env_remove("PIPELARK_SSH_HOME")
-            .env_remove("PIPELARK_INTERNAL_TOKEN")
-            .env_remove("DEFAULT_OWNER_PASSWORD")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .context("Could not start the selected worker")?;
         #[cfg(unix)]
         let _group = worker.id().map(|pid| WorkerGroup(pid as i32));
         let mut input = worker.stdin.take().context("Missing worker stdin")?;
         let mut replies =
             BufReader::new(worker.stdout.take().context("Missing worker stdout")?).lines();
         let protocol = async {
-            if remote.is_some() {
-                let expected = worker_fingerprint(plan::fingerprint(&self.root, id, &blocks)?)?;
-                let digest =
-                    tokio::time::timeout(std::time::Duration::from_secs(30), replies.next_line())
-                        .await??;
-                ensure!(
-                    digest.as_deref() == Some(&expected),
-                    "Remote project or quality settings differ, or worker unavailable"
-                );
-            }
             tokio::time::timeout(std::time::Duration::from_secs(60), async {
                 input.write_all(payload.as_bytes()).await?;
                 input.write_all(b"\n").await?;
@@ -1002,6 +1064,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                     id,
                     blocks,
                     RunInput {
+                        session: None,
                         locks: &locks,
                         started_ms: runs::now(),
                         started: std::time::Instant::now(),

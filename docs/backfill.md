@@ -121,19 +121,42 @@ This returns the last 20 batches with the state and partition of each minute,
 plus the accepted risk of each batch.
 
 - A failed, cancelled or unconfirmed run stops the batch. Later minutes do not start.
-- To stop early, use **Stop run** on the active partition. Saving any schedule
-  change, including a pause, prevents the remaining starts.
+- Saving any schedule change, including a pause, prevents the remaining starts.
 - A controller restart leaves the batch `interrupted`. It never resumes by
   itself. Preview again to select what is still open.
 - A backfill failure does not place the schedule on hold, even with
   `hold_on_failure`. The scheduler can continue with later minutes.
 
+### Stop the remaining minutes
+
+Copy the `batch` ID from `backfills.get` and replace the example value.
+
+```sh
+printf '%s\n' '{"input":{"batch":"backfill_1796094000000"}}' \
+  | pipelark studio backfills.stop daily_sales --input
+```
+
+This prevents later minutes from starting, including one waiting for a busy
+pipeline or run slot. It does not interrupt the current run. The response only
+confirms the request, so check `backfills.get` until the batch is no longer
+`running`. If the last minute had already started, the batch can still end as
+`completed`.
+
+Minutes that never started stay open for a new preview. Started minutes stay
+`recorded`. A batch that is no longer active returns `409`.
+
+To end the current run too, use **Stop run** on its partition. That also stops
+the batch, but cannot undo writes.
+
 ## How duplicates are prevented
 
 Before each start, Pipelark repeats the plan and checks the queue, run history,
 the 24-hour minute file, [durable claims](reconciliation.md#durable-scheduled-claims)
-when configured, and earlier backfills. It then records the minute on disk
-before asking for a worker. Admission takes the same pipeline lock and minute
+when configured, and earlier backfills. For remote execution, the controller connects
+to the chosen worker and checks the project and quality settings before
+recording the minute. A mismatch stops the batch with the minute still open.
+Only after recording the minute does the controller send inputs over that
+same connection. Admission takes the same pipeline lock and minute
 claim as the scheduler.
 
 A minute with an attempt stays `recorded`, including after failure, because it
@@ -154,3 +177,4 @@ minute from the last 24 hours was already backfilled.
 Send `POST /api/backfill/{id}` with the object inside `input`, or `GET` the same
 path for batches. Use the same headers and credentials as the schedule API. A
 preview returns `200`, an accepted batch `202` and a refused confirmation `409`.
+To stop a batch, use `backfills.stop` through the [Studio client](cli.md#operate-a-running-pipe-studio).

@@ -27,6 +27,42 @@ required GLIBC_2.39 and could not run on Debian Bookworm. Use the
 [project Dockerfile](../Dockerfile) to build the Debian-based images or
 build from source on the target system.
 
+## Upgrading to Beta 14
+
+These steps apply once you have a Beta 14 build. The commands above install Beta 13.
+
+1. Pause schedules, let active runs and [backfills](backfill.md) finish and
+   reconcile uncertain writes. Back up the project revision, history and the
+   entire schedule directory, including hidden files. Keep the prior binaries
+   or images available.
+2. Leave `PIPELARK_QUALITY` unset while replacing binaries. Upgrade remote
+   workers first, then every controller and scheduler. Confirm the versions.
+3. To enable [quality rules](quality.md), keep schedules paused and set the
+   same JSON on every controller, scheduler and remote worker, then restart
+   them. Key order and internal whitespace must match. To run without rules,
+   leave the variable unset on both sides, not empty. For ECS, follow the
+   [deployment guide](ecs.md).
+4. Test a disposable remote job before resuming schedules or starting a backfill.
+
+A remote run stops before its first block if only one side has rules or the
+maps differ. This includes a worker with rules and a controller without them.
+The refused start can still use up its scheduled minute, so do not rely on
+this check to coordinate a rollout. Repeat steps 1, 3 and 4 when changing rules.
+
+To roll back:
+
+1. Pause schedules, drain runs and backfills, and reconcile uncertain writes.
+2. Turn off `PIPELARK_MCP_OPERATE`, `PIPELARK_MCP_WRITE` and
+   `PIPELARK_MCP_ADMIN` if you rely on [approval](approval.md). Beta 13 ignores
+   `PIPELARK_MCP_APPROVAL` and would run those changes without review.
+3. Remove `PIPELARK_QUALITY` from both sides, then restore controllers before
+   workers. Beta 13 ignores these rules, so keep schedules that depend on them
+   paused. It also stops writing the [audit trail](audit.md).
+4. Keep the `.pipelark-backfill-*` files. Beta 13 does not read them, but
+   Beta 14 needs them to avoid repeating minutes after a later upgrade.
+5. Do not resume [checkpoints with Parquet outputs](checkpoints.md) on Beta 13.
+   It rejects them. Verify the destination, then resume a single scheduler.
+
 ## Upgrading to Beta 13
 
 1. Preserve the project revision, identity store, schedule queue, claims and

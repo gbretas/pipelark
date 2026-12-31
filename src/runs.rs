@@ -249,7 +249,10 @@ pub fn admit(
     {
         return (StatusCode::CONFLICT, "This pipeline is already running").into_response();
     }
-    let partition = crate::partition();
+    let partition = revision
+        .session
+        .as_ref()
+        .map_or_else(crate::partition, |s| s.partition.clone());
     let durable_claim = if let (Some(minute), Some(store)) = (scheduled_minute, &runs.schedule) {
         match store
             .claim_minute(&id, minute)
@@ -312,7 +315,8 @@ pub fn admit(
     );
     tokio::spawn(async move {
         let _permit = permit;
-        let snapshot = revision;
+        let mut snapshot = revision;
+        let session = snapshot.session.take();
         let project = &snapshot.project;
         let progress = |block: &str, event, duration: Option<u64>| {
             let mut latest = runs.latest.lock().unwrap();
@@ -345,6 +349,7 @@ pub fn admit(
                 &id,
                 blocks,
                 crate::RunInput {
+                    session,
                     locks: &locks,
                     started_ms,
                     started,

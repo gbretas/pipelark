@@ -99,6 +99,7 @@ fn actions() -> Vec<&'static str> {
         "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
         "runs.status requires pipeline",
         "edges.get requires pipeline and returns dependencies, revision and version",
+        "backfills.stop requires pipeline and input {batch}. Stops after the current run.",
         "backfills.get requires pipeline and returns recent batches",
         "backfills.run requires pipeline and input {from,to,minutes?,confirm?,accept_current_data?}. Preview first. Confirmation can write externally.",
         "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
@@ -211,7 +212,9 @@ pub async fn call(
             .as_str()
             .context("Expected an action name")?
             .to_owned();
-        if let Some(proposal) = approval::gate(project, access, &action, &mut args).await? {
+        if let Some(proposal) =
+            approval::gate(Some(runs), project, access, &action, &mut args).await?
+        {
             return Ok(proposal);
         }
         return operations::call(
@@ -263,7 +266,7 @@ pub async fn call(
             .transpose()
             .context("A run or edit is active")?;
         if let Some(proposal) =
-            approval::gate(project, access, "blocks.edit", &mut args.clone()).await?
+            approval::gate(runs, project, access, "blocks.edit", &mut args.clone()).await?
         {
             return Ok(proposal);
         }

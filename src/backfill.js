@@ -16,7 +16,9 @@ function setupBackfill() {
   function open(pipeline) {
     const iso = minute => new Date(minute * 60000).toISOString().slice(0, 16) + 'Z';
     // Server messages name Unix minutes.
-    const readable = text => text.replace(/\b(minute) (\d+)\b/gi, (_, word, minute) => word + ' ' + iso(minute));
+    const readable = text => text
+      .replace(/^Studio returned \d{3} (?:Conflict|Unprocessable Entity|Forbidden|Not Found|Service Unavailable|Internal Server Error) (?=\S)/, '')
+      .replace(/\b(minute) (\d+)\b/gi, (_, word, minute) => word + ' ' + iso(minute));
     const runs = n => n + (n === 1 ? ' run' : ' runs');
     let preview, chosen = new Set(), starting = false;
 
@@ -76,8 +78,18 @@ function setupBackfill() {
     scroller.setAttribute('role', 'region');
     scroller.setAttribute('aria-label', 'Scheduled minutes');
     scroller.append(table);
+    const all = element('button', 'ghost', 'Select all'), none = element('button', 'ghost', 'Select none');
+    all.type = none.type = 'button';
+    const picks = element('div', 'row');
+    picks.append(all, none);
+    const pickAll = checked => {
+      for (const pick of body.querySelectorAll('input:enabled')) if (pick.checked !== checked) pick.click();
+    };
+    all.onclick = () => pickAll(true);
+    none.onclick = () => pickAll(false);
     const older = element('p', 'muted');
     const held = element('p', 'notice', 'A scheduled start is awaiting review. Confirm that review before starting a backfill.');
+    const disabled = element('p', 'notice', 'Runs are disabled on this controller. You can preview a backfill but not start it.');
     const risk = element('div', 'notice warn'), blocks = element('ul');
     const accept = element('input'), accepting = element('label', 'row');
     accept.type = 'checkbox';
@@ -89,7 +101,7 @@ function setupBackfill() {
     recheck.type = start.type = 'button';
     const actions = element('div', 'row actions');
     actions.append(recheck, start);
-    results.append(summary, scroller, older, held, risk, actions);
+    results.append(summary, picks, scroller, older, held, disabled, risk, actions);
 
     const refresh = element('button', 'ghost', 'Refresh');
     refresh.type = 'button';
@@ -108,6 +120,7 @@ function setupBackfill() {
       recheck.hidden = !stale;
       recheck.disabled = !chosen.size;
       start.hidden = stale;
+      disabled.hidden = !inventory.runs_disabled;
       start.textContent = 'Start ' + runs(chosen.size);
       start.disabled = !preview.confirm || preview.review_minute != null || inventory.runs_disabled ||
         (preview.current_data_blocks.length > 0 && !accept.checked);
@@ -140,6 +153,7 @@ function setupBackfill() {
         return row;
       }));
       scroller.hidden = !result.slots.length;
+      picks.hidden = !body.querySelector('input:enabled');
       older.hidden = !result.summary.unverified;
       older.textContent = 'Unverified minutes predate the oldest history available' +
         (result.history_since_ms == null ? '' : ' (' + iso(Math.floor(result.history_since_ms / 60000)) + ')') +
@@ -155,7 +169,8 @@ function setupBackfill() {
         : runs(chosen.size) + ' selected. No run was started.');
     }
 
-    const send = input => api('/api/operate', 'POST', JSON.stringify({action:'backfills.run', pipeline, input}));
+    const send = (input, action = 'backfills.run') =>
+      api('/api/operate', 'POST', JSON.stringify({action, pipeline, input}));
     async function work(text, task) {
       const focused = document.activeElement;
       main.inert = true;
@@ -204,36 +219,83 @@ function setupBackfill() {
       });
     };
 
+    const stopping = new Set(), expanded = new Map();
+    let poll, loading = false, again = false, active = false, shown;
+
+    const stopBatch = id => work('Requesting stop…', async () => {
+      try {
+        await send({batch:id}, 'backfills.stop');
+        stopping.add(id);
+        say('Stop requested for ' + id + '. A run in progress continues. No later minute will start.');
+      } finally {
+        loadBatches();
+      }
+    });
+
+    function showBatch(batch) {
+      const id = batch.batch, running = batch.state === 'running';
+      const item = element('details'), line = element('summary'), state = element('span', 'status');
+      item.dataset.batch = id;
+      item.open = expanded.get(id) ?? running;
+      item.ontoggle = () => expanded.set(id, item.open);
+      badge(state, batch.state);
+      const done = batch.minutes.filter(minute => minute.state === 'completed').length;
+      line.append(state, ' · ' + done + ' of ' + batch.minutes.length + ' completed · started ' +
+        iso(Math.floor(batch.started_ms / 60000)));
+      item.append(line);
+      if (running) {
+        const stop = element('button', 'danger', stopping.has(id) ? 'Stop requested' : 'Stop batch');
+        stop.type = 'button';
+        stop.disabled = stopping.has(id);
+        stop.title = 'Prevent later minutes from starting. A run in progress continues.';
+        stop.onclick = () => stopBatch(id);
+        item.append(stop);
+      }
+      if (batch.accept_current_data && batch.current_data_blocks?.length) {
+        item.append(element('p', 'notice warn', 'Current data risk accepted for ' + batch.current_data_blocks.join(', ')));
+      }
+      if (batch.reason) item.append(element('p', '', readable(batch.reason)));
+      const list = element('ul');
+      list.append(...batch.minutes.map(minute => element('li', 'mono',
+        [iso(minute.scheduled_minute), minute.state.replaceAll('_', ' '), minute.partition].filter(Boolean).join(' · '))));
+      item.append(list);
+      return item;
+    }
+
+    // One request at a time. The next one is scheduled only after the last one ends.
     async function loadBatches() {
+      clearTimeout(poll);
+      if (!dialog.open) return;
+      if (loading) { again = true; return; }
+      loading = true;
       try {
         const result = await api('/api/backfill/' + segment(pipeline));
-        batches.replaceChildren(...result.batches.map(batch => {
-          const item = element('details'), line = element('summary'), state = element('span', 'status');
-          badge(state, batch.state);
-          const done = batch.minutes.filter(minute => minute.state === 'completed').length;
-          line.append(state, ' · ' + done + ' of ' + batch.minutes.length + ' completed · started ' +
-            iso(Math.floor(batch.started_ms / 60000)));
-          item.append(line);
-          if (batch.accept_current_data && batch.current_data_blocks?.length) {
-            item.append(element('p', 'notice warn', 'Current data risk accepted for ' + batch.current_data_blocks.join(', ')));
-          }
-          if (batch.reason) item.append(element('p', '', readable(batch.reason)));
-          const list = element('ul');
-          list.append(...batch.minutes.map(minute => element('li', 'mono',
-            [iso(minute.scheduled_minute), minute.state.replaceAll('_', ' '), minute.partition].filter(Boolean).join(' · '))));
-          item.append(list);
-          return item;
-        }));
+        active = result.active;
+        const next = JSON.stringify([result.batches, [...stopping]]);
+        if (next === shown) return;
+        const focused = batches.contains(document.activeElement) && document.activeElement;
+        const id = focused && focused.closest('details')?.dataset.batch;
+        batches.replaceChildren(...result.batches.map(showBatch));
         if (!result.batches.length) batches.append(element('p', 'muted', 'No backfills yet.'));
+        shown = next;
+        if (id) {
+          const item = [...batches.children].find(item => item.dataset.batch === id);
+          (focused.matches('button') && item?.querySelector('button:enabled') || item?.querySelector('summary') || heading).focus();
+        }
       } catch (error) {
+        shown = null;
         batches.replaceChildren(element('p', 'notice', 'Recent batches unavailable. ' + error.message));
+      } finally {
+        loading = false;
+        if (dialog.open && (again || active)) poll = setTimeout(loadBatches, again ? 0 : 5000);
+        again = false;
       }
     }
     refresh.onclick = loadBatches;
 
     close.onclick = () => dialog.close();
     dialog.oncancel = event => { if (starting) event.preventDefault(); };
-    dialog.onclose = () => dialog.remove();
+    dialog.onclose = () => { clearTimeout(poll); dialog.remove(); };
     document.body.append(dialog);
     dialog.showModal();
     loadBatches();

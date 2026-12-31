@@ -23,6 +23,7 @@ pub struct SyncStatus {
 pub type SyncState = Arc<Mutex<SyncStatus>>;
 
 pub struct Revision {
+    pub(crate) session: Option<crate::RemoteSession>,
     pub project: Project,
     pub sha: Option<String>,
     _snapshot: Option<TempDir>,
@@ -376,6 +377,7 @@ impl Project {
     async fn read_revision(&self, plan_id: Option<&str>) -> Result<Revision> {
         let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") else {
             return Ok(Revision {
+                session: None,
                 project: self.clone(),
                 sha: None,
                 _snapshot: None,
@@ -399,6 +401,7 @@ impl Project {
             }
         }
         Ok(Revision {
+            session: None,
             project: Project {
                 root,
                 revision: Some(sha.clone()),

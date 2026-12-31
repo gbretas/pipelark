@@ -30,7 +30,7 @@ the file on a local disk and use one file per workspace.
 | `actor` | Who asked. See [Identify an actor](#identify-an-actor). |
 | `surface` | `studio` (browser and `pipelark studio`), `mcp`, `webhook` or `cli`. |
 | `action` | Name such as `runs.start`, `blocks.edit` or `schedules.set`. |
-| `target` | Pipeline ID, followed by the block, partition or connection alias when there is one. For `keys.revoke`, the key ID. A proposed change, and the call that uses its approval, end with the proposal ID. A decision contains only that ID. Empty when the action has no target. |
+| `target` | Pipeline ID, followed by the block, partition, backfill batch or connection alias when there is one. For `keys.revoke`, the key ID. A proposed change, and the call that uses its approval, end with the proposal ID. A decision contains only that ID. Empty when the action has no target. |
 | `result` | `succeeded`, `proposed`, `denied`, `failed` or `pending`. |
 | `status` | HTTP status. Null while `pending` and for `cli` events. |
 
@@ -42,13 +42,15 @@ and `proposals.reject`. See [Trace an approval](#trace-an-approval).
 
 It never stores source code, JavaScript expressions, run parameters, schedule
 settings, connection strings, tokens, email addresses, IP addresses or error
-messages. A pipeline, block, partition or alias that does not look like an ID
-is stored as `invalid`.
+messages. A pipeline, block, partition, batch or alias that does not look like
+an ID is stored as `invalid`.
 
 ## Read the results
 
 - `succeeded` means that Studio accepted the request. For `runs.start` the run
   may still fail. Check its outcome in run history.
+  For `backfills.stop` the current minute may still be running. Check the batch
+  with `backfills.get`.
 - `proposed` means that the change needs [approval](approval.md) and did not
   run.
 - `denied` means HTTP 401 or 403. MCP and `pipelark studio` report a missing
@@ -122,6 +124,8 @@ Studio to begin a new trail.
   requests are not recorded.
 - Direct CLI commands other than `approve` and `reject`, and stdio MCP without
   `--studio`, bypass Studio and the trail.
+- `backfills.run` records the pipeline, not the ID of the batch it creates.
+  `backfills.stop` records both. Match them through `backfills.get`.
 - Older trails may contain `edges.edit` for input edits made in the Studio
   dialog. New events use `edges.set` on every surface.
 - Rows are never pruned. To archive the trail, stop Studio, move the file and

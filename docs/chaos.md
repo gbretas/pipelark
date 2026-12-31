@@ -53,13 +53,13 @@ an active scheduler.
 | Case | Moment of the kill | Batch after the restart |
 | --- | --- | --- |
 | `worker` | Between the two writes of the second minute | `completed`, `started`, `not_started` |
-| `reserved` | After recording the minute, before its worker exists | `started`, `not_started` |
+| `reserved` | After recording the minute, before sending inputs | `started`, `not_started` |
 
-The `reserved` case does not depend on timing. A scheduled worker starts only
+The `reserved` case does not depend on timing. The controller sends inputs only
 after its `running` event is saved, and that write waits for the history
 lock. The exercise first delivers one minute in its own batch, then takes the
 lock and confirms the other two. It waits until the minute is `started`,
-checks that the controller has no child process, and kills it before
+checks for no children except the preconnected relay, and kills the controller before
 releasing the lock.
 
 After a restart, each case checks that:

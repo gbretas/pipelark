@@ -54,7 +54,7 @@ pub async fn verify_restore(root: &Path) -> Result<()> {
 pub fn record(root: &Path, event: Value) -> Result<()> {
     if env::var_os("PIPELARK_PG_SERVICE").is_none() {
         let max_events = event_limit("PIPELARK_HISTORY_MAX_EVENTS")?.unwrap_or(1000);
-        return crate::history::record(root, event, max_events);
+        return tokio::task::block_in_place(|| crate::history::record(root, event, max_events));
     }
     let mut sql = String::from(
         "INSERT INTO public.pipelark_events(project,event) VALUES (:'project',:'event'::jsonb);",
