@@ -620,6 +620,7 @@ dialog.revision-review { width:min(1000px,94vw); max-height:90dvh; overflow:auto
       <svg><use href="#panel"/></svg><svg class="mark"><use href="#bird"/></svg>
     </button>
     <svg aria-hidden="true"><use href="#flow"/></svg><h1 id="title" class="clip">Workspace</h1>
+    <strong id="previewWarning" style="color:var(--amber)" hidden>Preview · Edits expire on exit</strong>
     <button id="source" class="ghost" title="Pipeline source" aria-label="Pipeline source" disabled>
       <svg><use id="sourceIcon" href="#folder"/></svg><span id="sourceLabel" class="clip">Local files</span><svg><use href="#down"/></svg>
     </button>
@@ -1435,6 +1436,7 @@ async function inspect(preferred, check = false) {
     }
     if (!preferred && !canLeave()) return;
     inventory = result;
+    $('previewWarning').hidden = !result.preview;
     if (result.mcp_resource) {
       $('agentUrl').value = result.mcp_resource;
       $('agentConfig').value = JSON.stringify({mcpServers:{pipelark:{url:result.mcp_resource}}}, null, 2);

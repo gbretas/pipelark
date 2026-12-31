@@ -19,8 +19,8 @@ to approve.
 
 | Calls | Approval |
 | --- | --- |
-| `search`, JavaScript expressions, reports, block reads, `runs.active`, `runs.history`, `runs.status`, `schedules.get`, `pipelines.list`, `pipelines.check`, `pipelines.plan`, `blocks.show`, `connections.list`, `connections.check`, `alerts.get`, `ssh.list` | Not needed |
-| Block edits, `runs.start`, `runs.stop`, `schedules.set`, `pipelines.create`, `alerts.set`, `alerts.retry`, `ssh.generate`, `ssh.register`, `git.sync` | Required for every call |
+| `search`, JavaScript expressions, reports, block reads, `runs.active`, `runs.history`, `runs.status`, `backfills.get`, `backfills.run` without `confirm`, `schedules.get`, `pipelines.list`, `pipelines.check`, `pipelines.plan`, `blocks.show`, `connections.list`, `connections.check`, `alerts.get`, `ssh.list` | Not needed |
+| Block edits, `runs.start`, `runs.stop`, `backfills.run` with `confirm`, `schedules.set`, `pipelines.create`, `alerts.set`, `alerts.retry`, `ssh.generate`, `ssh.register`, `git.sync` | Required for every call |
 
 To stop a run urgently, use Studio or `pipelark studio runs.stop` instead of
 waiting for a proposal.
@@ -53,6 +53,25 @@ one that has not been used.
 Run these commands as the same OS user as the server, with the same project
 path and `PIPELARK_STATE_DIR`. For containers, run them inside the Studio
 container with an interactive terminal.
+
+## Approve a backfill
+
+A [backfill](backfill.md) preview runs without approval. To confirm it, the
+agent must copy `selected` from the preview into `minutes`, even when it used
+the default selection. The `confirm` value stays the same. A team caller needs
+`view`, `run` and `schedule`.
+
+```json
+{"action":"backfills.run","pipeline":"daily_sales","input":{"from":29934900,"to":29944979,"minutes":[29935440,29936880],"confirm":"<value from the preview>"}}
+```
+
+The review lists each minute in the terminal's time zone, the number of runs
+and the accepted Git revision. Set `PIPELARK_GIT_BRANCH` in that terminal as on
+the server. Without it, the review reports local files. The backfill is refused
+if the code or saved schedule changed after the preview.
+
+One approval covers the whole batch. Rejecting a proposal does not stop a batch
+that already started. See [Follow or stop a batch](backfill.md#follow-or-stop-a-batch).
 
 ## What an approval covers
 

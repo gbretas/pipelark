@@ -24,6 +24,14 @@ export PIPELARK_QUALITY='{
 }'
 ```
 
+The worker rejects the run before the first block if the map names a pipeline
+that is missing from the project, or a block that is missing from the pipeline
+being run. One misspelled pipeline ID stops every native run on that worker,
+so a typo cannot turn checks off unnoticed. Rules for other existing pipelines
+are fine. Add a pipeline to the project before its rules, and remove the rules
+before you delete or rename it. With Git runs, the pipeline must exist in the
+revision being run.
+
 Every rule is optional. Include at least one per block.
 
 | Rule | Fails when |
@@ -67,3 +75,9 @@ recheck completed blocks.
 
 Row lists are scanned in Python, and `unique` keeps every key in memory
 during the check. Account for both in the block timeout and worker memory.
+
+For the SSH worker image, mount the quality map read-only at
+`/run/worker/quality.json`. Configure each worker separately. The controller
+does not forward its environment. Other optional files in that directory
+include `block-cache.json`, `checkpoints.json`, `output-memory-bytes.json`,
+`sql-proxies.json` and `sql-pool-size` (a decimal integer from 0 to 64).

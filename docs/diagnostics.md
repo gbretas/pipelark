@@ -1,0 +1,35 @@
+# Diagnose a block
+
+Select a block in Studio and open **Diagnose** below its details to see its
+latest state, possible causes and next steps. The panel uses run status and
+block metadata. It does not run code, read the worker log or show tracebacks,
+variables or block output.
+
+The panel describes the latest run in this controller. If the pipeline
+revision or block list has changed since that run, it says so and gives no
+cause.
+
+## Quality check failures
+
+When the run message contains the code `QUALITY_FAILED`, the panel reports
+that the block returned but its output broke a [quality rule](quality.md). The
+code does not say which rule failed. Read the worker log for the failed
+checks, columns and counts. Neither the panel nor the quality error includes
+cell values.
+
+| Check | Rules | What to review |
+| --- | --- | --- |
+| Schema | `columns`, `not_null` | Renamed or missing fields, changed types and new nulls at the source |
+| Duplicates | `unique` | Joins that multiply rows, repeated inputs and overlapping extraction windows |
+| Volume | `min_rows`, `max_rows` | Filters, dates and source size compared with a recent successful run |
+
+Correct the data or the block first. Change a rule only if the new output is
+expected.
+
+The check runs after the block, so it cannot undo what that block or earlier
+exporters wrote. [Review the destination](reconciliation.md#before-replaying-a-write)
+before running the pipeline again.
+
+If the message has no code, for example from an older worker, the panel shows
+the general causes for a failed block. Check the worker log for
+`failed quality checks`.

@@ -9,6 +9,7 @@ import sys
 import time
 
 WINDOW_MINUTES = 24 * 60
+ALERT_SECONDS = 300
 
 
 def log(message):
@@ -45,6 +46,10 @@ def executor(args):
 def running(args):
     return set(aws('list-tasks', '--cluster', args.cluster, '--service-name', args.service,
                    '--desired-status', 'RUNNING')['taskArns'])
+
+
+def describe(args, tasks):
+    return aws('describe-tasks', '--cluster', args.cluster, '--tasks', *tasks)['tasks'] if tasks else []
 
 
 def resize(args, count):
@@ -86,22 +91,27 @@ def workload(schedule):
 
 
 def settle(args, seen):
-    """Wait until ECS has stopped every removed task."""
+    """Wait until ECS has stopped every removed task. Alert when late, but never give up the lock."""
     calm = 0
+    started = alerted = time.monotonic()
     while calm < 4:  # 15 quiet seconds outlast the template's 10-second DNS TTL.
         time.sleep(5)
         try:
             desired = executor(args)[0]['desiredCount']
             current = running(args)
             seen |= current
-            gone = seen - current
-            tasks = aws('describe-tasks', '--cluster', args.cluster, '--tasks', *gone)['tasks'] if gone else []
+            stopped = all(task['lastStatus'] == 'STOPPED' for task in describe(args, seen - current))
+            calm = calm + 1 if stopped and len(current) <= desired else 0
+            reason = 'ECS has not stopped the removed tasks'
         except Exception as error:
-            log(f'Runs remain paused. Cannot confirm stopped tasks: {error}')
             calm = 0
-            continue
-        stopped = all(task['lastStatus'] == 'STOPPED' for task in tasks)
-        calm = calm + 1 if stopped and len(current) <= desired else 0
+            reason = f'Cannot confirm stopped tasks: {error}'
+            log(f'Runs remain paused. {reason}')
+        now = time.monotonic()
+        if not calm and now - alerted >= ALERT_SECONDS:
+            alerted = now
+            log(f'ALERT. Runs paused for {int(now - started) // 60} minutes. {reason}. '
+                'Check ECS and AWS access. Do not stop this process')
 
 
 def shrink(args, size, target):
@@ -123,6 +133,8 @@ def shrink(args, size, target):
         if not steady or service['desiredCount'] != size:
             return 'Holding. The service changed'
         seen = running(args)
+        if len(seen) != size:
+            return 'Holding. ECS did not list every task'
         log(f'Scaling in from {size} to {target}. New runs are paused until ECS stops the tasks')
         try:
             resize(args, target)
@@ -135,6 +147,8 @@ def shrink(args, size, target):
 def tick(args, clock):
     waiting, active, review = workload(args.schedule)
     service, steady = executor(args)
+    # Prove the reads that settle() needs while nothing is paused, also in simulation.
+    describe(args, running(args))
     size = service['desiredCount']
     demand = len(waiting | active)
     target = min(max(-(-demand // args.runs_per_task), args.min_tasks), args.max_tasks)

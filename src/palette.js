@@ -80,10 +80,23 @@ function setupPalette() {
   document.body.append(dialog);
 
   // The inactive Run tab hides its schedule, but the schedule can still be opened.
-  const available = id => !$(id).disabled && !$(id).closest('[hidden]:not(#execution)');
-  const press = id => () => $(id).click();
+  // Some controls appear only after a plan loads, so look them up on each use.
+  const find = target => typeof target === 'string' ? $(target) : target();
+  const available = target => {
+    const control = find(target);
+    return !!control && !control.disabled && !control.closest('[hidden]:not(#execution)');
+  };
+  const press = target => () => find(target).click();
   const view = id => () => { expand(false); $(id).click(); $(id).focus(); };
   const monitor = id => () => { $('jumpRun').click(); $(id).click(); $(id).focus({preventScroll:true}); };
+  const editInputs = () => current && current.edit !== false && !gitMode() && !recovering() &&
+    Array.from($('inspectorPanel').querySelectorAll(':scope > .row > button')).find(button => button.textContent === 'Edit inputs');
+  const diagnose = () => {
+    monitor('runTab')();
+    const panel = $('blockDiagnosis');
+    panel.open = true;
+    panel.querySelector('summary').focus();
+  };
   const actions = [
     ['openOverview', 'Run overview', 'Live and recent runs', 'activity'],
     ['new', 'New pipeline', 'Open the creation form', 'plus'],
@@ -93,10 +106,13 @@ function setupPalette() {
     ['jumpRun', 'Go to run controls', 'Does not start a run', 'activity', monitor('runTab')],
     ['logsTab', 'Show logs', 'Run monitor', 'listIcon', monitor('logsTab')],
     ['historyTab', 'Show history', 'Run monitor', 'historyIcon', monitor('historyTab')],
+    ['blockDiagnosis', 'Diagnose selected block', 'Possible causes and next steps', 'issue', diagnose],
+    [editInputs, 'Edit inputs', 'Block dependencies', 'flow'],
     ['scheduleEdit', null, 'Open the schedule form', 'historyIcon'],
     ['check', 'Check sources', 'Read saved files without running blocks', 'fileIcon'],
     ['refresh', 'Reload workspace', 'Read plans again', 'refreshIcon'],
-    ['openMigration', 'Migrate from Mage', 'Open the assistant', 'right']
+    ['openMigration', 'Migrate from Mage', 'Open the assistant', 'right'],
+    ['shortcutHelp', 'Keyboard shortcuts', 'Open help', 'listIcon']
   ];
   const plain = text => text.toLowerCase().replace(/[_-]/g, ' ').trim();
 

@@ -110,6 +110,8 @@ def deliver(event):
     if state == "stalled":
         body += f" (no progress for {seconds}s)"
     body += f" - run {partition}"
+    if event.get('quality_failed') is True:
+        body += ' - QUALITY_FAILED'
     if block is not None:
         if not block or not block.isprintable():
             raise ValueError

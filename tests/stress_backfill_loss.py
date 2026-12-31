@@ -1,0 +1,153 @@
+"""Kill the controller in the middle of a backfill, restart it, then look for repeated effects."""
+from concurrent.futures import ThreadPoolExecutor
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+from stress_chaos import BIN, LOADER, PIPELINE, RELAY, alive, wait
+
+
+def exercise(role, base):
+    controller, remote, tools, state, temp = (base / n for n in ('controller', 'remote', 'bin', 'state', 'tmp'))
+    for folder in (controller, remote, tools, state, temp):
+        folder.mkdir(mode=0o700)
+    sink, project = base / 'effects', controller / 'project'
+    # Nothing but the relay is on PATH, so a real ssh client can never be reached.
+    common = dict(PATH=str(tools), TMPDIR=str(temp), TZ='UTC', PIPELARK_PYTHON=sys.executable)
+    env = dict(common, HOME=str(controller), PIPELARK_STATE_DIR=str(state / 'history'),
+               PIPELARK_SCHEDULE_FILE=str(state / 'schedule.json'), PIPELARK_BIND='127.0.0.1:0')
+    subprocess.run([BIN, 'init', project], env=env, check=True, capture_output=True, timeout=10)
+    (project / 'data_loaders/orders.py').write_text(LOADER.format(sink=str(sink)))
+    if role == 'web':
+        relay = tools / 'ssh'
+        relay.write_text(RELAY.format(python=sys.executable, binary=str(BIN), link=str(base / 'link.json'),
+                                      env=dict(common, HOME=str(remote))))
+        relay.chmod(0o700)
+        shutil.copytree(project, remote / 'project')
+        env.update(PIPELARK_DEFAULT_EXECUTOR='pool', PIPELARK_EXECUTORS=json.dumps(
+            dict(pool=[dict(host='chaos-worker', project=str(remote / 'project'))])))
+    now = int(time.time() // 60)
+    minutes = first, lost, last = [now - 12, now - 11, now - 10]
+    schedule = state / 'schedule.json'
+    # Enabled and already past the three minutes, so an active scheduler could still interfere.
+    schedule.write_text(json.dumps({PIPELINE: dict(
+        enabled=True, days=list(range(7)), parameters={}, last=now,
+        times=sorted(time.strftime('%H:%M', time.gmtime(m * 60)) for m in minutes),
+        queue=dict(checked_through=now, pending=[]))}))
+    schedule.chmod(0o600)
+    processes = {}
+
+    def start(name, role, ready):
+        log = base / (name + '.log')
+        with log.open('w') as err:
+            processes[name] = subprocess.Popen([BIN, 'serve', project], stdin=subprocess.DEVNULL, stdout=err,
+                                               stderr=err, env=dict(env, PIPELARK_ROLE=role))
+        wait(lambda: ready in log.read_text(), f'{name}: {ready}')
+        return log.read_text()
+
+    def serve(name):
+        text = start(name, role, 'Pipe Studio ready at')
+        return int(text.split('http://127.0.0.1:', 1)[1].split()[0])
+
+    def effects():
+        return [tuple(line.split()) for line in sink.read_text().splitlines()] if sink.exists() else []
+
+    def call(path, payload=None, expected=200):
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        connection.request('GET' if payload is None else 'POST', path,
+                           None if payload is None else json.dumps(payload),
+                           {'X-Pipelark': 'studio', 'Content-Type': 'application/json'})
+        response = connection.getresponse()
+        body = response.read()
+        connection.close()
+        assert response.status == expected, (path, payload, response.status, body)
+        return json.loads(body) if expected < 300 else None
+
+    route = f'/api/backfill/{PIPELINE}'
+
+    def request(expected=200, **fields):
+        return call(route, {'from': first, 'to': last, **fields}, expected)
+
+    def latest():
+        view = call(route)
+        batch = view['batches'][0]
+        return view['active'], batch['state'], [m['state'] for m in batch['minutes']]
+
+    try:
+        port = serve('before')
+        if role == 'web':
+            start('scheduler', 'scheduler', 'Scheduler')
+        confirm = request(minutes=minutes)['confirm']
+        assert effects() == [], 'A preview wrote to the destination'
+        if request(minutes=minutes)['current_data_blocks']:
+            request(409, minutes=minutes, confirm=confirm)
+        assert request(202, minutes=minutes, accept_current_data=True, confirm=confirm)['selected'] == minutes
+
+        # The second minute is between its two effects. The third has not started.
+        wait(lambda: len(effects()) == 3, 'the second minute')
+        before = effects()
+        assert [(r[0], r[2]) for r in before] == [
+            (str(first), 'first'), (str(first), 'last'), (str(lost), 'first')], before
+        os.kill(processes['before'].pid, signal.SIGKILL)
+        processes['before'].wait(timeout=5)
+        wait(lambda: not alive(int(before[-1][3])), 'the block process to stop', 2)
+
+        port = serve('after')
+        # Longer than the block's pause and one full five-second scheduling pass.
+        time.sleep(5.5)
+        assert effects() == before, 'Late or repeated effect: ' + str(effects())
+        assert latest() == (False, 'interrupted', ['completed', 'started', 'not_started']), latest()
+
+        # Neither the old confirmation nor an explicit selection can repeat a started minute.
+        request(409, minutes=minutes, confirm=confirm)
+        request(422, minutes=[lost])
+        slots = {s['scheduled_minute']: s['status'] for s in request()['slots']}
+        assert slots.pop(last) in ('gap', 'unverified') and set(slots.values()) == {'recorded'}, slots
+        assert effects() == before
+
+        confirm = request(minutes=[last])['confirm']
+        request(202, minutes=[last], accept_current_data=True, confirm=confirm)
+        wait(lambda: latest() == (False, 'completed', ['completed']), 'the remaining minute')
+        rows = effects()
+        assert rows[:3] == before and [(r[0], r[2]) for r in rows[3:]] == [
+            (str(last), 'first'), (str(last), 'last')], rows
+        assert len({r[1] for r in rows}) == 3, 'Expected one partition per minute: ' + str(rows)
+        view = request()
+        assert view['summary']['recorded'] == 3 and view['selected'] == [], view
+        events = [(e['state'], e['scheduled_minute']) for e in call('/api/history')['events']]
+        assert events == [('completed', last), ('running', last), ('running', lost),
+                          ('completed', first), ('running', first)], events
+        return f'{role}: batch interrupted, started minute never repeated, remaining minute delivered once'
+    except BaseException:
+        for log in base.glob('*.log'):
+            print(f'--- {role}/{log.name}\n{log.read_text()}', file=sys.stderr)
+        raise
+    finally:
+        # Workers exit when their input closes.
+        for process in processes.values():
+            process.kill()
+            process.wait(timeout=5)
+
+
+def scenario(role):
+    with TemporaryDirectory(prefix='pipelark-backfill-') as tmp:
+        return exercise(role, Path(tmp).resolve())
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise SystemExit('Enable assertions')
+    if not BIN.is_file():
+        raise SystemExit(f'Build first or set PIPELARK_BIN. Missing {BIN}')
+    began = time.monotonic()
+    with ThreadPoolExecutor() as pool:
+        for line in pool.map(scenario, ('combined', 'web')):
+            print('PASS', line)
+    print(f'Finished in {time.monotonic() - began:.1f}s')

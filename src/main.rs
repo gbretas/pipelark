@@ -91,6 +91,7 @@ struct Trace<'a> {
     block: Option<String>,
     blocks: Vec<String>,
     worker_usage: Option<history::WorkerUsage>,
+    quality_failed: bool,
     stage_ms: Vec<u64>,
     stage_start: Option<std::time::Instant>,
 }
@@ -110,7 +111,7 @@ impl Trace<'_> {
         let event = serde_json::json!({
             "started_ms": self.started_ms, "schedule_delay_ms": schedule_delay_ms,
             "schedule_elapsed_ms": schedule_delay_ms.and_then(|delay| delay.checked_add(duration_ms)),
-            "worker_usage": self.worker_usage,
+            "worker_usage": self.worker_usage, "quality_failed": self.quality_failed,
             "blocks": self.blocks, "stage_ms":durations,
             "pipeline": self.pipeline, "partition": self.partition, "state":state,
             "schedule_name":self.schedule_name, "scheduled_minute":self.scheduled_minute, "revision":self.project.revision, "completed": self.completed,
@@ -219,6 +220,7 @@ impl Project {
             block: None,
             blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
             worker_usage: None,
+            quality_failed: false,
             stage_ms: Vec::new(),
             stage_start: None,
         };
@@ -266,6 +268,9 @@ impl Project {
             Ok(Outcome::Cancelled) => "cancelled",
             Err(_) => "failed",
         };
+        trace.quality_failed = result
+            .as_ref()
+            .is_err_and(|e| e.to_string().ends_with(". QUALITY_FAILED"));
         trace.finished = true;
         (result, trace.emit(state))
     }
@@ -429,6 +434,9 @@ impl Project {
                             *usage =
                                 Some(serde_json::from_str(sample).context("Invalid worker usage")?);
                             continue;
+                        }
+                        if native && event == "QUALITY_FAILED" {
+                            bail!("Block {} failed. QUALITY_FAILED", block.uuid);
                         }
                         if event == "done" {
                             progress(&block.uuid, BlockEvent::Completed);
@@ -685,6 +693,11 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                         .arg(env::current_exe()?);
                 } else {
                     child.arg(include_str!("../scripts/autoscale.py"));
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::CommandExt;
+                        return Err(child.args(rest).as_std_mut().exec().into());
+                    }
                 }
                 std::process::exit(child.args(rest).status().await?.code().unwrap_or(2));
             }
@@ -829,8 +842,12 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     };
     match args.as_slice() {
         [cmd, _] if cmd == "approvals" => approval::list(&project),
-        [cmd, _, id] if cmd == "approve" => approval::approve(&project, id),
-        [cmd, _, id] if cmd == "reject" => approval::reject(&project, id),
+        [cmd, _, id] if cmd == "approve" => {
+            audit::decision("proposals.approve", id, || approval::approve(&project, id))
+        }
+        [cmd, _, id] if cmd == "reject" => {
+            audit::decision("proposals.reject", id, || approval::reject(&project, id))
+        }
         [cmd, _] if cmd == "agent-config" => {
             let config = serde_json::json!({"mcpServers":{"pipelark":{
                 "command":env::current_exe()?, "args":["mcp",project.root],

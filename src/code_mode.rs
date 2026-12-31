@@ -98,8 +98,9 @@ fn actions() -> Vec<&'static str> {
         "runs.active lists live jobs, progress, stage_ms, stalled and can_stop",
         "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
         "runs.status requires pipeline",
+        "edges.get requires pipeline and returns local dependencies and version",
         "backfills.get requires pipeline and returns recent batches",
-        "backfills.run requires pipeline and input {from,to,minutes?,confirm?}. Preview first. Confirmation can write externally.",
+        "backfills.run requires pipeline and input {from,to,minutes?,confirm?,accept_current_data?}. Preview first. Confirmation can write externally.",
         "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
         "runs.stop requires pipeline and exact partition, does not undo writes",
         "schedules.get requires pipeline, returns settings and queue",
@@ -111,6 +112,7 @@ fn actions() -> Vec<&'static str> {
     if writable() {
         fields.extend([
             "pipelines.create requires pipeline and optional input {language,connection}",
+            "edges.set requires pipeline and input {version,upstream} for a local project",
             "blocks.show requires pipeline and input {block}",
             "blocks.edit requires pipeline and input {block,edit:{original,code,revision}}. If published is set and synced is false, the push succeeded. Check runs.status and sync before starting. Do not publish the edit again.",
         ]);

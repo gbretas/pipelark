@@ -69,3 +69,36 @@ each changed block. Omitted blocks stay as they are.
 `409` means a run or edit is active. `422` returns the reason the change was
 refused, including a stale `version`. `403` means the caller lacks `view` or
 `edit`.
+
+## CLI and MCP
+
+`edges.get` and `edges.set` use the same checks and locks as the dialog. Both
+need a running native Studio and a local project without Git sync.
+
+| Action | Arguments | Team actions | Result |
+| --- | --- | --- | --- |
+| `edges.get` | `pipeline` | `view` | `{pipeline, version, blocks: [{uuid, upstream}]}` |
+| `edges.set` | `pipeline` and `input` with `version` and `upstream` | `view` and `edit` | `{"status": 204}` after saving |
+
+Read the current inputs first, then send the returned `version` with the
+complete ordered inputs of each block you want to change. An empty list
+disconnects a block from all its inputs.
+
+```sh
+pipelark studio edges.get daily_sales
+printf '%s\n' '{"input":{"version":"<sha256>","upstream":{"summary":["revenue","customers"]}}}' | pipelark studio edges.set daily_sales --input
+```
+
+Over MCP, send the same fields to `execute`.
+
+```json
+{"action":"edges.set","pipeline":"daily_sales","input":{"version":"<sha256>","upstream":{"summary":["revenue","customers"]}}}
+```
+
+MCP needs `PIPELARK_MCP_OPERATE=1` for both actions and `PIPELARK_MCP_WRITE=1`
+for `edges.set`. With [approval](approval.md) enabled, `edges.set` returns a
+proposal first. A save refused after approval, such as one with a stale
+`version`, still spends that approval.
+
+The `version` changes on every save. Call `edges.get` again before the next
+edit, and after any error or timeout to see whether the change was saved.

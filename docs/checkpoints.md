@@ -60,6 +60,12 @@ deletes a file after the next clean block boundary once no later block needs
 it. A stopped run keeps its files until you remove the batch under your
 retention policy.
 
+If the worker stops after the Parquet file is in place but before `state.json`
+records it, the block stays in `pending` and its inputs remain available.
+Recovery ignores the unrecorded file. After you review and authorize the
+retry, the block runs again and replaces it. Do not edit `state.json` to
+adopt the file.
+
 Batches without Parquet outputs keep the previous JSON format, so existing
 ones can still resume. Adding or removing the policy changes the pipeline
 metadata and requires a new batch. Older workers with checkpoint support

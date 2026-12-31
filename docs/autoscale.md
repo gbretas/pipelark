@@ -31,6 +31,11 @@ also makes AWS reject a change to web or scheduler.
 | `ecs:ListTasks` | `*` with an `ecs:cluster` condition |
 | `ecs:DescribeTaskDefinition` | `*` |
 
+Every check, including in simulation, calls all four read actions. If one is
+denied, the log says `No change` and the script neither scales nor pauses runs.
+`DescribeTasks` is only proven while at least one executor task is running.
+Simulation cannot prove `UpdateService`, because calling it changes the service.
+
 ## Simulate, then apply
 
 Set `STACK` to your stack name.
@@ -68,16 +73,22 @@ ECS chooses which task to stop. The script therefore removes tasks only when
 the whole workspace is idle, never while part of it is busy.
 
 1. It waits for the cooldown with no due start, live run or held review.
-2. It takes the exclusive workspace lock that every split controller run
-   shares, then checks the queue and service again. A busy lock cancels
-   the attempt.
-3. It lowers the desired count and keeps the lock until the removed tasks
+2. It confirms that it can list and describe the executor tasks.
+3. It takes the exclusive workspace lock that every split controller run
+   shares, then checks the queue, service and task list again. A busy lock
+   or an incomplete task list cancels the attempt.
+4. It lowers the desired count and keeps the lock until the removed tasks
    have stopped and their DNS records have expired. During this time manual
    runs and Studio edits return a conflict. Scheduled starts stay queued.
 
 If AWS cannot confirm the stop, the lock stays held and the log says runs
-remain paused. **Do not stop the script during a scale-in.** Exiting releases
-the lock and a new run could reach a task that is shutting down.
+remain paused. After 5 minutes, and every 5 minutes until it is confirmed, the
+script prints a line containing `ALERT. Runs paused for`. It has no other
+notification, so create a log alarm on that text. Restore AWS access or check
+the tasks in ECS and the script continues by itself.
+
+**Do not stop the script during a scale-in.** Exiting releases the lock and a
+new run could reach a task that is shutting down.
 
 It makes no change when files or AWS responses cannot be read, a deployment is
 in progress or the desired count is zero. It refuses a service whose task has

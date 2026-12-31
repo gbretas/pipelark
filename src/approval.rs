@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     env, fs,
     io::{self, IsTerminal, Write},
     time::{SystemTime, UNIX_EPOCH},
@@ -77,9 +78,13 @@ fn authorize(action: &str, args: &Value, access: Option<&Access>) -> Result<bool
         | "connections.check" | "alerts.get" | "ssh.list" => return Ok(false),
         "runs.start" | "runs.stop" => Some("run"),
         "backfills.get" => return Ok(false),
-        "backfills.run" if args["input"]["confirm"].is_null() => return Ok(false),
+        // The Studio parser also accepts arrays, so only an object can prove this is a preview.
+        "backfills.run" if args["input"].is_object() && args["input"]["confirm"].is_null() => {
+            return Ok(false);
+        }
         "schedules.set" | "backfills.run" => Some("schedule"),
-        "blocks.edit" => Some("edit"),
+        "edges.get" => return Ok(false),
+        "edges.set" | "blocks.edit" => Some("edit"),
         "pipelines.create" => Some("create"),
         "alerts.set" | "alerts.retry" | "ssh.generate" | "ssh.register" | "git.sync" => None,
         _ => bail!("Unknown Studio action"),
@@ -109,10 +114,21 @@ fn authorize(action: &str, args: &Value, access: Option<&Access>) -> Result<bool
         "Invalid pipeline ID"
     );
     ensure!(
-        access.is_none_or(|a| a.allows(id, "view") && a.allows(id, permission)),
+        access.is_none_or(|a| a.allows(id, "view")
+            && a.allows(id, permission)
+            && (action != "backfills.run" || a.allows(id, "run"))),
         "Access denied"
     );
+    ensure!(
+        action != "backfills.run" || selected_minutes(args).is_some_and(|m| !m.is_empty()),
+        "Set input.minutes to the selected minutes from the preview, so the operator can review them"
+    );
     Ok(true)
+}
+
+fn selected_minutes(args: &Value) -> Option<BTreeSet<i64>> {
+    let minutes = args["input"]["minutes"].as_array()?;
+    minutes.iter().map(Value::as_i64).collect()
 }
 
 /// Returns a proposal for the client, or None when the call can continue to its own checks.
@@ -214,6 +230,40 @@ fn diff(original: &str, code: &str) -> String {
     text
 }
 
+#[cfg(unix)]
+fn local_time(minute: i64) -> Option<String> {
+    let stamp = minute.checked_mul(60)? as libc::time_t;
+    let mut local = unsafe { std::mem::zeroed::<libc::tm>() };
+    let mut text = [0_u8; 64];
+    let size = unsafe {
+        if libc::localtime_r(&stamp, &mut local).is_null() {
+            return None;
+        }
+        libc::strftime(
+            text.as_mut_ptr().cast(),
+            text.len(),
+            c"%Y-%m-%d %H:%M %z".as_ptr(),
+            &local,
+        )
+    };
+    (size > 0).then(|| String::from_utf8_lossy(&text[..size]).into_owned())
+}
+
+#[cfg(not(unix))]
+fn local_time(_: i64) -> Option<String> {
+    None
+}
+
+// A backfill confirmation fails when the code differs from its preview, so this is what can run.
+fn revision(project: &Project) -> Result<String> {
+    let Ok(branch) = env::var("PIPELARK_GIT_BRANCH") else {
+        return Ok("local files (PIPELARK_GIT_BRANCH is not set in this terminal)".into());
+    };
+    tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(crate::source::accepted(&project.root, &branch))
+    })
+}
+
 fn describe(proposal: &Proposal) -> Result<String> {
     let mut args: Value = serde_json::from_str(&proposal.args)?;
     let mut changes = String::new();
@@ -225,6 +275,19 @@ fn describe(proposal: &Proposal) -> Result<String> {
             edit["original"] = json!("(compared below)");
             edit["code"] = json!("(compared below)");
         }
+    }
+    if proposal.action == "backfills.run"
+        && let Some(minutes) = selected_minutes(&args)
+    {
+        for minute in &minutes {
+            let time = local_time(*minute).unwrap_or_else(|| "unknown time".into());
+            changes.push_str(&format!("  {minute}  {time}\n"));
+        }
+        changes.push_str(&format!(
+            "Backfill {} scheduled minutes, one run each, oldest first\n",
+            minutes.len()
+        ));
+        args["input"]["minutes"] = json!("(listed below)");
     }
     Ok(printable(&format!("{args:#}\n{changes}")))
 }
@@ -268,6 +331,9 @@ pub fn approve(project: &Project, id: &str) -> Result<()> {
         project.workspace.display(),
         shown.expires.saturating_sub(now()?)
     );
+    if shown.action == "backfills.run" {
+        println!("Revision {}", revision(project)?);
+    }
     print!("Type approve to allow this exact change once: ");
     io::stdout().flush()?;
     let mut answer = String::new();

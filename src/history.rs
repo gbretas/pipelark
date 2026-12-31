@@ -27,6 +27,8 @@ enum Phase {
 
 #[derive(Deserialize, Serialize)]
 struct Event {
+    #[serde(default)]
+    quality_failed: bool,
     worker_usage: Option<WorkerUsage>,
     pipeline: String,
     partition: String,

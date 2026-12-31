@@ -138,6 +138,21 @@ function diagnoseBlock(block) {
     return result;
   }
 
+  // Drop the block ID first, so a block with the same name as the code cannot match.
+  if (/\bQUALITY_FAILED\b/.test(message.replace('Block ' + uuid + ' ', ''))) {
+    result.summary = 'The block returned, but its output failed a quality check. Later blocks did not start.';
+    causes.push('Schema: a column is missing, repeated or has another type, a required column has nulls, or the output is not a DataFrame or list of objects.');
+    causes.push('Duplicates: two or more rows share the same unique key.');
+    causes.push('Volume: the row count is outside the configured range.');
+    steps.push(logs + ' It names the failed checks, columns and counts, without cell values.');
+    steps.push('Schema: compare the output with columns and not_null for this block in PIPELARK_QUALITY. Look for a renamed field or a changed type at the source.');
+    steps.push('Duplicates: look for a join that multiplies rows, a repeated input or overlapping extraction windows.');
+    steps.push('Volume: compare filters, dates and source size with a recent successful run.');
+    steps.push('Correct the data or the block. Change a rule only if the new output is expected.');
+    reviewWrites();
+    return result;
+  }
+
   const lost = message.includes('Remote block ' + uuid + ' ended without confirmation');
   if (!lost && !message.includes('Block ' + uuid + ' failed.')) {
     result.summary = 'The run failed at this block without a confirmed result.';

@@ -345,6 +345,7 @@ async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<A
             data["mcp_operate"] = json!(operations::operate());
             data["mcp_admin"] = json!(!recovery() && operations::operate() && operations::admin());
             data["mcp_write"] = json!(crate::code_mode::writable());
+            data["preview"] = json!(env::var("PIPELARK_PREVIEW").as_deref() == Ok("1"));
             data["runs_disabled"] = json!(env::var("PIPELARK_DISABLE_RUNS").as_deref() == Ok("1"));
             data["scheduling"] = json!(env::var_os("PIPELARK_SCHEDULE_FILE").is_some());
             data["can_check"] = json!(

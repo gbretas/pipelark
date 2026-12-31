@@ -111,6 +111,10 @@ only on the command line. Keep secrets out of parameters and settings.
 | `pipelines.list`, `pipelines.check`, `pipelines.plan <id>` | None |
 | `pipelines.create <id>` | Optional `input` object with `language` and, for SQL, a `connection` alias |
 | `blocks.show <id>` | `{"input":{"block":"orders"}}` |
+| `edges.get <id>` | Read local dependencies and their version |
+| `edges.set <id>` | Supply `version` and `upstream` as in [Edit inputs](edges.md) |
+| `backfills.get <id>` | Inspect batch history |
+| `backfills.run <id>` | [Preview a range before confirming](backfill.md) |
 | `blocks.edit <id>` | `input` with `block` and `edit`, as shown below |
 | `schedules.get <id>` | None |
 | `schedules.set <id>` | Pass the [schedule](teams.md#manage-a-local-schedule) `settings` object as `input`, retaining its numeric `revision`. For a held run, follow the [review procedure](teams.md#queue-limits-and-recovery). |

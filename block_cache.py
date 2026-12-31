@@ -1,5 +1,7 @@
 """Reuse persisted outputs of pure Python transformers selected by the operator."""
 
+import ast
+from importlib.machinery import PathFinder
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,9 @@ _CACHE_ENTRIES = 16
 # These change on every run or checkout, so a reusable output cannot depend on them.
 _CACHE_WITHHELD = ('execution_partition', 'pipelark_scheduled_minute', 'repo_path')
 _CACHE_REJECTED = (*_CACHE_WITHHELD, 'get_secret_value', '__file__')
+# Code loaded through these cannot be found by reading import statements.
+_CACHE_DYNAMIC_MODULES = {'builtins', 'importlib', 'pkgutil', 'runpy', 'zipimport'}
+_CACHE_DYNAMIC_NAMES = {'__builtins__', '__import__', '__loader__', '__spec__', 'eval', 'exec'}
 
 
 def _cache_plain(value):
@@ -85,6 +90,82 @@ def _cache_output(value):
     return *encoded, copy
 
 
+def _cache_imports(source, package):
+    """Return the absolute names that a module can import, without running it."""
+    names = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names.extend(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ''
+            if node.level:
+                parts = package.split('.') if package else []
+                if node.level > len(parts):
+                    raise ValueError('Relative import outside a package')
+                base = '.'.join(parts[:len(parts) - node.level + 1] + ([base] if base else []))
+            # An imported name can be a submodule. A star is kept for the caller to reject.
+            names.extend([base, *(f'{base}.{alias.name}' for alias in node.names)])
+        elif (isinstance(node, ast.Name) and node.id in _CACHE_DYNAMIC_NAMES
+              or isinstance(node, ast.Attribute) and node.attr == 'path'
+              and isinstance(node.value, ast.Name) and node.value.id == 'sys'):
+            raise ValueError('Dynamic import')
+    if 'sys.path' in names or any(name.split('.')[0] in _CACHE_DYNAMIC_MODULES for name in names):
+        raise ValueError('Dynamic import')
+    return names
+
+
+def _cache_helpers(source, root):
+    """Digest only the project modules that a block imports, directly or through other helpers.
+
+    Raise when the imports cannot be traced, so that the caller does not use the cache.
+    """
+    from hashlib import sha256
+
+    roots = [str(root), str(root.parent)]
+    located, digests, queue = {}, {}, [(source, '')]
+
+    def locate(name):
+        """Return the search path of a project package, or an empty list, and queue its code."""
+        if name in located:
+            return located[name]
+        located[name] = []
+        parent, _, tail = name.rpartition('.')
+        if parent:
+            # The tail alone keeps nested namespace packages from requiring an imported parent.
+            search = locate(parent)
+            spec = PathFinder.find_spec(tail, search) if search else None
+        else:
+            # The worker binds Mage imports in blocks, so a nearby Mage checkout is irrelevant.
+            spec = PathFinder.find_spec(name, roots) if name != 'mage_ai' else None
+            if spec is not None and spec.origin is None:
+                # An installed package wins over a project folder without __init__.py.
+                spec = PathFinder.find_spec(name)
+                if spec is not None and spec.origin is not None:
+                    spec = None
+        if spec is None:
+            return []
+        located[name] = list(spec.submodule_search_locations or [])
+        if spec.origin is not None:
+            if not spec.origin.endswith('.py'):
+                raise ValueError('Compiled project module')
+            code = Path(spec.origin).read_bytes()
+            if any(rejected.encode() in code for rejected in _CACHE_REJECTED):
+                raise ValueError('Helper uses a value that the cache withholds')
+            digests[name] = sha256(code).hexdigest()
+            queue.append((code, name if located[name] else parent))
+        return located[name]
+
+    while queue:
+        for name in _cache_imports(*queue.pop()):
+            package, _, tail = name.rpartition('.')
+            if tail != '*':
+                locate(name)
+            elif locate(package):
+                # __all__ can import any submodule of a package.
+                raise ValueError('Star import from a project package')
+    return digests
+
+
 def block_cache(spec, root, pipeline, inputs, blocks, sources):
     """Validate the pipeline's opt-in and return run(key, runner, args, variables)."""
     if spec is None:
@@ -102,6 +183,14 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
             or not all(re.fullmatch(r'[\w-]+', name) for name in (pipeline, *versions))):
         raise ValueError('Check PIPELARK_BLOCK_CACHE directory and blocks')
 
+    def trace(source):
+        try:
+            return _cache_helpers(source, root)
+        except Exception:
+            # Caching is optional. A block with imports that cannot be traced runs normally.
+            return None
+
+    code, helpers, import_path = {}, {}, list(sys.path)
     for key in versions:
         block = blocks.get(key, {})
         if block.get('type') != 'transformer' or (block.get('language') or 'python') != 'python':
@@ -112,6 +201,8 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
         for name in _CACHE_REJECTED:
             if name.encode() in source:
                 raise ValueError(f'{key} mentions {name} and cannot be cached')
+        # Read helpers before any block runs, so that a later edit cannot match this version.
+        code[key], helpers[key] = source, trace(source)
 
     directory = Path(location)
     if not directory.is_absolute() or directory.is_symlink():
@@ -131,7 +222,8 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
         print(f'Block cache {message} for {key}', file=sys.stderr)
 
     def fingerprint(key, args, variables):
-        identity = [*worker, key, versions[key], sources[key], blocks[key], parents[key]]
+        identity = [*worker, key, versions[key], sources[key], helpers[key],
+                    blocks[key], parents[key]]
         digest = sha256()
         for value in (identity, variables, *args):
             encoded = _cache_encode(value)
@@ -178,6 +270,9 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
     def run(key, runner, args, variables):
         if key not in versions:
             return runner(args, variables)
+        if helpers[key] is None or sys.path != import_path:
+            note(key, 'skipped project imports that cannot be traced')
+            return runner(args, variables)
         variables = {k: v for k, v in variables.items() if k not in _CACHE_WITHHELD}
         identity = fingerprint(key, args, variables)
         if identity is None:
@@ -192,6 +287,10 @@ def block_cache(spec, root, pipeline, inputs, blocks, sources):
         # A hit cannot replay changes to shared inputs or context.
         if fingerprint(key, args, variables) != identity:
             note(key, 'skipped changed inputs')
+            return value
+        # The block may have loaded a helper that was edited after the worker started.
+        if sys.path != import_path or trace(code[key]) != helpers[key]:
+            note(key, 'skipped changed project imports')
             return value
         output = _cache_output(value)
         if output is None:

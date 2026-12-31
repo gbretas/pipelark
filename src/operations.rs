@@ -72,6 +72,13 @@ enum Action {
         #[serde(default)]
         input: Starter,
     },
+    #[serde(rename = "edges.get")]
+    Edges { pipeline: String },
+    #[serde(rename = "edges.set")]
+    SetEdges {
+        pipeline: String,
+        input: Box<crate::edges::Edit>,
+    },
     #[serde(rename = "blocks.show")]
     Show { pipeline: String, input: BlockRead },
     #[serde(rename = "blocks.edit")]
@@ -146,6 +153,7 @@ pub async fn call(
     let scope = match &action {
         Status { pipeline }
         | Plan { pipeline }
+        | Edges { pipeline }
         | History {
             pipeline: Some(pipeline),
             ..
@@ -155,7 +163,9 @@ pub async fn call(
         | Backfill { pipeline, .. }
         | Schedule { pipeline }
         | SetSchedule { pipeline, .. } => Some((pipeline, "schedule")),
-        Show { pipeline, .. } | Save { pipeline, .. } => Some((pipeline, "edit")),
+        Show { pipeline, .. } | Save { pipeline, .. } | SetEdges { pipeline, .. } => {
+            Some((pipeline, "edit"))
+        }
         Create { pipeline, .. } => Some((pipeline, "create")),
         _ => None,
     };
@@ -186,7 +196,7 @@ pub async fn call(
                 "Operator access required"
             )
         }
-        Show { .. } | Save { .. } | Create { .. } if mcp => {
+        Show { .. } | Save { .. } | SetEdges { .. } | Create { .. } if mcp => {
             ensure!(crate::code_mode::writable(), "MCP editing disabled")
         }
         _ => (),
@@ -241,6 +251,10 @@ pub async fn call(
         }
         SetSchedule { pipeline, input } => {
             crate::schedule::settings(state, Path(pipeline), access, Some(Json(*input))).await
+        }
+        Edges { pipeline } => crate::edges::read(state, Path(pipeline), access).await,
+        SetEdges { pipeline, input } => {
+            crate::edges::save(state, Path(pipeline), access, Json(*input)).await
         }
         List {} => inspect(access, state).await,
         Check {} => check(access, state).await,

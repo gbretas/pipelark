@@ -6,6 +6,7 @@ from functools import cache
 import json
 from numbers import Integral, Real
 import os
+from pathlib import Path
 import sys
 
 
@@ -27,13 +28,37 @@ def _quality_object(pairs):
 
 
 @cache
-def quality_rules(pipeline):
-    """Return the validated rules by block. Call before the first block to reject bad settings."""
+def _quality_settings():
     raw = os.environ.get('PIPELARK_QUALITY')
     if raw is None:
         return {}
     try:
-        rules = json.loads(raw, object_pairs_hook=_quality_object).get(pipeline, {})
+        settings = json.loads(raw, object_pairs_hook=_quality_object)
+        if type(settings) is not dict:
+            raise ValueError
+        return settings
+    except (ValueError, RecursionError):
+        raise ValueError('Check PIPELARK_QUALITY JSON and duplicate keys') from None
+
+
+def validate_quality(root):
+    """Reject rules for pipelines missing from the project. Call once before the first block."""
+    settings = _quality_settings()
+    if not settings:
+        return
+    # Compare listed names so IDs match exactly and never act as paths.
+    known = {path.parent.name for path in Path(root, 'pipelines').glob('*/metadata.yaml')}
+    unknown = settings.keys() - known
+    if unknown:
+        raise ValueError(f"PIPELARK_QUALITY names unknown pipelines: {', '.join(sorted(unknown))}")
+
+
+@cache
+def quality_rules(pipeline):
+    """Return the validated rules by block. Call before the first block to reject bad settings."""
+    settings = _quality_settings()
+    try:
+        rules = settings.get(pipeline, {})
         for rule in rules.values():
             columns = rule.get('columns', {})
             not_null, unique = rule.get('not_null', []), rule.get('unique', [])
@@ -48,7 +73,7 @@ def quality_rules(pipeline):
         return rules
     except (ValueError, TypeError, AttributeError, RecursionError):
         raise ValueError(
-            'Check PIPELARK_QUALITY JSON, duplicate keys, columns, not_null, unique, min_rows and max_rows'
+            'Check PIPELARK_QUALITY columns, not_null, unique, min_rows and max_rows'
         ) from None
 
 

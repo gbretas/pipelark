@@ -264,7 +264,15 @@ fn refuse(error: anyhow::Error) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, error.to_string()).into_response()
 }
 
-pub async fn read(State((project, _)): State<App>, Path(id): Path<String>) -> Response {
+pub async fn read(
+    State((project, _)): State<App>,
+    Path(id): Path<String>,
+    access: Option<Extension<Access>>,
+) -> Response {
+    // Studio actions carry the ID in the body, where the route guard cannot check it.
+    if access.is_some_and(|a| !a.allows(&id, "view")) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     load(&project, &id).map_or_else(refuse, |data| Json(data).into_response())
 }
 

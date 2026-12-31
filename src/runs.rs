@@ -381,7 +381,7 @@ pub fn admit(
                             alerted=Some(r.completed);
                             r.blocks.get(r.completed).cloned()
                         };
-                        crate::alerts::send(project,&id,&partition,"stalled",block.as_deref());
+                        crate::alerts::send(project,&id,&partition,"stalled",block.as_deref(),false);
                     }
                 }
             }
@@ -415,7 +415,16 @@ pub fn admit(
         drop(locks);
         drop(_permit);
         if matches!(state, "failed" | "cancelled") {
-            crate::alerts::send(project, &id, &partition, state, last_block.as_deref());
+            crate::alerts::send(
+                project,
+                &id,
+                &partition,
+                state,
+                last_block.as_deref(),
+                result
+                    .as_ref()
+                    .is_err_and(|e| e.to_string().ends_with(". QUALITY_FAILED")),
+            );
         }
         if let Some(axum::Extension(access)) = access {
             notify(&id, &partition, state, access.recipients(&id)).await;

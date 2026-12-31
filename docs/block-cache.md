@@ -33,7 +33,8 @@ file, clock or environment variable, or uses random values.
 The worker withholds `execution_partition`, `pipelark_scheduled_minute` and
 `repo_path` from selected blocks, because they change between runs. It rejects
 a block whose source mentions one of those names, `get_secret_value` or
-`__file__`, even in a comment.
+`__file__`, even in a comment. These rules also apply to the project helpers
+that the block imports.
 
 ## What invalidates an entry
 
@@ -42,15 +43,42 @@ The key is a SHA-256 digest of these values.
 - The upstream outputs, in order, and the upstream block IDs.
 - The block's source file and its entry in the pipeline's metadata, including
   `configuration`.
+- The name and contents of each project module that the block imports, directly
+  or through other helpers. An edit to one of them causes a miss.
 - The version string you set for the block.
 - The merged variables and the shared `context`. Any change causes a miss,
   including a variable that the block does not use.
 - The pipeline and block IDs, `PIPELARK_PROJECT_ID`, `PIPELARK_ENVIRONMENT`,
   the Python version and the cache format.
 
-Imported helpers and installed packages are not part of the key. **Change the
-version string whenever you change either one.** To clear the cache, stop the
-workers that use it and remove the entries.
+Installed packages are not part of the key. **Change the version string
+whenever you change one.** To clear the cache, stop the workers that use it
+and remove the entries.
+
+### How helpers are found
+
+Before any block starts, the worker follows the `import` statements in the
+block and its helpers without running them. It reads only the `.py` files
+those statements resolve to in the project directory or its parent. It does
+not scan either directory or read `.env`, YAML or other data files.
+
+When the worker cannot trace the imports, the block runs normally and nothing
+is loaded or saved. The worker log says so. This happens when the block or a
+project helper does one of the following.
+
+- Uses `importlib`, `pkgutil`, `runpy`, `zipimport`, `builtins`, `eval`,
+  `exec`, `__import__` or `sys.path`.
+- Uses `from package import *` with a project package.
+- Imports a compiled project module, or a helper that is unreadable or has a
+  syntax error.
+- Is a helper that mentions a name the cache withholds or rejects.
+
+The same applies after another block changes `sys.path`. An output is also not
+saved if a helper changes while the run is in progress.
+
+Import every project module that the code uses. The worker cannot detect a
+submodule that is available only because another block imported it, or code
+that an installed package loads from the project.
 
 ## Supported values
 

@@ -13,7 +13,8 @@ requires the `confirm` value from an identical, current preview.
   paused. Pipelark plans with the current rule and does not know earlier ones.
 - Make each block use the [original scheduled minute](languages.md#stable-keys-for-scheduled-writes-after-beta-9)
   as its time window and destination key. A block that reads the current date
-  processes today's data on every replay.
+  processes today's data on every replay. The preview
+  [lists likely cases](#accept-blocks-that-ignore-the-minute).
 
 ## Preview an interval
 
@@ -59,6 +60,7 @@ Review `selected`, then repeat the same input with the returned `confirm`.
 
 The value covers the pipeline, code, saved schedule, interval and selected
 minutes. If any of them changed, the request fails without starting a run.
+With Git sync, the code check is the accepted commit SHA.
 For local files, the code check covers pipeline metadata and block sources.
 It excludes shared modules, packages and connection settings, and it rejects
 external source files. Use Git sync to pin the whole project.
@@ -66,6 +68,35 @@ external source files. Use Git sync to pin the whole project.
 The response returns a `batch` ID while runs continue in the background, oldest
 minute first and one at a time. A busy pipeline or run slot delays the next
 start. Backfills share run slots with scheduled and manual runs.
+
+### Accept blocks that ignore the minute
+
+The preview returns `current_data_blocks`. It names each block whose source does
+not mention `pipelark_scheduled_minute`, except transformers with upstream
+blocks. These blocks can load today's data or write the same key on every replay.
+Sources that cannot be read are listed too.
+
+When the list is not empty, confirmation fails with `409` until the input also
+contains `accept_current_data`. Fix the blocks and preview again, or accept the
+risk after checking the destination.
+
+```json
+{"input":{"from":29934900,"to":29944979,"confirm":"<value from the preview>","accept_current_data":true}}
+```
+
+This is a text search. A block that receives the minute through a helper is
+listed, and a mention in a comment hides a block. An empty list does not prove
+that a replay is safe.
+
+### Git revision changes
+
+Every start requires the accepted commit to equal the confirmed SHA. Any newly
+accepted commit stops the batch before its next minute, even one that changes
+another pipeline. The active run keeps its own snapshot and finishes. Preview
+again to confirm the remaining minutes on the new commit.
+
+Pipelark does not continue on the older SHA, because the new commit may fix or
+withdraw that code. For long batches, pause merges to the synchronized branch.
 
 ## Follow or stop a batch
 

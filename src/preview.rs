@@ -149,6 +149,7 @@ async fn serve(project: &Path, revision: &str) -> Result<()> {
         .env_clear()
         .env("HOME", &home)
         .env("TMPDIR", &home)
+        .env("PIPELARK_PREVIEW", "1")
         .env("PIPELARK_RUNTIME", "native")
         .env("PIPELARK_DISABLE_RUNS", "1")
         .env("PIPELARK_BIND", "127.0.0.1:0")

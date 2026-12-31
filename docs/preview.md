@@ -34,6 +34,10 @@ never fetches. Uncommitted changes are not included.
   from your environment, with an empty home directory. Connections, tokens,
   SSH keys and past run history are unavailable.
 
+The command sets `PIPELARK_PREVIEW=1` for its Studio process so the interface
+can identify a disposable copy. The variable is internal. Setting it yourself
+does not isolate a regular Studio.
+
 A revision that tracks `.env`, `.pipelark`, `secrets`, `id_rsa`,
 `id_ed25519` or `mage-ai.db` is rejected. Other tracked files are copied as
 committed, including any credentials inside them.

@@ -158,7 +158,14 @@ pub async fn save(State((p, _)): State<(Project, Runs)>, Json(update): Json<Upda
     }
 }
 
-pub fn send(p: &Project, id: &str, partition: &str, state: &str, block: Option<&str>) {
+pub fn send(
+    p: &Project,
+    id: &str,
+    partition: &str,
+    state: &str,
+    block: Option<&str>,
+    quality_failed: bool,
+) {
     let config = match file(&p.workspace) {
         Ok(Some((_, c))) if c.smtp.is_some() || c.sms.is_some() => c,
         Err(_) => {
@@ -170,7 +177,7 @@ pub fn send(p: &Project, id: &str, partition: &str, state: &str, block: Option<&
     if state == "cancelled" && !config.notify_cancelled {
         return;
     }
-    let event = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"stall_seconds":config.stall_seconds});
+    let event = json!({"pipeline":id,"partition":partition,"state":state,"block":block,"quality_failed":quality_failed,"stall_seconds":config.stall_seconds});
     let channels = u8::from(config.smtp.is_some()) | (u8::from(config.sms.is_some()) << 1);
     if crate::outbox::enqueue(p, event, target(&config), channels).is_err() {
         eprintln!("Alert was not queued. Check storage, permissions and the 1000 alert limit.");

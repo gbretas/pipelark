@@ -1,5 +1,5 @@
-// Opt-in trail of Studio and MCP actions. Never store code, parameters, tokens or error text.
-use crate::{access::Policy, auth, history};
+// Opt-in trail of Studio and MCP actions and CLI approvals. Never store code, parameters, tokens or error text.
+use crate::{access::Policy, approval, auth, history};
 use anyhow::{Context, Result, anyhow, ensure};
 use axum::{
     body::{Body, to_bytes},
@@ -85,6 +85,64 @@ pub fn init(root: &Path) -> Result<()> {
     )?;
     LOG.set(path)
         .map_err(|_| anyhow!("The audit trail is already initialized"))
+}
+
+fn insert(
+    db: &Connection,
+    actor: &str,
+    surface: &str,
+    action: &str,
+    target: &str,
+) -> rusqlite::Result<i64> {
+    db.execute(
+        "INSERT INTO audit(actor,surface,action,target) VALUES(?1,?2,?3,?4)",
+        params![actor, surface, action, target],
+    )?;
+    Ok(db.last_insert_rowid())
+}
+
+/// Records an operator decision around `act`. Does nothing unless PIPELARK_AUDIT_FILE is set.
+/// Use the action `proposals.approve` or `proposals.reject`.
+pub fn decision(
+    action: &'static str,
+    proposal: &str,
+    act: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let event = (|| {
+        let Some(path) = location()? else {
+            return Ok(None);
+        };
+        ensure!(
+            history::private_file_exists(&path)?,
+            "No audit trail at {FILE}. Start Studio to create it"
+        );
+        let db = connect(&path)?;
+        let id = insert(&db, "local", "cli", action, &target([Some(proposal)]))?;
+        Ok(Some((db, id)))
+    })();
+    let event = match event {
+        // A broken trail must not keep a dangerous proposal open.
+        Err(e) if action == "proposals.reject" => {
+            eprintln!("Cannot record audit event: {e}");
+            None
+        }
+        event => event.context("Audit trail unavailable. The decision was not started")?,
+    };
+    let outcome = act();
+    let result = if outcome.is_ok() {
+        "succeeded"
+    } else {
+        "failed"
+    };
+    if let Some((db, id)) = event
+        && let Err(e) = db.execute(
+            "UPDATE audit SET result=?1 WHERE id=?2",
+            params![result, id],
+        )
+    {
+        eprintln!("Cannot record audit result for event {id}: {e}");
+    }
+    outcome
 }
 
 /// Newest events first, for the CLI. Reads PIPELARK_AUDIT_FILE without a running Studio.
@@ -180,6 +238,20 @@ struct Reply {
 struct ToolResult {
     #[serde(default, rename = "isError")]
     is_error: bool,
+    #[serde(default)]
+    content: Vec<Content>,
+}
+#[derive(Deserialize)]
+struct Content {
+    #[serde(default)]
+    text: String,
+}
+
+// The ID of a proposal created by approval::gate instead of running the change.
+fn proposed(result: &ToolResult) -> Option<String> {
+    let reply: Value = serde_json::from_str(&result.content.first()?.text).ok()?;
+    (reply["status"] == "approval_required" && reply["executed"] == false)
+        .then(|| target([reply["proposal"].as_str()]))
 }
 
 /// Middleware for identified callers. Apply it outside `studio::protect` and inside `auth::guard`.
@@ -261,12 +333,10 @@ pub async fn record(
 
     // Commit before acting: a crash or disconnect leaves a pending event, never a silent action.
     let stop = action == "runs.stop";
+    // Expressions return caller-controlled values that could imitate a proposal.
+    let gated = mcp && action != "code.evaluate" && approval::enabled();
     let event = write(path, move |db| {
-        db.execute(
-            "INSERT INTO audit(actor,surface,action,target) VALUES(?1,?2,?3,?4)",
-            params![actor, surface, action, target],
-        )?;
-        Ok(db.last_insert_rowid())
+        insert(&db, &actor, surface, &action, &target)
     })
     .await;
     let id = match event {
@@ -288,28 +358,34 @@ pub async fn record(
     let mut response = next.run(req).await;
     let status = response.status();
     let mut failed = !status.is_success();
+    let mut proposal = None;
     if mcp && !failed {
         // Tool failures travel inside a 200 response that is already in memory.
         let (parts, stream) = response.into_parts();
         let Ok(bytes) = to_bytes(stream, usize::MAX).await else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        failed = serde_json::from_slice::<Reply>(&bytes)
+        let reply = serde_json::from_slice::<Reply>(&bytes)
             .ok()
-            .and_then(|reply| reply.result)
-            .is_none_or(|result| result.is_error);
+            .and_then(|reply| reply.result);
+        failed = reply.as_ref().is_none_or(|result| result.is_error);
+        if gated && !failed {
+            proposal = reply.as_ref().and_then(proposed);
+        }
         response = Response::from_parts(parts, Body::from(bytes));
     }
     let result = match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => "denied",
         _ if failed => "failed",
+        _ if proposal.is_some() => "proposed",
         _ => "succeeded",
     };
     if let Some(id) = id
         && let Err(e) = write(path, move |db| {
             db.execute(
-                "UPDATE audit SET result=?1,status=?2 WHERE id=?3",
-                params![result, status.as_u16(), id],
+                "UPDATE audit SET result=?1,status=?2,target=target||coalesce('/'||?4,'')
+                 WHERE id=?3",
+                params![result, status.as_u16(), id, proposal],
             )
         })
         .await

@@ -803,6 +803,7 @@ def main(project, pipeline, partition):
     overrides, inputs, defaults, blocks, toolchains = json.loads(commands.readline())
     report = usage_reporter(replies, toolchains.pop('__worker_usage', None))
     revision = toolchains.pop('__revision', None)
+    validate_quality(root)
     spec = pipeline_setting('PIPELARK_CHECKPOINTS', pipeline, dict)
     remaining = Counter(parent for _, parents in inputs for parent in parents)
     memory_bytes = pipeline_setting('PIPELARK_OUTPUT_MEMORY_BYTES', pipeline, int)
@@ -861,7 +862,11 @@ def main(project, pipeline, partition):
                     # A lost reply, timeout or failed output save can follow a committed write.
                     save(position, key)
                 value = run_cached(key, runners[key], [read(p, cache[p]) for p in parents], kwargs)
-                check_quality(pipeline, key, value)
+                try:
+                    check_quality(pipeline, key, value)
+                except ValueError:
+                    print('QUALITY_FAILED', file=replies, flush=True)
+                    raise
                 for parent in parents:
                     remaining[parent] -= 1
                     if not remaining[parent]:
@@ -881,7 +886,7 @@ if __name__ == '__main__':
         # Direct script execution under python -I excludes the script directory.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         try:
-            from quality import check_quality, quality_rules
+            from quality import check_quality, quality_rules, validate_quality
             from block_cache import block_cache
             from sql_blocks import prepare_sql, sql_sessions
         finally:

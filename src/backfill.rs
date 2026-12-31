@@ -37,6 +37,8 @@ pub struct Request {
     to: i64,
     minutes: Option<BTreeSet<i64>>,
     confirm: Option<String>,
+    #[serde(default)]
+    accept_current_data: bool,
 }
 
 // Attempts are never pruned. They outlive run history and the 24-hour minute file.
@@ -82,6 +84,7 @@ impl Slot {
 struct Plan {
     revision: Revision,
     context: String,
+    current_data_blocks: Vec<String>,
     slots: Vec<Slot>,
     queue: Value,
     zone: Value,
@@ -226,6 +229,21 @@ async fn read_schedule(project: &Project, runs: &Runs, id: &str) -> Result<Value
     bail!("Schedule is busy. Try again")
 }
 
+// Blocks that can read or write the same data for every minute. Unreadable sources count.
+// shortcut: a text match cannot prove correct use, replace it if blocks declare their time window.
+fn current_data_blocks(project: &Project, id: &str, blocks: &[crate::plan::Block]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter(|b| b.kind() != "transformer" || b.upstream_blocks.is_empty())
+        .filter(|b| {
+            !crate::studio::block_path(project, id, &b.uuid)
+                .and_then(|path| Ok(fs::read_to_string(path)?))
+                .is_ok_and(|code| code.contains("pipelark_scheduled_minute"))
+        })
+        .map(|b| b.uuid.clone())
+        .collect()
+}
+
 async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -> Result<Plan> {
     let now = (runs::now() / 60_000) as i64;
     ensure!(
@@ -240,6 +258,8 @@ async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -
         Some(sha) => sha.clone(),
         None => crate::plan::fingerprint(root, id, &blocks)?,
     };
+
+    let current_data_blocks = current_data_blocks(&revision.project, id, &blocks);
 
     // Read the queue before the evidence. A start that lands in between leaves a record.
     let mut schedule = read_schedule(project, runs, id).await?;
@@ -340,6 +360,7 @@ async fn inspect(project: &Project, runs: &Runs, id: &str, from: i64, to: i64) -
     Ok(Plan {
         revision,
         context,
+        current_data_blocks,
         slots: rows,
         queue,
         zone: schedule["zone"].take(),
@@ -383,6 +404,7 @@ struct Job {
     dir: PathBuf,
     batch: String,
     context: String,
+    revision: Option<String>,
     _lock: File,
 }
 
@@ -414,6 +436,12 @@ impl Job {
             return Ok(None);
         }
         let plan = inspect(&self.project, runs, id, minute, minute).await?;
+        ensure!(
+            plan.revision.sha == self.revision,
+            "Accepted Git revision changed from {} to {}. Preview the remaining minutes again",
+            self.revision.as_deref().unwrap_or("none"),
+            plan.revision.sha.as_deref().unwrap_or("none")
+        );
         ensure!(
             plan.context == self.context,
             "Schedule or pipeline changed after confirmation"
@@ -567,6 +595,11 @@ async fn plan_or_start(
             "Confirmation does not match the current plan. Preview again"
         );
         ensure!(
+            input.accept_current_data || plan.current_data_blocks.is_empty(),
+            "Blocks without pipelark_scheduled_minute can repeat current data: {}. Fix them, or set accept_current_data to true after review",
+            plan.current_data_blocks.join(", ")
+        );
+        ensure!(
             plan.queue["review_minute"].is_null(),
             "Review the held scheduled start first"
         );
@@ -575,6 +608,7 @@ async fn plan_or_start(
             batch: format!("backfill_{now}"),
             dir: directory()?,
             context: plan.context,
+            revision: plan.revision.sha.clone(),
             project,
             runs,
             id,
@@ -609,6 +643,7 @@ async fn plan_or_start(
         "from": input.from, "to": input.to, "zone": plan.zone,
         "history_since_ms": plan.history_since_ms,
         "review_minute": plan.queue["review_minute"],
+        "current_data_blocks": plan.current_data_blocks,
         "summary": {
             "gap": count("gap"), "unverified": count("unverified"),
             "pending": count("pending"), "recorded": count("recorded")

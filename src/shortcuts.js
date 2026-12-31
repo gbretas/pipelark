@@ -53,6 +53,7 @@ function setupShortcuts() {
   const letters = element('dl'), always = element('dl');
   details(letters, Object.fromEntries(Object.entries(keys).map(([key, [name]]) => [name, key.toUpperCase()])));
   details(always, {
+    'Search Studio':/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K',
     'Search pipelines':'/ (slash)',
     'Save changes':$('shortcut').textContent,
     'Move between blocks':'Arrow keys',
@@ -65,12 +66,27 @@ function setupShortcuts() {
   dialog.querySelector('h3').style.marginTop = '20px';
   document.body.append(dialog);
 
+  const open = () => { if (!dialog.open) dialog.showModal(); };
+  const help = element('button', 'ghost'), hint = element('kbd', '', '?');
+  help.id = 'shortcutHelp';
+  help.type = 'button';
+  help.title = 'Show keyboard shortcuts';
+  help.style.cssText = 'margin:2px 0 0; justify-content:flex-start; padding:0 10px; gap:10px';
+  help.setAttribute('aria-haspopup', 'dialog');
+  help.setAttribute('aria-controls', dialog.id);
+  help.setAttribute('aria-keyshortcuts', '?');
+  hint.style.cssText = 'width:17px; text-align:center';
+  hint.setAttribute('aria-hidden', 'true');
+  help.append(hint, 'Keyboard shortcuts');
+  help.onclick = open;
+  $('openSettings').after(help);
+
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     if (document.querySelector('dialog[open]') || event.target.closest('input, textarea, select, [contenteditable]')) return;
     if (event.key === '?') {
       event.preventDefault();
-      dialog.showModal();
+      open();
     } else if (enabled.checked && !event.shiftKey) {
       const shortcut = keys[event.key.toLowerCase()];
       if (!shortcut) return;
@@ -78,5 +94,5 @@ function setupShortcuts() {
       shortcut[1]();
     }
   });
-  return () => { if (!dialog.open) dialog.showModal(); };
+  return open;
 }

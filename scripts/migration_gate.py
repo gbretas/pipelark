@@ -58,12 +58,16 @@ def read_manifest(path):
     names, checks = list(hold), []
     for item in doc["pipelines"]:
         if (not isinstance(item, dict) or item.keys() != {"id", "checks"}
-                or not is_name(item["id"]) or not isinstance(item["checks"], list)
-                or not item["checks"] or not all(type(n) is int for n in item["checks"])):
+                or not is_name(item["id"]) or not isinstance(item["checks"], dict)
+                or not item["checks"]):
             raise GateError("invalid_manifest")
         names.append(item["id"])
-        checks += item["checks"]
-    # Each pipeline has one decision and each parity check proves one pipeline.
+        for numbers in item["checks"].values():
+            if (not isinstance(numbers, list) or not numbers
+                    or not all(type(n) is int for n in numbers)):
+                raise GateError("invalid_manifest")
+            checks += numbers
+    # Each pipeline has one decision and each parity check proves one block.
     if len(set(names)) != len(names) or len(set(checks)) != len(checks):
         raise GateError("invalid_manifest")
     return doc, sorted(checks)
@@ -82,8 +86,11 @@ def run_json(binary, *args):
 
 
 def review(item, row, issues, checks, binary, project):
-    pairs = [checks[n - 1] for n in item["checks"]]
+    blocks = {uuid: [checks[n - 1] for n in numbers] for uuid, numbers in item["checks"].items()}
+    pairs = [pair for group in blocks.values() for pair in group]
     states = {pair["status"] for pair in pairs}
+    # A failed comparison has no row counts.
+    empty = sum(pair["status"] != "error" and not pair["baseline"]["rows"] for pair in pairs)
     reasons = []
     exporters = None
     if row is None:
@@ -100,15 +107,21 @@ def review(item, row, issues, checks, binary, project):
         elif len(plan["steps"]) != row["executable_blocks"]:
             reasons.append("plan_changed")
         else:
-            exporters = sum(step["kind"] == "data_exporter" for step in plan["steps"])
+            declared = {step["uuid"] for step in plan["steps"] if step["kind"] == "data_exporter"}
+            exporters = len(declared)
+            if declared - blocks.keys():
+                reasons.append("exporter_not_covered")
+            if blocks.keys() - {step["uuid"] for step in plan["steps"]}:
+                reasons.append("block_not_in_plan")
     if "different" in states:
         reasons.append("parity_different")
     if "error" in states:
         reasons.append("parity_error")
-    elif not any(pair["baseline"]["rows"] for pair in pairs):
+    elif not all(any(pair["baseline"]["rows"] for pair in group) for group in blocks.values()):
         reasons.append("no_rows_compared")
     status = "error" if "error" in states else "blocked" if reasons else "ready"
-    return {"status": status, "pairs": len(pairs), "exporters": exporters, "reasons": reasons}
+    return {"status": status, "pairs": len(pairs), "empty_pairs": empty,
+            "exporters": exporters, "reasons": reasons}
 
 
 def gate(project, manifest, binary):
