@@ -96,7 +96,8 @@ def server(home, mode, *, restore=False, config=None):
                     execute = next(t for t in replies[2]['result']['tools'] if t['name'] == 'execute')
                     assert set(execute['inputSchema']['properties']['action']['enum']) == {
                         'runs.active', 'runs.history', 'runs.status', 'pipelines.list',
-                        'pipelines.plan', 'schedules.get', 'schedules.set'}
+                        'pipelines.plan', 'schedules.get', 'schedules.set',
+                        'blocks.impact', 'maintenance.get'}
                 result = replies[3]['result']
                 assert result.get('isError', False) == fail, (action, result)
                 return None if fail else json.loads(result['content'][0]['text'])
