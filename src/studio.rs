@@ -691,12 +691,6 @@ pub async fn serve(project: Project) -> Result<()> {
         crate::outbox::start(&project)?;
         crate::backfill::recover(&project).await?;
     }
-    #[cfg(unix)]
-    if role == "combined"
-        && let Some(store) = runs.schedule.clone()
-    {
-        tokio::spawn(store.watch(project.clone(), runs.clone()));
-    }
     let app = Router::new()
         .route(
             "/api/schedule/{id}",
@@ -749,7 +743,7 @@ pub async fn serve(project: Project) -> Result<()> {
     };
     let closing = runs.clone();
     let app = app
-        .with_state((project, runs))
+        .with_state((project.clone(), runs))
         .route_layer(middleware::from_fn_with_state(
             (token_policy.clone(), port),
             protect,
@@ -769,6 +763,13 @@ pub async fn serve(project: Project) -> Result<()> {
     };
     eprintln!("Pipe Studio ready at http://127.0.0.1:{port}");
     eprintln!("MCP Code Mode at http://127.0.0.1:{port}/mcp");
+    // Announce the bound port before recovery notices from the scheduler.
+    #[cfg(unix)]
+    if role == "combined"
+        && let Some(store) = closing.schedule.clone()
+    {
+        tokio::spawn(store.watch(project, closing.clone()));
+    }
     tokio::select! {
         result = async { axum::serve(listener, app).await } => result?,
         result = shutdown(&closing, drain_limit) => result?,
