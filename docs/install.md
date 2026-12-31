@@ -3,13 +3,13 @@
 ## Prebuilt binaries
 
 For Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon Macs, download
-the [Beta 13 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.13/install-binary.sh)
+the [Beta 14 installer](https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.14/install-binary.sh)
 and review it before running. It needs curl, tar and sha256sum or shasum.
 It checks the pinned SHA-256 and version, then replaces the executable
 in `~/.local/bin` or `PIPELARK_BIN_DIR`. No Rust build is required.
 
 ```sh
-curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.13/install-binary.sh
+curl -fsSLO https://github.com/gbretas/pipelark/releases/download/v0.1.0-beta.14/install-binary.sh
 sh install-binary.sh
 "$HOME/.local/bin/pipelark" --version
 "$HOME/.local/bin/pipelark" local
@@ -33,7 +33,7 @@ build from source on the target system.
 
 ## Upgrading to Beta 14
 
-These steps apply once you have a Beta 14 build. The commands above install Beta 13.
+Before replacing a running instance, complete the following steps.
 
 1. Let any [backfills](backfill.md) finish and record pending minutes. Pausing
    cancels both. Pause schedules, let active runs finish and reconcile uncertain

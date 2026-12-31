@@ -23,7 +23,7 @@ scheduled runs for review before later starts can proceed.
 [Webhooks](docs/webhooks.md) · [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) · [AWS Fargate](docs/ecs.md) ·
 [Coming from Mage](#coming-from-mage)
 
-> **Beta 13** · Start with the included demo or a disposable project.
+> **Beta 14** · Start with the included demo or a disposable project.
 > Native [schedules](docs/teams.md#manage-a-local-schedule) require one scheduler
 > per workspace. Starts wait up to 24 hours for a busy pipeline or worker,
 > then expire. Keep production schedules on their existing runner while
@@ -39,11 +39,10 @@ same reports with read access.
 - [Declare lineage](docs/lineage.md) · [Estimate costs](docs/costs.md) · [Diagnose regressions](docs/inspector.md)
 - [Compare exported partitions offline](docs/reconciliation.md#batch-parity) · [Resume from a checkpoint](docs/checkpoints.md) · [Pool SQL connections](docs/connections.md)
 
-## Coming in Beta 14
+## New in Beta 14
 
-The published binaries are still Beta 13 and do not include these features.
-To try them now, [build this source](#build-from-source) and confirm that
-`target/release/pipelark --version` prints `0.1.0-beta.14`.
+[Download Beta 14](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.14) or [build from source](#build-from-source).
+Check your installation with `pipelark --version`. It should print `pipelark 0.1.0-beta.14`.
 
 | When this happens | Beta 14 can | Know the limit |
 | --- | --- | --- |
@@ -242,14 +241,14 @@ before starting the first remote block. Beta 8 binaries lack this protection.
 
 ## Quickstart
 
-**[Download the Beta 13 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.13)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
+**[Download the Beta 14 binaries](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.14)** for Ubuntu 24.04 (x86-64 or ARM64) and Apple Silicon.
 The [binary installer](docs/install.md#prebuilt-binaries) verifies the archive before installing Pipe Studio, CLI and MCP. Bring Python and your block dependencies.
-Upgrading to Beta 13? Read the [upgrade and rollback notes](docs/install.md#upgrading-to-beta-13) before resuming schedules.
+Upgrading to Beta 14? Read the [upgrade and rollback notes](docs/install.md#upgrading-to-beta-14) before resuming schedules.
 See the [Ubuntu VM template](docs/deployment.md#ubuntu-vm-template) for a persistent deployment.
 
 ### Build from source
 
-Use this path for [Beta 14 features](#coming-in-beta-14). On macOS or Linux, you need Git, Rust 1.89 or later, a C compiler and Python 3.11.
+On macOS or Linux, you need Git, Rust 1.89 or later, a C compiler and Python 3.11.
 The native install works without uv, Mage or a database.
 
 ```sh

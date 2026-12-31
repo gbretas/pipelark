@@ -37,8 +37,20 @@ of public reports.
 5. Document unsupported Mage settings and the exact steps for reverting
    the candidate. Publish known limitations alongside the release.
 
-Evidence applies only to the commit it names. This page has no entries for
-Beta 11 to Beta 14, and earlier results do not cover them.
+### Beta 14 evidence
+
+For [625d9c2](https://github.com/gbretas/pipelark/commit/625d9c2698b082f957e35c2e0fe84b5a77644d4d),
+the [Linux workflow](https://github.com/gbretas/pipelark/actions/runs/52887316302)
+covers both Docker targets and synthetic workloads. The local debug build
+reported the same version through CLI, Studio and MCP and rejected a missing
+secret alias without returning the mapped value.
+
+All 20 [browser scenarios](../tests/stress_ui.mjs) passed with a disposable
+project, including success, failure, cancellation and history navigation.
+A separate two-revision check kept an unpublished edit on an unchanged block.
+The working tree stayed clean and the file-only origin stayed at the incoming
+commit. These checks do not verify live ECS, PostgreSQL identity TLS or
+production data parity.
 
 ## Production cutover per pipeline
 
