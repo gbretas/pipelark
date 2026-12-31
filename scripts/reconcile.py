@@ -7,9 +7,11 @@ from hashlib import blake2b
 import json
 import os
 import sqlite3
+import sys
 
 
 MAX_LINE = 8 * 1024 * 1024
+EXIT_CODES = {"match": 0, "different": 1, "error": 2}
 
 
 class InputError(Exception):
@@ -48,7 +50,14 @@ def fingerprint(value, salt):
     return blake2b(repr(value).encode(), key=salt, digest_size=32).digest()
 
 
-def load(db, side, path, keys, salt, allow_empty):
+def open_export(path, side):
+    try:
+        return open(path, "rb")
+    except OSError:
+        raise InputError("read_failed", side=side) from None
+
+
+def load(db, side, source, keys, salt, allow_empty):
     # NULL means absent. An empty blob marks a duplicate, regardless of order.
     insert = f"""
         INSERT INTO entries (id, {side}) VALUES (?, ?)
@@ -57,25 +66,24 @@ def load(db, side, path, keys, salt, allow_empty):
     """
     rows = nulls = 0
     try:
-        with open(path, "rb") as source:
-            while line := source.readline(MAX_LINE + 1):
-                rows += 1
-                if len(line) > MAX_LINE:
-                    raise InputError("line_too_long", side=side, line=rows)
-                try:
-                    row = json.loads(
-                        line.decode("utf-8"), object_pairs_hook=ordered_object,
-                        parse_float=decimal_number, parse_constant=reject_constant,
-                    )
-                    if not isinstance(row, dict):
-                        raise InputError("expected_object", side=side, line=rows)
-                    key = tuple(row.get(name) for name in keys)
-                    if any(v is None or isinstance(v, (dict, list)) for v in key):
-                        raise InputError("invalid_key", side=side, line=rows)
-                    nulls += sum(v is None for v in row.values())
-                    db.execute(insert, (fingerprint(key, salt), fingerprint(row, salt)))
-                except (ValueError, DecimalException, RecursionError):
-                    raise InputError("invalid_json", side=side, line=rows) from None
+        while line := source.readline(MAX_LINE + 1):
+            rows += 1
+            if len(line) > MAX_LINE:
+                raise InputError("line_too_long", side=side, line=rows)
+            try:
+                row = json.loads(
+                    line.decode("utf-8"), object_pairs_hook=ordered_object,
+                    parse_float=decimal_number, parse_constant=reject_constant,
+                )
+                if not isinstance(row, dict):
+                    raise InputError("expected_object", side=side, line=rows)
+                key = tuple(row.get(name) for name in keys)
+                if any(v is None or isinstance(v, (dict, list)) for v in key):
+                    raise InputError("invalid_key", side=side, line=rows)
+                nulls += sum(v is None for v in row.values())
+                db.execute(insert, (fingerprint(key, salt), fingerprint(row, salt)))
+            except (ValueError, DecimalException, RecursionError):
+                raise InputError("invalid_json", side=side, line=rows) from None
     except OSError:
         raise InputError("read_failed", side=side) from None
     if not rows and not allow_empty:
@@ -83,7 +91,7 @@ def load(db, side, path, keys, salt, allow_empty):
     return {"rows": rows, "null_fields": nulls}
 
 
-def compare(args):
+def compare(baseline_file, candidate_file, keys, allow_empty=False):
     salt = os.urandom(32)
     with closing(sqlite3.connect("")) as db:
         db.row_factory = sqlite3.Row
@@ -93,8 +101,8 @@ def compare(args):
                 id BLOB PRIMARY KEY, baseline BLOB, candidate BLOB
             ) WITHOUT ROWID
         """)
-        baseline = load(db, "baseline", args.baseline, args.key, salt, args.allow_empty)
-        candidate = load(db, "candidate", args.candidate, args.key, salt, args.allow_empty)
+        baseline = load(db, "baseline", baseline_file, keys, salt, allow_empty)
+        candidate = load(db, "candidate", candidate_file, keys, salt, allow_empty)
         counts = dict(db.execute("""
             SELECT count(*) FILTER (WHERE candidate IS NULL) AS missing_keys,
                    count(*) FILTER (WHERE baseline IS NULL) AS extra_keys,
@@ -120,14 +128,19 @@ def main():
         args = parser.parse_args()
         if "" in args.key or len(set(args.key)) != len(args.key):
             raise InputError("invalid_arguments")
-        report = compare(args)
+        with (
+            open_export(args.baseline, "baseline") as baseline,
+            open_export(args.candidate, "candidate") as candidate,
+        ):
+            report = compare(baseline, candidate, args.key, args.allow_empty)
     except InputError as error:
         report = error.report
     except (OSError, sqlite3.Error):
         report = {"status": "error", "error": "storage_failed"}
     print(json.dumps(report))
-    return {"match": 0, "different": 1, "error": 2}[report["status"]]
+    return EXIT_CODES[report["status"]]
 
 
-if __name__ == "__main__":
+# The CLI prepends this module to parity.py under python -c.
+if __name__ == "__main__" and sys.argv[0] != "-c":
     raise SystemExit(main())
