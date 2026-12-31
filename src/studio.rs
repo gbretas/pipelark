@@ -665,7 +665,10 @@ pub async fn serve(project: Project) -> Result<()> {
         crate::outbox::start(&project)?;
         eprintln!("Scheduler ready without HTTP");
         tokio::select! {
-            _ = store.watch(project, runs.clone()) => {},
+            _ = store.watch(project, runs.clone()) => {
+                runs.stop_active().await;
+                anyhow::bail!("Scheduler lost leadership. Review unconfirmed runs before retrying")
+            },
             result = shutdown(&runs, drain_limit) => result?,
         }
         return Ok(());

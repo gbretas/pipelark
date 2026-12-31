@@ -790,10 +790,14 @@ function compareRuns(groups, selected = current?.uuid) {
     }
   }
 
-  // Reuses the selected pipeline's status when the live list omits the shutdown flag.
-  function showDraining(value) {
+  // In split mode only this web process stops. The scheduler keeps its own runs.
+  function showDraining(value, rows = []) {
     const toggled = draining !== value, notice = $('overviewDraining');
-    const text = value ? 'Studio is shutting down and refuses new starts and source edits. Active runs have until the shutdown limit to finish. Stop a run only to cancel it.' : '';
+    const split = inventory?.role === 'web';
+    const text = !value ? '' : 'Studio is shutting down and refuses new starts and source edits until it restarts.' +
+      (rows.some(active) ? (split ? ' Runs this Studio started' : ' Active runs') + ' have until the shutdown limit to finish.' : '') +
+      (split ? ' The separate scheduler is not affected.' : '') +
+      (rows.some(r => r.can_stop) ? ' Stop a run only to cancel it.' : '');
     draining = value;
     if (notice.textContent !== text) notice.textContent = text;
     return toggled;
@@ -803,7 +807,7 @@ function compareRuns(groups, selected = current?.uuid) {
     clearTimeout(nextPoll);
     const id = ++request;
     try {
-      const {runs: snapshot, now_ms, stall_seconds, draining: closing} = await api('/api/runs/active');
+      const {runs: snapshot, now_ms, stall_seconds, draining: closing = false} = await api('/api/runs/active');
       if (request !== id || !dialog.open) return;
       const keys = new Set(snapshot.map(key));
       let removed = false, alerts = 0;
@@ -830,7 +834,7 @@ function compareRuns(groups, selected = current?.uuid) {
       const before = liveAt;
       liveAt = now_ms;
       const reconnected = !before && leaving.size > 0;
-      const toggled = showDraining(closing ?? (online && !!run?.draining));
+      const toggled = showDraining(closing, snapshot);
       const confirmed = runs.some(e => e.timestamp_ms >= before && unresolved(e));
       if ((added || removed || confirmed || toggled) && loaded) render();
       if ((removed || reconnected) && nextHistory !== Infinity) load();

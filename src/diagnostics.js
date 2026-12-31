@@ -133,6 +133,41 @@ function preflightDiagnostic(queue) {
   return section;
 }
 
+// Takes the schedule queue. Returns a node, or null when no scheduled start was rejected.
+// A rejected start left the queue. Matches known reasons, but never displays the received text.
+function rejectionDiagnostic(queue) {
+  const minute = queue?.last_rejected;
+  if (!Number.isFinite(minute)) return null;
+  // UTC, like the queue and the Backfill form.
+  const utc = value => new Date(value * 60000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  const accepted = Number.isFinite(queue.last_accepted) ? queue.last_accepted : null;
+  const reason = queue.last_rejection_reason;
+  const logs = 'Find “Schedule rejected” in the service log of the scheduler.';
+  if (!reason) {
+    return accepted > minute
+      ? element('span', '', 'Last skipped start: ' + utc(minute) + '. A later start was accepted.')
+      : element('span', 'warning', 'Last skipped start: ' + utc(minute) + '. No reason is recorded. ' + logs);
+  }
+  const [, cause, step, recorded] = [
+    ['Pipeline missing', 'The pipeline was renamed or removed, or its plan or schedule parameters are invalid in the source used by the scheduler.',
+      'Check that the pipeline still exists under this ID, then correct its plan or schedule parameters. With Git sync, confirm that the scheduler accepted the corrected commit.'],
+    ['Runs are disabled', 'The scheduler runs with PIPELARK_DISABLE_RUNS=1, so it refuses every start.',
+      'If this controller should run pipelines, set PIPELARK_DISABLE_RUNS=0 for the scheduler and restart it.'],
+    ['Cannot share live progress', 'The scheduler could not write run progress next to the schedule file.',
+      'On the scheduler host, check that the folder of the schedule file is mounted, has free space and is writable by the service account.', true]
+  ].find(([text]) => reason.includes(text)) ?? [, 'The scheduler refused the start for another reason.', logs];
+  const section = element('section');
+  section.append(
+    element('p', 'warning', 'The start scheduled for ' + utc(minute) + ' was skipped before any block ran. It will not be retried, and later starts can be skipped too.'),
+    ...diagnosisLists([cause], [
+      step,
+      recorded ? 'Backfill lists this minute as recorded and cannot start it. Check the destination, then recover its data with a manual run.'
+        : 'After the fix, preview Backfill ' + (accepted !== null && accepted < minute ? 'from ' + utc(accepted) + ' ' : '') + 'through ' + utc(minute) + ' or later to find skipped starts.'
+    ]),
+    element('small', '', 'This notice clears after a scheduled start is accepted or the schedule is saved.'));
+  return section;
+}
+
 // Matches known runtime messages, but never displays them or run variables.
 function diagnoseBlock(block) {
   const uuid = block.uuid, language = block.language || 'python';

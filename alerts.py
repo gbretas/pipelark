@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.headerregistry import Address
 from email.message import EmailMessage
-from email.utils import formatdate
+from email.utils import formatdate, make_msgid
 from http.client import HTTPSConnection
 import json
 import os
@@ -23,6 +23,11 @@ NOT_STARTED = {
     "preflight": (
         "scheduled run waiting",
         "Preflight check failed before start. Review the schedule queue in Pipe Studio.",
+    ),
+    "rejected": (
+        "scheduled run rejected",
+        "Nothing started and this minute will not retry. Later minutes may be skipped too."
+        " Fix the last rejection in the schedule queue, then preview a backfill in Pipe Studio.",
     ),
     "expired": (
         "schedule needs review",
@@ -53,7 +58,7 @@ def secret(name):
     return value
 
 
-def send_email(config, subject, body):
+def send_email(config, subject, body, alert_id):
     if config.keys() != {"host", "port", "tls", "user", "from", "to"}:
         raise ValueError
     host, port, tls, user = (config[key] for key in ("host", "port", "tls", "user"))
@@ -73,6 +78,9 @@ def send_email(config, subject, body):
             raise ValueError
         message[key.title()] = address
     message["Date"] = formatdate(usegmt=True)
+    # Some mail hosts refuse messages without an ID, and not every relay adds one.
+    domain = message["From"].addresses[0].domain
+    message["Message-ID"] = f"<{alert_id}@{domain}>" if alert_id else make_msgid(domain=domain)
     message["Subject"] = subject
     message.set_content(body)
 
@@ -93,7 +101,7 @@ def send_email(config, subject, body):
         client.send_message(message, from_addr=config["from"], to_addrs=[config["to"]])
 
 
-def send_sms(config, _subject, body):
+def send_sms(config, _subject, body, _alert_id):
     if config.keys() != {"account_sid", "from", "to"}:
         raise ValueError
     sid = config["account_sid"]
@@ -129,6 +137,9 @@ def deliver(event):
     pipeline, partition, block = event["pipeline"], event["partition"], event.get("block")
     if not re.fullmatch(r"[\w-]+", pipeline) or not re.fullmatch(r"[\w-]+", partition):
         raise ValueError
+    alert_id = event.get("id")
+    if alert_id is not None and not re.fullmatch(r"[\w-]+", alert_id, re.ASCII):
+        raise ValueError
     label, next_step = NOT_STARTED.get(state, (state, None))
     subject = f"Pipelark {label} - {pipeline}"
     body = subject
@@ -156,7 +167,7 @@ def deliver(event):
         jobs = {}
         for name, send, code in (("smtp", send_email, 1), ("sms", send_sms, 2)):
             if config.get(name) is not None:
-                jobs[pool.submit(send, config[name], subject, body)] = code
+                jobs[pool.submit(send, config[name], subject, body, alert_id)] = code
         for job, code in jobs.items():
             if job.exception() is not None:
                 failures |= code

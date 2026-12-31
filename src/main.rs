@@ -791,9 +791,9 @@ fn main() -> Result<()> {
     }
     let runtime = tokio::runtime::Runtime::new()?;
     let result = runtime.block_on(run_cli(args));
-    if FORCED_SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
-        runtime.shutdown_timeout(std::time::Duration::from_millis(500));
-    }
+    // Remaining tasks cannot rely on async history I/O once teardown starts.
+    FORCED_SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
+    runtime.shutdown_timeout(std::time::Duration::from_millis(500));
     result
 }
 

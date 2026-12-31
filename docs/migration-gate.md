@@ -14,11 +14,37 @@ with a clean environment, so Git sync, database settings and inherited
 credentials do not reach them. It needs Python 3.11 or later. Set
 `PIPELARK_PYTHON` if `python3` is an older version.
 
+## Collect exports without duplicate jobs
+
+Mage stays the only scheduler and the only production writer. Each partition
+needs one extra run, on Pipelark, into an isolated destination.
+
+1. Choose a closed partition that a scheduled Mage run already delivered.
+   Export its committed rows as the Mage side. Do not trigger, retry or
+   backfill Mage to create a baseline.
+2. Confirm that the inputs for that partition have not changed since the Mage
+   run, or use a snapshot. Otherwise a difference proves nothing.
+3. Never start Mage on the project copy. It loads `triggers.yaml` and can
+   start every active trigger a second time.
+4. Point every write in the copy at an isolated destination, including audit
+   tables, callbacks and notifications. Use credentials that cannot write
+   to production.
+5. With the owner's approval to execute blocks, run the pipeline once by hand.
+   Set the same time window explicitly and do not create a schedule for it.
+
+   ```sh
+   pipelark pipelines run daily_sales --cwd /private/mage-copy
+   ```
+
+6. Export the isolated rows as the Pipelark side. To repeat a run, clear the
+   isolated destination first, or appended rows appear as duplicates.
+
 ## Run the gate
 
 1. Copy the Mage project to a trusted local directory. Keep its schedules on Mage.
-2. Prepare the exports and the [parity manifest](reconciliation.md#batch-parity)
-   in a private directory outside the project and any Git checkout.
+2. [Collect both exports](#collect-exports-without-duplicate-jobs) and write the
+   [parity manifest](reconciliation.md#batch-parity) in a private directory
+   outside the project and any Git checkout.
 3. Save the gate manifest in that same directory. In `checks`, map each block
    ID to its parity checks by one-based position, using each check once.
    Include every `data_exporter` in the plan. Add other blocks that write.
@@ -49,7 +75,7 @@ checks use the same binary that runs the gate. Pass `--pipelark` to use another.
 
 | Exit | Status | Action |
 | --- | --- | --- |
-| 0 | `ready` | Continue with the [cutover checks](reconciliation.md#cutover-and-rollback). |
+| 0 | `ready` | Continue with the [cutover checks](reconciliation.md#cutover-and-rollback), then [switch one schedule](#switch-one-schedule-without-overlap). |
 | 1 | `blocked` | Hold the switch and resolve the reasons below. |
 | 2 | `error` | Fix the input. At least one check could not complete. |
 
@@ -109,6 +135,37 @@ checked. This entry has one gap, at step 4:
    Otherwise, export both sides for that block and append the pair to the parity manifest.
    Appending keeps existing check positions unchanged.
 4. Map the block to its check positions in `checks` and run the gate again.
+
+## Switch one schedule without overlap
+
+A `ready` report does not authorize this step. Get approval for the pipeline
+and its time window first. Mage details below were checked in the source of
+0.9.78 and 0.9.81. Confirm them on your version.
+
+1. Save the [Pipelark schedule](teams.md#manage-a-local-schedule) **paused**, with
+   the same times and time zone. A schedule first saved as active includes the
+   current minute, which Mage may also have started. Resuming a paused one takes
+   effect from the next minute.
+2. Pause the Mage trigger. If the pipeline has a `triggers.yaml`, also set
+   `status: inactive` in the branch that Mage deploys or syncs. Mage copies that
+   file over the trigger state, so a later sync can turn it on again. Disable API
+   and event triggers and any external caller too.
+3. Wait for running Mage runs to finish and cancel the queued ones. Pausing
+   stops neither. Queued runs start when the trigger is enabled again.
+4. Record the last partition committed at the destination.
+5. Resume the Pipelark schedule before the next partition is due. Minutes that
+   passed while it was paused are not queued.
+
+**Check Mage deliveries before any backfill.** Pipelark history does not include
+Mage runs. A [backfill preview](backfill.md) can show a minute that Mage delivered
+as `gap`, which is selected by default. Pass only `minutes` that you confirmed are
+missing at the destination.
+
+To roll back, pause the Pipelark schedule, drain its active run and reconcile
+the destination. Check for queued Mage runs, then enable the trigger in Mage
+with **create initial pipeline run** off. Restoring an old `triggers.yaml` instead
+keeps its earlier `last_enabled_at`, so Mage can run the current interval again
+even if Pipelark already delivered it.
 
 ## Limits
 

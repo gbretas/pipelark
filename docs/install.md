@@ -40,14 +40,24 @@ These steps apply once you have a Beta 14 build. The commands above install Beta
    writes. Back up the project revision, history and the entire schedule
    directory, including hidden files. Keep the prior binaries or images available.
    A source update [keeps the previous binary](#install-or-update).
-2. Leave `PIPELARK_QUALITY` unset while replacing binaries. Upgrade remote
-   workers first, then every controller and scheduler. Confirm the versions.
-3. To enable [quality rules](quality.md), keep schedules paused and set the
+   **Beta 13 does not wait for active runs when it stops.** First check that
+   `pipelark studio runs.active` lists no run as `running` or `stopping`, and
+   reconcile any run shown as `unknown`.
+2. Prepare the host for the new [shutdown wait](deployment.md#stop-without-interrupting-a-run).
+   An existing systemd unit needs `KillMode=mixed` and `systemctl daemon-reload`.
+   Without it, a stop still ends the workers at once. For PostgreSQL history,
+   [add the two indexes](history.md#index-an-existing-postgresql-history).
+   Beta 13 works with both changes.
+3. Leave `PIPELARK_QUALITY` unset while replacing binaries. Upgrade remote
+   workers first, then every controller and scheduler. With
+   [standby schedulers](scheduler-ha.md), stop the standbys before the leader.
+   Confirm the versions.
+4. To enable [quality rules](quality.md), keep schedules paused and set the
    same JSON on every controller, scheduler and remote worker, then restart
    them. Key order and internal whitespace must match. To run without rules,
    leave the variable unset on both sides, not empty. For ECS, follow the
    [deployment guide](ecs.md).
-4. Test a disposable remote job before resuming schedules or starting a backfill.
+5. Test a disposable remote job before resuming schedules or starting a backfill.
 
 A remote run stops before its first block if only one side has rules or the
 maps differ. This includes a worker with rules and a controller without them.
@@ -58,16 +68,23 @@ minutes still open.
 
 Do not rely on this check to coordinate a rollout. It compares the maps but does
 not validate them. An invalid map that matches on both sides, or a connection
-lost after the check, can still use up the minute. Repeat steps 1, 3 and 4 when
+lost after the check, can still use up the minute. Repeat steps 1, 4 and 5 when
 changing rules. After resuming, preview a [backfill](backfill.md) for the
 minutes missed during the pause.
 
 To roll back:
 
 1. Record pending minutes, pause schedules, drain runs and backfills, and
-   reconcile uncertain writes. Confirm the saved queues no longer contain
-   `preflight_error`, `coverage_gap` or `retry_at` before switching back. Beta 13 rejects
-   those fields. Use Beta 14 to pause affected schedules before rollback.
+   reconcile uncertain writes. Beta 13 does not start if the schedule file
+   contains fields added in Beta 14. Pausing in Beta 14 clears them. Check the
+   file before switching back. This command must print nothing:
+
+   ```sh
+   grep -nE '"(preflight_error|last_rejection_reason|retry_at|coverage_gap)":' "$PIPELARK_SCHEDULE_FILE"
+   ```
+
+   If it prints a line, pause that schedule again in Beta 14, even if it is
+   already paused.
 2. If you use [alerts](alerts.md), keep Beta 14 running until the delivery queue
    is empty. Beta 13 cannot send the scheduling and backfill notices added in
    Beta 14. It spends their five attempts and leaves them in the queue, where
@@ -82,8 +99,10 @@ To roll back:
 4. Remove `PIPELARK_QUALITY` from both sides, then restore controllers before
    workers. Beta 13 ignores these rules, so keep schedules that depend on them
    paused. It also stops writing the [audit trail](audit.md).
-5. Keep the `.pipelark-backfill-*` files. Beta 13 does not read them, but
-   Beta 14 needs them to avoid repeating minutes after a later upgrade.
+5. Keep the current schedule directory. Restoring the copy from before the
+   upgrade can repeat minutes that already ran. Leave the `.pipelark-backfill-*`
+   files in place. Beta 13 does not read them, but Beta 14 needs them to avoid
+   repeating minutes after a later upgrade.
 6. Do not resume [checkpoints with Parquet outputs](checkpoints.md) on Beta 13.
    It rejects them. Verify the destination, then resume a single scheduler.
 

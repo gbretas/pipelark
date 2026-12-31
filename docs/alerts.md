@@ -14,19 +14,35 @@ and logs.
 | `stalled` | No block progress was reported for the configured interval. A long block can still be healthy. Check the worker before stopping it. |
 | `unknown` | Studio shows this in the dashboard when a controller disconnects. Check the worker and destination before retrying. |
 | `preflight` | A scheduled run is waiting because a check failed before start. Review `preflight_error` in the [schedule queue](teams.md). One notice per incident. |
+| `rejected` | A scheduled minute was refused at admission and skipped. Nothing started. One notice per incident. See below. |
 | `expired` | A scheduled run waited 24 hours and left the queue without starting. See below. |
 | `backfill_stopped` | A backfill stopped before confirming its next run. Check the batch reason under **Backfill** before starting the remaining minutes. |
 | `held` | Scheduled starts for the pipeline are on hold until someone reviews the last scheduled run. See below. |
 
-`preflight`, `expired` and `backfill_stopped` have no run to open, so their
+`preflight`, `rejected`, `expired` and `backfill_stopped` have no run to open, so their
 partition is `not_started`. For `held` it is `unconfirmed`, because the run may
-have started. These four never include the error, host or scheduled minutes.
+have started. These five never include the error, host or scheduled minutes.
 
 The controller sends one stall warning per block and a separate alert if
 the run fails. A disconnected controller cannot send its own warning.
 An alert does not cancel or retry a run. These destinations apply across
 the workspace, independently of [team notifications](teams.md#route-run-notifications).
 Choose recipients authorized to see identifiers from every pipeline.
+
+### Rejected scheduled runs
+
+A rejection happens before any block runs, for example when the pipeline was
+renamed or its plan became invalid. Unlike `preflight`, the minute leaves the
+queue and is not retried. The schedule stays enabled, so later minutes can be
+skipped too. They send no further notice until a scheduled start is accepted, or
+the schedule is paused or changed.
+
+1. Read `queue.last_rejection_reason` and `queue.last_rejected` in
+   `schedules.get`, or the last rejection under **Schedule** in Pipe Studio.
+2. Fix the pipeline or controller setting. Pause the schedule if the fix will
+   take time.
+3. Preview a [backfill](backfill.md) from the first missed minute. Rejected
+   minutes do not start on their own.
 
 ### Expired scheduled runs
 
@@ -73,8 +89,8 @@ remote stop that ends as failed uses the failure path instead.
 Before rolling back to a build without this setting, drain pending
 cancellation notices and remove the `notify_cancelled` key from the file.
 Older controllers reject unknown keys, even when the value is false.
-Drain `preflight`, `expired`, `backfill_stopped` and `held` notices too. Beta 13
-cannot deliver them and marks them exhausted after five attempts.
+Drain `preflight`, `rejected`, `expired`, `backfill_stopped` and `held` notices
+too. Beta 13 cannot deliver them and marks them exhausted after five attempts.
 
 During migration, compare each Mage callback with the actual action you
 need. These notices do not run callback code, capture custom snapshots
@@ -170,7 +186,9 @@ attempt started. A confirmed success removes that channel from retries.
 The first attempt sends email and SMS together. If neither is confirmed,
 later attempts send and record each channel separately, so a slow SMTP host
 cannot keep repeating an SMS that Twilio accepted. That first SMS can still
-arrive twice. The controller log names the channel that failed.
+arrive twice. Automatic email retries keep the same `Message-ID`, so some mail
+systems hide the duplicate. A manual **Retry** uses a new one. The controller
+log names the channel that failed.
 If a controller dies after sending but before recording the result, a
 recipient may receive a duplicate. A timeout also leaves delivery uncertain.
 Check the partition before taking action. Changing channel settings blocks

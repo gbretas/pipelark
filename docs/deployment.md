@@ -95,8 +95,11 @@ export PIPELARK_IMAGE="ghcr.io/gbretas/pipelark:$(git rev-parse HEAD)"
 docker compose up -d --no-build --pull always
 ```
 
-This overrides the local pull policy and skips compilation. To roll back,
-set `PIPELARK_IMAGE` to the previous published tag and repeat the Compose
+This overrides the local pull policy and skips compilation. It also stops the
+running controller, so [check active runs first](#before-replacing-the-container).
+To roll back, complete the [rollback steps](install.md#upgrading-to-beta-14)
+first. Beta 13 does not start while the schedule file contains Beta 14 fields.
+Then set `PIPELARK_IMAGE` to the previous published tag and repeat the Compose
 command. An image digest (`ghcr.io/gbretas/pipelark@sha256:…`) also works.
 Unset `PIPELARK_IMAGE` before returning to local builds.
 
@@ -130,22 +133,25 @@ Set the limit to cover your longest run, and give the service manager at least
 
 | Manager | Setting |
 | --- | --- |
-| Docker Compose | `stop_grace_period` in a private override (20s in the supplied file) |
+| Docker Compose | `PIPELARK_STOP_GRACE_PERIOD` in `.env` (default `20s`) |
+| `docker run` | `--stop-timeout 20` or more. Docker's 10s default leaves no margin over the default limit |
 | systemd | `TimeoutStopSec` and `KillMode=mixed` |
 | Amazon ECS | `stopTimeout` (default 30s, maximum 120s on Fargate) |
 
 With systemd, the default `KillMode=control-group` also signals the Python
 workers, which ends their runs at once. `mixed` signals only the controller.
 
-For example, to allow two minutes in a private Compose override:
+To allow two minutes with the supplied Compose file, set both values in `.env`.
+The grace period needs a unit. Raising only the first one has no effect past
+20 seconds, because Docker kills the controller then.
 
-```yaml
-services:
-  pipelark:
-    stop_grace_period: 130s
-    environment:
-      PIPELARK_DRAIN_SECONDS: "120"
+```sh
+PIPELARK_DRAIN_SECONDS=120
+PIPELARK_STOP_GRACE_PERIOD=130s
 ```
+
+The [pool Compose file](../deploy/pool.compose.yaml) does not read these
+settings. Set `stop_grace_period: 20s` or more on its controller in an override.
 
 Queued minutes stay in the schedule file and start after the restart, within
 the normal [queue limits](teams.md#queue-limits-and-recovery). A backfill closes
@@ -155,6 +161,25 @@ At the limit, the log lists the runs still in progress and the controller exits.
 Their workers stop and their writes may be partial. An interrupted scheduled
 minute stays on hold for review and is never repeated automatically. Check the
 destination before releasing it. `SIGKILL` and host loss skip this wait.
+
+### Before replacing the container
+
+Both limits are fixed when a container is created. `docker compose up -d` stops
+the old container with its **old** limits, and `docker compose restart` does not
+apply changes from `.env`. Containers from Beta 13 do not wait for runs at all.
+
+1. Check that `docker compose exec pipelark pipelark studio runs.active` lists
+   no run as `running` or `stopping`. With team access, check Studio instead.
+2. Run `docker compose up -d`, with the image options you normally use. Studio
+   is unavailable from the end of the old container until the new one is ready.
+3. Confirm the new limit in seconds:
+
+   ```sh
+   docker inspect --format '{{.Config.StopTimeout}}' "$(docker compose ps -q pipelark)"
+   ```
+
+To end a long wait early, run `docker compose kill -s SIGTERM pipelark` from
+another terminal. As a second signal, it interrupts the active runs.
 
 ## Optional Git sync
 

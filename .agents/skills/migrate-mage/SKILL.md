@@ -117,14 +117,27 @@ In compatibility mode, native Mage actions and Pipelark runs have
 different execution histories. The embedded Mage scheduler starts disabled.
 Keep unsupported workloads on their existing runner.
 
+## Prove parity without duplicate jobs
+
+Follow the [migration gate](../../../docs/migration-gate.md#collect-exports-without-duplicate-jobs).
+Take the Mage side from a scheduled run that already finished. Never trigger,
+retry or backfill Mage for a baseline, and never start Mage on the project copy.
+Running the candidate executes blocks. Ask for approval first, confirm that every
+write goes to an isolated destination, then run it once without a schedule.
+Run `pipelark migration-gate` on the finished exports and report its status,
+reasons and `empty_pairs`. Treat `ready` as evidence, not as approval to switch.
+
 ## Cut over and roll back
 
 Report the source and target revision, pipeline groups, credential references
 by provider, unresolved dependencies, validation performed and rollback
 owner. Stop before external writes or schedule changes outside the request.
-For an approved cutover, move one workload at a time. Drain its current
-runner, record the last successful input watermark, then enable a single
-replacement trigger. An external scheduler can invoke `pipelark run PROJECT UUID`.
+For an approved cutover, move one workload at a time. Follow the
+[switch order](../../../docs/migration-gate.md#switch-one-schedule-without-overlap):
+save the replacement paused, pause the source in both Mage and `triggers.yaml`,
+drain its running and queued runs, record the last successful input watermark,
+then enable a single replacement trigger. Before a Pipelark backfill, check each
+minute at the destination. Mage deliveries can appear as gaps. An external scheduler can invoke `pipelark run PROJECT UUID`.
 Reconcile outputs before moving the next workload. For JSONL exports,
 use the [offline comparison](../../../docs/reconciliation.md) with the
 agreed business key. Stop on a difference, invalid input or unexpected
@@ -132,6 +145,7 @@ empty result. Check the committed watermark and other side effects separately. N
 without checking idempotency.
 
 If the replacement fails, stop its trigger, reconcile partial writes and
-restore the original trigger at the recorded watermark. Keep the original
+restore the original trigger at the recorded watermark. Check for queued Mage
+runs first. Enabling the trigger releases them. Keep the original
 project, secret backends and history intact. Document anything that could
 not be verified.

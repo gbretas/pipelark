@@ -93,7 +93,7 @@ jobs:
           PIPELARK_BIN: ${{ github.workspace }}/target/debug/pipelark
         run: |
           python=$(uv run --no-project --python 3.11 python -c "import sys; print(sys.executable)")
-          for suite in worker_loss alerts calendar delivery reconciliation history_loss operations usage offline_restore recovery_role sql native workspaces data git publish migration; do
+          for suite in worker_loss shutdown claim_outage alerts calendar delivery reconciliation history_loss operations usage offline_restore recovery_role sql native workspaces data git publish migration; do
             echo "::group::stress_$suite"
             "$python" -B -S "tests/stress_$suite.py"
             echo "::endgroup::"

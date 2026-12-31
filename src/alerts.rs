@@ -204,6 +204,12 @@ pub fn preflight(p: &Project, id: &str) {
     send(p, id, "not_started", "preflight", None, false);
 }
 
+/// Queues a notice that a scheduled minute was refused at admission and skipped.
+/// Callers deduplicate per incident. Returns true once the notice is queued.
+pub fn rejected(p: &Project, id: &str) -> bool {
+    send(p, id, "not_started", "rejected", None, false)
+}
+
 /// Queues a notice that scheduled minutes left the queue without starting.
 /// Call after saving the schedule state. Repeats per pipeline are limited here.
 pub fn expired(p: &Project, id: &str) {
@@ -261,6 +267,8 @@ pub async fn deliver(p: &Project, item: &crate::outbox::Alert) -> u8 {
         config.sms = None;
     }
     let mut payload = item.event.clone();
+    // Stable across automatic retries, so mail systems can recognize a duplicate.
+    payload["id"] = json!(item.id);
     payload["config"] =
         json!({"smtp":config.smtp, "sms":config.sms, "stall_seconds":config.stall_seconds});
     let mut cmd = tokio::process::Command::new(&p.python);

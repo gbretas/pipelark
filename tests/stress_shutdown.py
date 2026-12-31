@@ -19,11 +19,20 @@ STOP = 2  # Seconds Studio may add to stop a run it no longer waits for.
 
 # Stands in for PostgreSQL history. Recording the interruption then needs a live async runtime,
 # which local history does not, so an exit that records too late hangs here as it would in production.
+# With `stall`, the server never answers the interruption. The client leaves without recording it when
+# Studio does, or after 30s, well past the 7s Studio allows a history query.
 PSQL = '''#!{python} -IS
-import json, os, sys
+import json, os, sys, time
 values = dict(value.split('=', 1) for flag, value in zip(sys.argv, sys.argv[1:]) if flag == '-v')
 sql = sys.stdin.read()
 if sql.startswith('INSERT INTO public.pipelark_events'):
+    if {stall} and json.loads(values['event'])['state'] == 'cancelled':
+        with open({events!r} + '.stalled', 'a') as out:
+            print(values['event'], file=out)
+        studio, end = os.getppid(), time.monotonic() + 30
+        while os.getppid() == studio and time.monotonic() < end:
+            time.sleep(.05)
+        sys.exit(2)
     with open({events!r}, 'a') as out:
         print(values['event'], file=out)
     sys.exit()
@@ -40,15 +49,16 @@ def exercise(cut, base):
     state, temp, tools = base / 'state', base / 'tmp', base / 'bin'
     for folder in (state, temp, tools):
         folder.mkdir(mode=0o700)
+    stall = cut == 'slow history'
     sink, gate, project, schedule = base / 'effects', base / 'gate', base / 'project', state / 'schedule.json'
     # A clean environment, so no executor, alert or credential setting is inherited.
     env = dict(PATH=os.defpath, HOME=str(base), TMPDIR=str(temp), TZ='UTC', PIPELARK_PYTHON=sys.executable,
                PIPELARK_STATE_DIR=str(state / 'history'), PIPELARK_SCHEDULE_FILE=str(schedule),
                PIPELARK_BIND='127.0.0.1:0', PIPELARK_MAX_RUNS='2', PIPELARK_ROLE='combined',
-               PIPELARK_DRAIN_SECONDS=str(LIMIT if cut == 'limit' else 30))
+               PIPELARK_DRAIN_SECONDS=str(LIMIT if cut == 'limit' or stall else 30))
     if cut:
         psql = tools / 'psql'
-        psql.write_text(PSQL.format(python=sys.executable, events=str(base / 'events')))
+        psql.write_text(PSQL.format(python=sys.executable, events=str(base / 'events'), stall=stall))
         psql.chmod(0o700)
         env.update(PATH=f'{tools}:{os.defpath}', PIPELARK_PG_SERVICE='synthetic')
     subprocess.run([BIN, 'init', project], env=env, check=True, capture_output=True, timeout=10)
@@ -126,9 +136,12 @@ def exercise(cut, base):
         # Ctrl+C reaches the whole foreground process group, not only Studio.
         os.killpg(studio.pid, signal.SIGINT)
 
+    # An interruption that history never confirmed must still hold the minute for review.
+    interrupted = [(ACTIVE, outcome, first) for outcome in (('running',) if stall else ('running', 'cancelled'))]
+
     def held_once():
         assert steps() == [(first, 'first')], 'Late or repeated effect: ' + str(effects())
-        assert history() == [(ACTIVE, outcome, first) for outcome in ('running', 'cancelled')], history()
+        assert history() == interrupted, history()
         q = queue(ACTIVE)
         assert (q['last_uncertain'], q['pending']) == (first, [held]), q
 
@@ -139,6 +152,7 @@ def exercise(cut, base):
         if cut:
             interrupt()
             signalled, allowed = time.monotonic(), LIMIT + STOP
+            least = LIMIT + STOP if stall else LIMIT if cut == 'limit' else 0
             if cut == 'second signal':
                 time.sleep(1)
                 assert studio.poll() is None, f'The first SIGINT ended Studio with {studio.returncode}'
@@ -151,7 +165,13 @@ def exercise(cut, base):
                 raise AssertionError(f'{cut}: Studio still running {allowed + 3}s after the signal') from None
             took = time.monotonic() - signalled
             assert studio.returncode == 0, f'Expected a clean exit, got {studio.returncode}'
-            assert cut != 'limit' or took >= LIMIT, f'Studio left after {took:.1f}s, before its limit'
+            assert took >= least, f'Studio left after {took:.1f}s, before its {least}s limit'
+            if stall:
+                # Proves the forced exit ran, and that the operator is told which run to check.
+                log = (base / 'studio-0.log').read_text()
+                assert f'Stop unconfirmed. Runs in progress: {ACTIVE}.' in log, 'The stop was reported as confirmed'
+                attempts = (base / 'events.stalled').read_text().splitlines()
+                assert len(attempts) == 1, f'Expected one attempt to record the interruption, got {len(attempts)}'
             wait(lambda: not alive(block), 'the block process to stop', 2)
             # From here a surviving or repeated block would reach its last effect.
             gate.touch()
@@ -170,7 +190,7 @@ def exercise(cut, base):
             assert status == 204, (status, body)
             wait(lambda: settled(ACTIVE, held), 'the next minute after the review')
             assert steps() == [(first, 'first'), (held, 'first'), (held, 'last')], effects()
-            assert history()[2:] == delivered(ACTIVE, held), history()
+            assert history() == interrupted + delivered(ACTIVE, held), history()
             return f'{cut}: stopped in {took:.1f}s, held for review, never repeated, next minute delivered once'
 
         time.sleep(max(0, due - 1 - time.time()))
@@ -243,6 +263,6 @@ if __name__ == '__main__':
         raise SystemExit(f'Build first or set PIPELARK_BIN. Missing {BIN}')
     began = time.monotonic()
     with ThreadPoolExecutor() as pool:
-        for line in pool.map(scenario, (None, 'limit', 'second signal')):
+        for line in pool.map(scenario, (None, 'limit', 'second signal', 'slow history')):
             print('PASS', line)
     print(f'Finished in {time.monotonic() - began:.1f}s')

@@ -2894,7 +2894,8 @@ async function loadSchedule(p, refresh = false) {
       const issue = preflightDiagnostic(queue);
       if (issue) line.append(issue);
       if (queue.retry_at != null && count && queue.last_uncertain == null) queueAction('Check now', {check_now:true});
-      if (queue.last_rejected != null) line.append(element('span', 'warning', 'Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString()));
+      const rejected = rejectionDiagnostic(queue);
+      if (rejected) line.append(rejected);
     }
     $('scheduleEdit').hidden = $('ackSchedule').hidden = recovering();
     if (recovering() && schedule.enabled && review == null) {

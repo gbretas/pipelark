@@ -10,6 +10,15 @@ of public reports.
 1. Build from a clean checkout and verify the CLI, Studio and MCP report the
    expected version. Check the lockfiles, Conventional Commits and CI for
    that commit. Document optional SDKs separately from native prerequisites.
+   - Use the run on `main`. Squash merging creates a new commit, so a passing
+     pull request does not cover it.
+   - A push to `main` that changes only `docs/` or Markdown skips CI. Merge
+     documentation before or with the last code change, so the candidate has
+     its own run.
+   - CI runs only the scripts listed in [ci.yml](../.github/workflows/ci.yml).
+     Run the others that cover changed behavior by hand and record the results.
+     Beta 14 CI includes [shutdown](../tests/stress_shutdown.py) and
+     [claim storage loss](../tests/stress_claim_outage.py).
 2. Exercise an isolated schedule across a worker-capacity conflict, pause,
    resume and restart. Account for each scheduled minute as executed, queued,
    skipped or unresolved. Never silently repeat a write after an ambiguous
@@ -21,9 +30,15 @@ of public reports.
    and in the agent's authorized history. The History panel calculates P95
    by nearest rank over visible terminal runs for the selected pipeline,
    including failed and cancelled runs. A partial history window cannot
-   establish an availability target.
+   establish an availability target. With Git sync, also leave an edit
+   unpublished while a new revision arrives that does not change that block.
+   Choose **Keep draft on** the new revision, then confirm that the edit is
+   intact and nothing was published.
 5. Document unsupported Mage settings and the exact steps for reverting
    the candidate. Publish known limitations alongside the release.
+
+Evidence applies only to the commit it names. This page has no entries for
+Beta 11 to Beta 14, and earlier results do not cover them.
 
 ## Production cutover per pipeline
 
@@ -46,11 +61,21 @@ of public reports.
 
 ## Rollback
 
-Pause new starts and drain or explicitly reconcile in-flight work. Preserve
-history, pending jobs, the accepted Git revision and downstream commit IDs.
-Restore the previous known-good release and configuration. Confirm the
-last successful partition directly at the destination before re-enabling
-exactly one scheduler. Never infer that a failed worker made no writes.
+1. Record pending and held minutes, the accepted Git revision and downstream
+   commit IDs. **Pausing a schedule cancels its pending starts.**
+2. Check the [rollback steps for your version](install.md). Some releases
+   cannot read a newer queue and require a pause first. Reconcile the recorded
+   minutes separately. Otherwise leave schedules enabled to keep the queue.
+3. Stop standby schedulers, then the active one. Since Beta 14, a stopping
+   controller [refuses new starts and waits for active runs](deployment.md#stop-without-interrupting-a-run)
+   up to its drain limit. Reconcile anything it interrupts. Never infer that
+   a failed worker made no writes.
+4. Back up history and the entire schedule directory, including hidden files.
+   Restore the previous known-good release and configuration.
+5. Confirm the last successful partition directly at the destination before
+   starting exactly one scheduler. An enabled schedule can start pending
+   minutes immediately. To inspect the queue first, use
+   [recovery mode](deployment.md#inspect-a-stale-backup-before-starting-the-scheduler).
 
 ## Compose recovery exercise
 
@@ -391,10 +416,17 @@ live identity rotation, production snapshot or fleet failover was tested.
 
 1. Set the same version in Cargo.toml and Cargo.lock. Run the candidate
    checks above on a clean checkout and record the full commit ID.
-2. From a maintainer account, publish a GitHub release or prerelease with
-   a tag matching the binary version (for example `v0.1.0-beta.1`).
-   Point it at the verified commit. A tag push alone does not publish assets.
-3. Follow [Build release binaries](https://github.com/gbretas/pipelark/actions/workflows/binaries.yml).
+2. Push a tag matching the binary version (for example `v0.1.0-beta.1`) at
+   the verified commit. A tag push alone does not publish assets. Build it on
+   all three platforms before anyone can download it:
+
+   ```sh
+   gh workflow run binaries.yml --ref main -f tag=v0.1.0-beta.1
+   ```
+
+   If a job fails, do not publish the release. Fix it under a new version.
+3. From a maintainer account, publish a GitHub release or prerelease from
+   that tag. Follow [Build release binaries](https://github.com/gbretas/pipelark/actions/workflows/binaries.yml).
    The published release event builds the release commit on Ubuntu 24.04
    x86-64, Ubuntu 24.04 ARM64 and macOS Apple Silicon. Each runner starts
    an isolated Studio, verifies CLI, Studio and MCP versions, and checks
@@ -402,7 +434,9 @@ live identity rotation, production snapshot or fleet failover was tested.
 4. Check the three archives, three SHA-256 files and `install-binary.sh`.
    The installer is generated from the verified archives. Download it from
    that release and test in an empty `PIPELARK_BIN_DIR`. Assets may take
-   several minutes to appear. Keep the previous release available.
+   several minutes to appear. Keep the previous release available. Update
+   the download links in the README and [install guide](install.md) only after
+   this check passes.
 5. On failure, inspect the jobs and rerun the failed jobs on the release
    event. Identical assets are skipped. A digest mismatch stops publication.
    Use a new version for changed binaries. The manual workflow builds

@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import time
@@ -10,7 +11,12 @@ import time
 
 def exercise(template, git_mode):
     controller = template.split('      Start: |\n', 1)[1].split('\nResources:', 1)[0]
-    worker = template.split('          Command:\n            - |\n', 1)[1].split('          MountPoints:', 1)[0]
+    joined = template.split('          Command:\n            - !Join\n', 1)[1].split('          MountPoints:', 1)[0]
+    _, setup, draining, direct = joined.split('- |\n')
+    setup, condition = setup.split('- !If\n')
+    assert condition.split()[:2] == ['-', 'LongDrain'], condition
+    # The Git case keeps the default command. The default case covers DrainSeconds above 8.
+    worker = setup + (direct if git_mode else draining)
     workspace = Path('/workspace')
     workspace.mkdir()
     os.chown(workspace, 1000, 1000)
@@ -160,7 +166,7 @@ def exercise(template, git_mode):
         print('Revert restored original output and missing revision was rejected', flush=True)
 
     try:
-        start('executor')
+        executor = start('executor')
         if git_mode:
             return git_case()
         web = start('web')
@@ -266,7 +272,23 @@ def slow(**kwargs):
         wait(lambda: len(call('/api/history')['events']) == 8)
         after = call('/api/history')['events']
         assert after[0]['state'] == 'completed' and after[2:] == events
-        print('Combined startup, exclusive topology and preserved history passed')
+        print('Combined startup, exclusive topology and preserved history passed', flush=True)
+        wait(lambda: not call(status)['busy'])
+        Path('/tmp/started').unlink()
+        call('/_pipelark/run/cancel_probe', 'POST', {}, 202)
+        wait(Path('/tmp/started').exists)
+        executor.terminate()
+
+        def refused():
+            with socket.socket() as probe:
+                return probe.connect_ex(('127.0.0.1', 2222)) != 0
+
+        wait(refused)
+        assert executor.poll() is None and call(status)['state'] == 'running'
+        wait(lambda: call(status)['state'] != 'running')
+        assert call(status)['state'] == 'completed' and Path('/tmp/late-parent').exists()
+        assert executor.wait(timeout=4) == 0
+        print('Stopping executor refused new sessions, finished the active run and exited', flush=True)
     finally:
         for proc in reversed(processes):
             if proc.poll() is None:
@@ -277,4 +299,9 @@ def slow(**kwargs):
 if __name__ == '__main__':
     if not __debug__ or not Path('/.dockerenv').exists() or os.listdir('/sys/class/net') != ['lo']:
         raise SystemExit('Use a disposable executor container with --network none')
+    if os.getpid() == 1 and (child := os.fork()):
+        # Reap orphaned sshd sessions, as InitProcessEnabled does in the task.
+        while (ended := os.wait())[0] != child:
+            pass
+        raise SystemExit(os.waitstatus_to_exitcode(ended[1]))
     exercise(sys.argv[1], sys.argv[2:] == ['--git'])

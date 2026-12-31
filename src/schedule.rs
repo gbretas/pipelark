@@ -39,6 +39,7 @@ const MIN_BACKOFF: i64 = 30;
 const MAX_BACKOFF: i64 = 15 * 60;
 // Unlike a worker failure, only a real start attempt can tell that this one is over.
 const CLAIM_STORAGE: &str = "Claim storage unavailable";
+const HELD_RETRY: Duration = Duration::from_secs(5 * 60);
 
 fn now_seconds() -> i64 {
     SystemTime::now()
@@ -60,6 +61,18 @@ fn preflight_reason(error: &anyhow::Error) -> &'static str {
     .unwrap_or("Cannot prepare this start. Check Git sync, the pipeline plan and executor settings")
 }
 
+// The response body can carry project details. Only these texts may reach clients.
+fn rejection_reason(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::UNPROCESSABLE_ENTITY => {
+            "Pipeline missing, or its plan or schedule parameters are invalid"
+        }
+        StatusCode::FORBIDDEN => "Runs are disabled on this controller",
+        StatusCode::SERVICE_UNAVAILABLE => "Cannot share live progress. Check schedule storage",
+        _ => "Start rejected. Check the controller log",
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct Queue {
@@ -75,6 +88,9 @@ struct Queue {
     // Omitted when empty, so a rollback can still read a healthy queue.
     #[serde(skip_serializing_if = "Option::is_none")]
     preflight_error: Option<String>,
+    // Set while rejections continue. An accepted start or a saved schedule clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_rejection_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_at: Option<i64>,
     // First and last minute never checked because the scheduler was down too long.
@@ -813,46 +829,68 @@ impl Store {
             q.last_uncertain = None;
         }
         q.last_status = Some(status.as_u16());
+        let mut opened = false;
         match status {
             StatusCode::CONFLICT => q.pending.push_front(minute),
-            StatusCode::ACCEPTED => q.last_accepted = Some(minute),
+            StatusCode::ACCEPTED => {
+                q.last_accepted = Some(minute);
+                q.last_rejection_reason = None;
+            }
             _ => {
+                let reason = rejection_reason(status);
                 q.last_rejected = Some(minute);
-                eprintln!("Schedule rejected for {id} at minute {minute} ({status})");
+                opened = q.last_rejection_reason.replace(reason.to_owned()).is_none();
+                eprintln!("Schedule rejected for {id} at minute {minute} ({status}): {reason}");
             }
         }
-        self.save(&mut state)?;
-        Ok(true)
+        let saved = self.save(&mut state);
+        drop(state);
+        if opened {
+            crate::alerts::rejected(project, id);
+        }
+        saved.map(|()| true)
     }
 
     // Announces each held minute once, however the hold began. A run still in progress
     // keeps its lock. The marker file prevents another notice after a restart.
+    // A notice that was not queued keeps the time of its last attempt and is retried.
     #[cfg(unix)]
-    fn announce_held(&self, project: &Project, runs: &Runs, announced: &mut HashMap<String, i64>) {
+    fn announce_held(
+        &self,
+        project: &Project,
+        runs: &Runs,
+        announced: &mut HashMap<String, (i64, Option<Instant>)>,
+    ) {
         let holds: Vec<(String, i64)> = {
             let state = self.state.lock().unwrap();
             let held = |(id, s): (&String, &Schedule)| Some((id.clone(), s.queue.last_uncertain?));
             state.entries.iter().filter_map(held).collect()
         };
         for (id, minute) in holds {
+            let known = announced.get(&id).filter(|(seen, _)| *seen == minute);
+            let repeated = known.is_some();
             // Check the hold again after the lock. The run may have just finished.
-            if announced.get(&id) == Some(&minute)
+            if known.is_some_and(|(_, tried)| tried.is_none_or(|at| at.elapsed() < HELD_RETRY))
                 || runs.active(&id)
                 || self.run_lock(&id).is_err()
                 || !self.held(&id)
             {
                 continue;
             }
-            announced.insert(id.clone(), minute);
             let path = self.path.with_file_name(format!(".pipelark-held-{id}"));
             let text = minute.to_string();
             if fs::read_to_string(&path).is_ok_and(|seen| seen == text) {
+                announced.insert(id, (minute, None));
                 continue;
             }
-            eprintln!("Review required for {id} at minute {minute}. Later starts stay queued");
+            if !repeated {
+                eprintln!("Review required for {id} at minute {minute}. Later starts stay queued");
+            }
             if !crate::alerts::held(project, &id) {
+                announced.insert(id, (minute, Some(Instant::now())));
                 continue;
             }
+            announced.insert(id.clone(), (minute, None));
             let mark = || -> Result<()> {
                 let mut file = NamedTempFile::new_in(self.path.parent().unwrap())?;
                 file.write_all(text.as_bytes())?;
@@ -1199,6 +1237,7 @@ pub async fn settings(
         s.queue = current.queue;
         // Saving without changes is how an operator asks for a check right after a repair.
         s.queue.retry_at = None;
+        s.queue.last_rejection_reason = None;
         if reset {
             s.queue.cancelled += s.queue.pending.len() as u64;
             s.queue.pending.clear();
@@ -1253,6 +1292,7 @@ pub async fn settings(
     queue["depth"] = json!(current.queue.pending.len());
     queue["unsaved"] = json!(state.unsaved);
     queue["preflight_error"] = json!(current.queue.preflight_error);
+    queue["last_rejection_reason"] = json!(current.queue.last_rejection_reason);
     queue["retry_at"] = json!(current.queue.retry_at);
     queue["coverage_gap"] = json!(current.queue.coverage_gap);
     Json(json!({

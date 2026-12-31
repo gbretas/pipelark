@@ -112,6 +112,38 @@ SSH or the executor. It affects every schedule that uses the same
 The directory is checked at each start, so a repaired mount, permission or full
 disk needs no Pipelark restart. The next check can start the queued run.
 
+## Scheduled starts that were rejected
+
+A rejected start passed its checks but was refused at admission. No block ran.
+Unlike a [waiting start](#scheduled-starts-waiting-for-a-check), it left the
+queue and is not retried. The schedule stays active, so later starts can be
+rejected too.
+
+The queue summary shows the skipped time in UTC, the cause and the next steps.
+It uses `queue.last_rejected` and `queue.last_rejection_reason`, which has a
+fixed text without paths, parameters or raw errors:
+
+| `last_rejection_reason` | What to do |
+| --- | --- |
+| `Pipeline missing, or its plan or schedule parameters are invalid` | Check that the pipeline exists under this ID, then correct its plan or parameters. With Git sync, confirm that the scheduler accepted the corrected commit |
+| `Runs are disabled on this controller` | If the scheduler should run pipelines, set `PIPELARK_DISABLE_RUNS=0` and restart it |
+| `Cannot share live progress. Check schedule storage` | Check the mount, free space and permissions of the folder that contains the schedule file |
+| `Start rejected. Check the controller log` | Find `Schedule rejected` in the scheduler's service log |
+
+1. Correct the cause. The reason clears when a scheduled start is accepted or
+   the schedule is saved, so note the skipped time first.
+2. Preview a [backfill](backfill.md) from the last accepted start through the
+   last rejected one. The summary shows both times when they are known.
+3. After `Cannot share live progress`, the minute can already be claimed.
+   Backfill then lists it as `recorded` and cannot start it. Check the
+   destination and recover its data with a manual run.
+
+If the pipeline was renamed, the schedule stays under the old ID and Studio no
+longer lists it. Set a schedule for the new ID.
+
+Without a reason, the summary shows only the skipped time. This happens after
+the reason clears, and for rejections recorded by earlier versions.
+
 ## Quality check failures
 
 When the run message contains the code `QUALITY_FAILED`, the panel reports

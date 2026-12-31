@@ -204,6 +204,8 @@ impl Runs {
     /// runtime is alive, also when a second signal cuts `drain` short. Returns false when work
     /// is still active. Its end is then unconfirmed and must not be recorded on exit.
     pub async fn stop_active(&self) -> bool {
+        // Simultaneous signals can get here before `drain` is polled.
+        self.permits.close();
         eprintln!(
             "Stopping active work. {} Check the destination before retrying.",
             self.running()
@@ -388,6 +390,11 @@ pub fn admit(
     };
     let durable_claim = prepared.is_some();
     let mut latest = runs.latest.lock().unwrap();
+    // The checks above can outlast the drain limit. `stop_active` takes this lock after closing
+    // admission, so a run is either listed for it to stop or refused here, before the claim.
+    if runs.is_draining() {
+        return (StatusCode::CONFLICT, CLOSING).into_response();
+    }
     if latest
         .get(&id)
         .is_some_and(|run| matches!(run.state, "running" | "stopping"))
@@ -768,5 +775,11 @@ pub async fn active(
         data["can_stop"] = json!(data["state"] == "running" && allowed("run"));
         rows.push(data);
     }
-    Json(json!({"runs":rows,"now_ms":time,"stall_seconds":seconds})).into_response()
+    Json(json!({
+        "runs": rows,
+        "now_ms": time,
+        "stall_seconds": seconds,
+        "draining": runs.is_draining(),
+    }))
+    .into_response()
 }
