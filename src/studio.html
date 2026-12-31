@@ -539,6 +539,10 @@ dialog .notice { margin-top:14px; border-radius:6px }
 #inspectorPanel { margin:12px 0; padding:10px 0; border-top:1px solid var(--line); overflow-wrap:anywhere }
 #inspectorPanel input { width:100%; margin-top:8px }
 #inspectorPanel .row { flex-wrap:wrap }
+#pipelineReport { width:min(940px,94vw); max-height:88dvh; overflow:auto; overflow-wrap:anywhere }
+#pipelineReport .row { margin-bottom:16px }
+#pipelineReport h3 { margin-top:22px }
+#pipelineReport p { line-height:1.5 }
 #gitPanel { padding:4px 12px; border-bottom:1px solid var(--line) }
 dialog.revision-review { width:min(1000px,94vw); max-height:90dvh; overflow:auto }
 .revision-review select { flex:1; min-width:0 }
@@ -1636,22 +1640,40 @@ function setupReports() {
   rate.placeholder = 'Optional cost per hour';
   rate.setAttribute('aria-label', rate.placeholder);
   const tools = element('div', 'row');
+  const dialog = element('dialog');
+  dialog.id = 'pipelineReport';
+  dialog.setAttribute('aria-labelledby','reportTitle');
+  const heading = element('h2');
+  heading.id = 'reportTitle';
+  const header = element('div','row spread');
+  const close = element('button','ghost','Close');
+  close.onclick = () => dialog.close();
+  header.append(heading, close);
+  dialog.append(header, output);
   let latest = 0;
-  for (const [name, label] of [['inspector', 'Inspect runs'], ['dry-run', 'Dry run']]) {
+  for (const [name, label] of [['inspector', 'Inspect runs'], ['dry-run', 'Dry run'], ['lineage', 'Lineage'], ['costs', 'Costs']]) {
     const button = element('button', 'ghost', label);
     tools.append(button);
     button.onclick = async () => {
-      if (name === 'inspector' && !rate.reportValidity()) return;
+      const priced = name === 'inspector' || name === 'costs';
+      if (priced && !rate.reportValidity()) return;
       const seq = ++latest;
+      heading.textContent = label + ' · ' + current.uuid;
+      dialog.showModal();
       output.textContent = 'Loading…';
       try {
-        const query = name === 'inspector' && rate.value ? '?hourly_rate=' + segment(rate.value) : '';
+        const query = priced && rate.value ? '?hourly_rate=' + segment(rate.value) : '';
         const result = await api('/api/report/' + segment(current.uuid) + '/' + name + query);
         if (seq !== latest || !panel.contains(output)) return;
         output.replaceChildren();
+        if (['lineage','dry-run'].includes(name) && result.revision !== plan.revision) {
+          output.textContent = 'The active revision changed. Reload the plan before reviewing impact.';
+          return;
+        }
+        if (name === 'lineage') return renderLineage(output, result);
+        if (name === 'costs') return renderCosts(output, result);
         const line = text => output.append(element('p', '', text));
         if (name === 'dry-run') {
-          if (result.revision !== plan.revision) throw Error('Reload the current revision.');
           line('Static preview · No blocks were run');
           for (const step of result.steps) line(step.order + ' · ' + step.uuid + ' — ' + step.write_reason);
           if (result.parameters_without_defaults.length) line('No default for ' + result.parameters_without_defaults.join(', '));
@@ -1660,13 +1682,16 @@ function setupReports() {
           if (result.duration.p95_ms != null) line('P95 · ' + result.duration.p95_ms + ' ms');
           if (result.cost) line('Estimated cost · ' + result.cost.estimated_total.toLocaleString(undefined, {maximumSignificantDigits:5}));
           for (const stage of result.bottlenecks.slice(0, 5)) line(stage.block + ' · ' + stage.total_ms + ' ms total');
+          for (const stage of result.stage_regressions?.slower || []) {
+            line(stage.block + ' · ' + stage.latest_ms + ' ms on the latest completed run · previous median ' + stage.baseline.p50_ms + ' ms');
+          }
           result.suggestions.forEach(line);
         }
         result.limitations.forEach(line);
       } catch { if (seq === latest) output.textContent = 'Report unavailable. Refresh the plan and check your access.'; }
     };
   }
-  panel.replaceChildren(tools, rate, output);
+  panel.replaceChildren(tools, rate, dialog);
   panel.hidden = false;
 }
 
@@ -1735,6 +1760,7 @@ function setupGitReview(target) {
 }
 
 function resetPlan() {
+  $('pipelineReport')?.close();
   $('inspectorPanel').replaceChildren();
   $('inspectorPanel').hidden = true;
   ++planRequest;

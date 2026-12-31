@@ -1,0 +1,28 @@
+services:
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.26.2-p0
+    entrypoint: ["/usr/bin/pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]
+    restart: unless-stopped
+    ports: ["127.0.0.1:6432:6432"]
+    volumes:
+      - type: bind
+        source: "${PIPELARK_SQL_POOL_DIR:?Set a private configuration directory}/pgbouncer"
+        target: /etc/pgbouncer
+        read_only: true
+        bind:
+          create_host_path: false
+
+  proxysql:
+    image: proxysql/proxysql:3.0.14-debian
+    restart: unless-stopped
+    ports: ["127.0.0.1:6033:6033"]
+    volumes:
+      - type: bind
+        source: "${PIPELARK_SQL_POOL_DIR:?Set a private configuration directory}/proxysql.cnf"
+        target: /etc/proxysql.cnf
+        read_only: true
+        bind:
+          create_host_path: false
+    # Rehydrate the runtime database from the private config at startup.
+    tmpfs:
+      - /var/lib/proxysql

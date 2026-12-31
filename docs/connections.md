@@ -9,7 +9,8 @@ in development and production without changing its SQL or metadata.
 Set `PIPELARK_CONNECTIONS` to a JSON object before starting `pipelark run`,
 `pipelark serve` or the MCP server. Each alias requires a `driver` and an `env`
 variable name pointing to its connection settings. PostgreSQL and MySQL also
-accept an optional boolean [`reuse`](#reuse-a-session-within-one-run).
+accept an optional boolean [`reuse`](#reuse-a-session-within-one-run) and can
+[share a proxy across worker processes](#pool-connections-across-worker-processes).
 SQLite aliases accept [`require_existing`](#protect-an-existing-sqlite-file).
 Only the aliases used by the pipeline need to be configured.
 
@@ -125,12 +126,95 @@ If a query or commit fails, the worker attempts a rollback, discards the
 connection and stops. It never replays the SQL. If the connection drops
 during a commit, check the database before retrying the run.
 
+## Pool connections across worker processes
+
+CLI, Studio and SSH runs each start a fresh Python worker. Run a persistent
+[PgBouncer](https://www.pgbouncer.org/config.html) or
+[ProxySQL](https://proxysql.com/documentation/multiplexing/) service near
+the workers to reuse database connections after those processes exit.
+Each worker still authenticates to the proxy. No Python process or block
+data needs to survive a run.
+
+Rebuild the binary or image on each worker and controller before enabling
+the map. Older binaries ignore it and could still connect directly. Keep
+`PIPELARK_CONNECTIONS` and the [secret references](secrets.md) above.
+After deploying the proxies, set this JSON map on the worker host. For
+Studio checks, configure the controller separately with reachable endpoints.
+
+```sh
+export PIPELARK_SQL_PROXIES='{
+  "warehouse": {"host": "127.0.0.1", "port": 6432},
+  "orders": {"host": "127.0.0.1", "port": 6033}
+}'
+```
+
+- Each key must name a configured PostgreSQL or MySQL alias. Use one TCP
+  hostname or IP address and an integer port from 1 to 65535. The worker
+  validates the map during SQL preparation. Unlisted aliases connect as
+  before. A failed proxy connection never falls back to the database.
+- The proxy replaces only the host and port. Supply the usual DSN or MySQL
+  JSON, including the required MySQL host. The proxy receives the client's
+  login and database selection. Only trusted operators should set this map.
+  Configure TLS for the proxy name and protect its separate upstream link.
+- Use Psycopg 3.1 or later for a PostgreSQL proxy. The worker disables
+  automatic statement preparation and rejects `hostaddr`, `service`,
+  `PGHOSTADDR` and `PGSERVICE` to prevent alternate routing. Check PgBouncer
+  support before adding startup parameters such as `options` to the DSN.
+- `reuse: true` shares a **client** connection within one run. Proxied
+  aliases skip the Python idle pool even when `PIPELARK_SQL_POOL_SIZE` is set.
+  Each block still commits separately. Avoid session-dependent SQL with
+  multiplexing. Temporary tables, locks and session variables can pin a
+  backend or prevent reuse. Disable query replay on the proxy.
+
+### Deploy the proxies on a worker host
+
+The [standalone Compose file](../deploy/sql-pool/compose.yaml) publishes
+only loopback ports for workers running on the host. Use a trusted host
+and Docker network. The examples assume a local client link without TLS.
+For remote clients, configure authenticated TLS on both links and use
+private addresses reachable from each executor. Inside a worker container,
+`127.0.0.1` refers to that container. Pass `PIPELARK_SQL_PROXIES` explicitly
+in a private Compose override and use a shared private network.
+
+1. Choose an absolute private directory outside both checkouts for
+   `PIPELARK_SQL_POOL_DIR`. Prepare only the services you need. Restrict
+   each file to its service account and ensure the container can read it.
+2. For PostgreSQL, copy [pgbouncer.ini.example](../deploy/sql-pool/pgbouncer.ini.example)
+   to `pgbouncer/pgbouncer.ini` under that directory. Set the database name
+   and upstream host. Put the upstream CA in `pgbouncer/ca.pem` and provision
+   `pgbouncer/userlist.txt` with the role and its exact PostgreSQL
+   [SCRAM verifier](https://www.pgbouncer.org/config.html#authentication-file-format).
+   Session mode returns the backend on disconnect and runs `DISCARD ALL`
+   before reuse. The example allows eight backends per database.
+3. For MySQL, copy [proxysql.cnf.example](../deploy/sql-pool/proxysql.cnf.example)
+   to `proxysql.cnf` under the same directory. Set the upstream address and
+   schema. Replace all angle-bracket fields privately with the application
+   login and separate admin and stats credentials. The example uses one
+   backend with eight connections, disables query retries and requests
+   [upstream TLS](https://proxysql.com/documentation/ssl-support/).
+   Require TLS on MySQL and configure certificate verification for your
+   deployment. The admin port stays inside the container.
+4. From the source root, start the selected services, omitting either name
+   to run just one. Apply the alias map above to the workers that use them.
+
+   ```sh
+   export PIPELARK_SQL_POOL_DIR=/etc/pipelark/sql-pool
+   docker compose -f deploy/sql-pool/compose.yaml up -d pgbouncer proxysql
+   ```
+
+Drain active runs before rotating credentials. Update both the worker
+secrets and private proxy files, then recreate the affected proxy container
+to refresh bind mounts and discard old sessions. ProxySQL keeps its runtime
+database on tmpfs. Make lasting changes in the private configuration file.
+To restore direct access, remove the alias from `PIPELARK_SQL_PROXIES`,
+restore the database's own TLS settings and restart affected launchers.
+
 ## Pool connections across runs in a persistent Python host
 
-The CLI, Studio and SSH executors start a new Python worker per run. Keeping
-the controller online does not keep those connections alive. Pooling only
-helps a host that keeps the same Python process and SQL module loaded for
-multiple runs in one trusted workspace.
+The in-process pool only helps a host that keeps the same Python process
+and SQL module loaded for multiple runs in one trusted workspace. Use the
+[external proxies](#pool-connections-across-worker-processes) for CLI,
+Studio and SSH workers.
 
 Keep `"reuse": true` on the selected PostgreSQL or MySQL aliases and set
 the process-wide idle limit before starting that host.

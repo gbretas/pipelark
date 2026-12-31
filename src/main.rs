@@ -6,6 +6,7 @@ mod cli;
 mod code_mode;
 mod connections;
 mod control;
+mod costs;
 mod dry_run;
 mod executor;
 mod gateway;
@@ -14,6 +15,7 @@ mod identity_db;
 mod inspector;
 mod inventory;
 mod keys;
+mod lineage;
 mod login;
 mod mcp;
 mod oauth;
@@ -295,6 +297,9 @@ impl Project {
             settings
                 .toolchains
                 .insert("__worker_usage".into(), "1".into());
+            if let Some(sha) = &self.revision {
+                settings.toolchains.insert("__revision".into(), sha.clone());
+            }
             remote = settings.executor;
             serde_json::to_string(&(
                 overrides,
@@ -651,6 +656,27 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
     if args.first().is_some_and(|s| s == "studio") {
         return studio_client::run(&args[1..]).await;
     }
+    if let [cmd, rest @ ..] = args.as_slice()
+        && cmd == "parity"
+    {
+        let status =
+            Command::new(env::var_os("PIPELARK_PYTHON").unwrap_or_else(|| "python3".into()))
+                .args([
+                    "-I",
+                    "-B",
+                    "-c",
+                    concat!(
+                        include_str!("../scripts/reconcile.py"),
+                        "\n",
+                        include_str!("../scripts/parity.py")
+                    ),
+                ])
+                .args(rest)
+                .status()
+                .await
+                .context("Cannot start Python for parity")?;
+        std::process::exit(status.code().unwrap_or(2));
+    }
     if args.first().is_some_and(|s| s == "workspace") {
         if args.len() == 1 || matches!(args[1].as_str(), "--help" | "-h") {
             println!(
@@ -804,10 +830,32 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                 _ => bail!("PIPELARK_RUNTIME must be native or mage"),
             }
         }
-        [cmd, _, id] if matches!(cmd.as_str(), "dry-run" | "inspector" | "revisions") => {
+        [cmd, _, id]
+            if matches!(
+                cmd.as_str(),
+                "dry-run" | "inspector" | "revisions" | "lineage" | "costs"
+            ) =>
+        {
             println!(
                 "{:#}",
-                reports::read(&project, id, cmd, None, Default::default()).await?
+                reports::read(
+                    &project,
+                    id,
+                    cmd,
+                    None,
+                    reports::Options {
+                        hourly_rate: if matches!(cmd.as_str(), "costs" | "inspector") {
+                            env::var("PIPELARK_HOURLY_RATE")
+                                .ok()
+                                .map(|v| v.parse())
+                                .transpose()?
+                        } else {
+                            None
+                        },
+                        ..Default::default()
+                    }
+                )
+                .await?
             );
             Ok(())
         }

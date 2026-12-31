@@ -1,10 +1,13 @@
 # Reconcile two pipeline exports
 
-Compare one pipeline, destination and partition per invocation. Use the same
+Compare one pipeline, destination and partition per pair of exports. Use the same
 input snapshot, parameters, time window and validation policy for both runs.
 Keep the current scheduler in charge. Direct the candidate replay to an
 isolated destination. Export the committed rows from each destination
-independently, using the same columns and JSON encodings.
+independently, using the same columns and JSON encodings. Use
+[batch parity](#batch-parity) to check several pairs in one migration gate.
+
+## Compare a single pair
 
 From the Pipelark checkout, run the standalone script with Python 3.11
 and its standard library (SQLite 3.30 or later). It reads local files
@@ -69,6 +72,83 @@ at a time and indexes keyed fingerprints in a temporary SQLite database
 with a 4 MiB cache target. Disk use grows with distinct keys. SQLite
 discards the database on close. Reports omit paths, field names, values
 and fingerprints. Counts can still reveal business volume.
+
+## Batch parity
+
+Run `pipelark parity` on a trusted local directory of finished exports.
+The command works offline with Python 3.11 and SQLite 3.30 or later. It
+never starts Mage, Studio or a worker, and leaves schedules untouched.
+
+1. Export each committed Mage result and its isolated Pipelark counterpart
+   to separate JSONL files. Keep the directory private and outside Git.
+2. Save a UTF-8 manifest alongside them. List every expected pair, including
+   empty partitions. Keep the mapping to runs and watermarks privately.
+3. Run the command once per manifest. Capture stdout and the process exit
+   code together. Leave the input files unchanged until it finishes.
+
+For example, `/private/migration/batch.json` can cover an initial delivery
+and a verified empty partition.
+
+```json
+{
+  "format": "pipelark-parity-v1",
+  "checks": [
+    {
+      "mage": "mage-initial.jsonl",
+      "pipelark": "pipelark-initial.jsonl",
+      "key": ["store_id", "order_id"]
+    },
+    {
+      "mage": "mage-empty.jsonl",
+      "pipelark": "pipelark-empty.jsonl",
+      "key": ["store_id", "order_id"],
+      "allow_empty": true
+    }
+  ]
+}
+```
+
+```sh
+pipelark parity /private/migration/batch.json
+```
+
+From a source checkout the equivalent command is
+`python3 -I -B scripts/parity.py /private/migration/batch.json`.
+
+The manifest is limited to 1 MiB and requires at least one check. Use
+unique, nonempty field names in each `key` array. The optional boolean
+`allow_empty` defaults to false and follows the single-pair rules above.
+Unknown fields and repeated JSON object keys are errors. Each export must
+be a plain `.jsonl` filename in the manifest directory. Use regular files
+without symbolic links. Reusing a file, even through a hard link or across
+checks, blocks the gate.
+
+The single JSON report identifies checks by one-based `index` in manifest
+order. Each entry in `checks` contains the [single-pair result](#interpret-the-report)
+with Mage as `baseline` and Pipelark as `candidate`. The report omits
+filenames, key names, row values and fingerprints. For example, if the
+second export pair has a missing candidate file, its entry looks like this.
+
+```json
+{"index":2,"status":"error","error":"read_failed","side":"candidate"}
+```
+
+The command continues after a failed pair. The top-level `total` counts
+checks and `summary` counts each status (`match`, `different`, `error`).
+Invalid arguments and unreadable or malformed manifests produce a top-level
+`error` code without pair results.
+
+| Exit | Batch status | Meaning |
+| --- | --- | --- |
+| 0 | `match` | Every listed pair matched. |
+| 1 | `different` | All comparisons completed and at least one differed. |
+| 2 | `error` | At least one check could not complete. Errors take priority over differences. |
+
+Accept only exit 0 with a fresh `pipelark-parity-v1` report whose `status`
+is `match` and whose `total`, `summary.match` and number of results equal the
+expected number of pairs. Hold the migration if the report is missing,
+incomplete or inconsistent. The command cannot detect an omitted partition,
+copied data or a shared destination. Verify coverage and provenance separately.
 
 ## Cutover and rollback
 

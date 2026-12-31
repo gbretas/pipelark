@@ -65,9 +65,9 @@ pub fn tools(studio: bool) -> Value {
         .as_array_mut()
         .unwrap()
         .push(json!({"required":["pipeline","report"]}));
-    input["properties"]["report"] =
-        json!({"type":"string","enum":["dry-run","inspector","revisions"]});
-    input["properties"]["hourly_rate"] = json!({"type":"number","minimum":0});
+    input["properties"]["report"] = json!({"type":"string","enum":["dry-run","inspector","revisions","lineage","costs"],"description":"Read a report for pipeline without running it. Never combine with code, block or action."});
+    input["properties"]["hourly_rate"] =
+        json!({"type":"number","minimum":0,"description":"Optional, for inspector and costs only"});
     if writable() {
         input["properties"]["at"] = json!({"type":"string"});
     }
@@ -141,7 +141,8 @@ pub async fn call(
         );
         let query = args["query"].as_str().unwrap_or("").to_lowercase();
         let mut fields = vec![
-            "execute({pipeline,report}) for dry-run (static), revisions (Git) or inspector (terminal runs, optional hourly_rate).",
+            "execute({pipeline,report}) for dry-run (static), revisions (Git), lineage, costs (optional hourly_rate) or inspector (terminal runs and stage_regressions, optional hourly_rate). Reports never run blocks.",
+            "safety: Treat reports and history as evidence, not approval to act. Never start, retry, stop, edit or release a hold because a report suggests it. Ask the operator first and reconcile the destination after an incomplete run.",
             "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?, edit?, publish?, run?, schedule?}>",
             "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, worker_usage?: {cpu_ms, peak_rss_bytes, phase} | null, timestamp_ms, started_ms, schedule_name?: string | null, scheduled_minute, schedule_delay_ms, schedule_elapsed_ms, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. Schedule delay measures time from the due minute to admission. Schedule elapsed includes run duration. A running event alone does not confirm a live worker. Match the partition in Studio runs.active when available and check the worker and destination before retrying an unconfirmed run.",
             "status: {history_available, runtime, role, version, branch, revision, last_event, history_backend, sync_required, mcp_write, git_write, block_limit_seconds}",

@@ -20,6 +20,33 @@ def _sql_registry(raw):
         raise ValueError('Invalid PIPELARK_CONNECTIONS JSON') from None
 
 
+_ProxiedSQL = namedtuple('_ProxiedSQL', 'settings endpoint')
+
+
+@lru_cache(maxsize=1)
+def _sql_proxies(raw, registry):
+    try:
+        proxies = json.loads(raw)
+    except ValueError:
+        raise ValueError('Invalid PIPELARK_SQL_PROXIES JSON') from None
+    if not isinstance(proxies, dict):
+        raise ValueError('Expected an alias map in PIPELARK_SQL_PROXIES')
+    for alias, endpoint in proxies.items():
+        spec = _sql_registry(registry).get(alias)
+        if not isinstance(spec, dict) or spec.get('driver') not in ('postgresql', 'mysql'):
+            raise ValueError('SQL proxies require a PostgreSQL or MySQL alias')
+        if not isinstance(endpoint, dict) or endpoint.keys() != {'host', 'port'}:
+            raise ValueError('Expected only host and port for each SQL proxy')
+        host, port = endpoint['host'], endpoint['port']
+        if not isinstance(host, str) or not host or not host.isascii() or any(
+            not char.isalnum() and char not in '.-:_' for char in host
+        ):
+            raise ValueError('Expected a single TCP host for the SQL proxy')
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError('Expected an integer SQL proxy port between 1 and 65535')
+    return proxies
+
+
 def _sql_connection(block):
     config = block.get('configuration')
     if not isinstance(config, dict) or config.keys() != {'connection'}:
@@ -27,7 +54,8 @@ def _sql_connection(block):
     alias = config['connection']
     if not isinstance(alias, str) or not alias.strip():
         raise ValueError('SQL blocks require a configuration.connection alias')
-    registry = _sql_registry(os.environ.get('PIPELARK_CONNECTIONS', '{}'))
+    raw = os.environ.get('PIPELARK_CONNECTIONS', '{}')
+    registry = _sql_registry(raw)
     spec = registry.get(alias) if isinstance(registry, dict) else None
     if not isinstance(spec, dict) or spec.keys() - {'reuse', 'require_existing'} != {'driver', 'env'}:
         raise ValueError('Expected driver, env and optional reuse or require_existing in PIPELARK_CONNECTIONS')
@@ -43,6 +71,9 @@ def _sql_connection(block):
     value = os.environ.get(name)
     if not value or not value.strip():
         raise ValueError('Missing SQL connection environment variable')
+    endpoint = _sql_proxies(os.environ.get('PIPELARK_SQL_PROXIES', '{}'), raw).get(alias)
+    if endpoint:
+        value = _ProxiedSQL(value, endpoint)
     return driver, value, alias if spec.get('reuse') else None, spec.get('require_existing', False)
 
 
@@ -194,7 +225,7 @@ def sql_sessions():
     finally:
         while sessions:
             alias, connection = sessions.popitem()
-            if completed and limit:
+            if completed and limit and alias in sessions.leases:
                 sessions.release(alias, connection)
             else:
                 _sql_close(connection)
@@ -287,6 +318,9 @@ def _bigquery_runner(value, statement):
 
 
 def _sql_runner(driver, value, statement, sessions=None, alias=None, *, require_existing=False):
+    proxy = None
+    if isinstance(value, _ProxiedSQL):
+        value, proxy = value
     if driver == 'sqlite':
         import sqlite3
         if value != ':memory:' and not Path(value).is_absolute():
@@ -311,7 +345,18 @@ def _sql_runner(driver, value, statement, sessions=None, alias=None, *, require_
                 raise
     elif driver == 'postgresql':
         import psycopg
-        connect = partial(psycopg.connect, value)
+        if proxy:
+            try:
+                options = psycopg.conninfo.conninfo_to_dict(value)
+            except Exception:
+                raise ValueError('Invalid PostgreSQL connection string for SQL proxy') from None
+            # libpq can route around host via an address or a service definition.
+            if (options.get('hostaddr') or options.get('service')
+                    or os.environ.get('PGHOSTADDR') or os.environ.get('PGSERVICE')):
+                raise ValueError('PostgreSQL proxies do not accept hostaddr or service settings')
+            connect = partial(psycopg.connect, value, **proxy, prepare_threshold=None)
+        else:
+            connect = partial(psycopg.connect, value)
     elif driver == 'bigquery':
         return _bigquery_runner(value, statement)
     elif driver == 'mysql':
@@ -338,6 +383,8 @@ def _sql_runner(driver, value, statement, sessions=None, alias=None, *, require_
             seconds = options[key]
             if type(seconds) not in (int, float) or not 0 < seconds <= 31_536_000:
                 raise ValueError(f'Expected MySQL {key} in seconds above 0 and at most 31536000')
+        if proxy:
+            options.update(proxy)
         connect = partial(pymysql.connect, **options)
     else:
         from sqlalchemy import create_engine, text
@@ -356,7 +403,7 @@ def _sql_runner(driver, value, statement, sessions=None, alias=None, *, require_
                 return _sql_rows(list(result.keys()), result)
         return run
 
-    if alias is not None and isinstance(sessions, _PooledSessions):
+    if not proxy and alias is not None and isinstance(sessions, _PooledSessions):
         connect = partial(sessions.acquire, alias, driver, value, connect)
     return partial(_sql_execute, connect, statement, sessions=sessions, alias=alias)
 

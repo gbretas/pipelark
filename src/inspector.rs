@@ -38,6 +38,43 @@ struct Stage<'a> {
     share_pct: Option<f64>,
 }
 
+const MIN_BASELINE: usize = 5;
+
+/// Compares each stage of the latest completed run with the median of earlier completed runs.
+fn regressions<'a>(
+    latest: Option<(&Value, Vec<(&'a str, u64)>)>,
+    mut baseline: BTreeMap<&'a str, Vec<u64>>,
+) -> Value {
+    let Some((event, stages)) = latest else {
+        return Value::Null;
+    };
+    let mut compared = 0_usize;
+    let mut insufficient = Vec::new();
+    let mut slower = Vec::new();
+    for (block, ms) in stages {
+        let timing = summarize(baseline.remove(block).unwrap_or_default());
+        let Some(median) = timing.p50_ms.filter(|_| timing.samples >= MIN_BASELINE) else {
+            insufficient.push(block);
+            continue;
+        };
+        compared += 1;
+        let increase_ms = ms.saturating_sub(median);
+        // The absolute floor keeps millisecond jitter on fast blocks out of the report.
+        if increase_ms >= 1_000 && ms as f64 >= median as f64 * 1.5 {
+            slower.push(json!({
+                "block": block, "latest_ms": ms, "increase_ms": increase_ms,
+                "ratio": (median > 0).then(|| ms as f64 / median as f64), "baseline": timing
+            }));
+        }
+    }
+    slower.sort_by_key(|stage| std::cmp::Reverse(stage["increase_ms"].as_u64()));
+    json!({
+        "partition": event["partition"], "revision": event["revision"],
+        "timestamp_ms": event["timestamp_ms"], "compared_blocks": compared,
+        "insufficient_history": insufficient, "slower": slower
+    })
+}
+
 fn estimate_cost(rate: Option<f64>, total_ms: Option<u64>, limitations: &mut Vec<&str>) -> Value {
     let Some(rate) = rate else {
         return Value::Null;
@@ -68,6 +105,8 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
     let mut stages = BTreeMap::<&str, Vec<u64>>::new();
     let mut stage_ms = 0_u128;
     let mut runs_with_stages = 0_usize;
+    let mut latest = None;
+    let mut baseline = BTreeMap::<&str, Vec<u64>>::new();
     let mut cpu = Vec::new();
     let mut peak_rss_bytes = None;
     let mut before_samples = 0_usize;
@@ -110,17 +149,26 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
         if let (Some(blocks), Some(times)) =
             (event["blocks"].as_array(), event["stage_ms"].as_array())
         {
-            let mut timed = false;
+            let mut timed = Vec::new();
             for (block, time) in blocks.iter().zip(times) {
                 if let (Some(id), Some(ms)) = (block.as_str(), time.as_u64())
                     && !id.is_empty()
                 {
                     stages.entry(id).or_default().push(ms);
                     stage_ms += u128::from(ms);
-                    timed = true;
+                    timed.push((id, ms));
                 }
             }
-            runs_with_stages += usize::from(timed);
+            runs_with_stages += usize::from(!timed.is_empty());
+            if event["state"] == "completed" && !timed.is_empty() {
+                if latest.is_none() {
+                    latest = Some((event, timed));
+                } else {
+                    for (id, ms) in timed {
+                        baseline.entry(id).or_default().push(ms);
+                    }
+                }
+            }
         }
     }
 
@@ -183,11 +231,28 @@ pub fn analyze(history: &Value, pipeline: &str, hourly_rate: Option<f64>) -> Val
         ));
     }
 
+    let stage_regressions = regressions(latest, baseline);
+    if let Some(stage) = stage_regressions["slower"].get(0) {
+        suggestions.push(format!(
+            "Compare revision, parameters, input volume, retries and destination load for {}. Its latest completed run took {} ms against an earlier median of {} ms.",
+            stage["block"].as_str().unwrap_or_default(),
+            stage["latest_ms"],
+            stage["baseline"]["p50_ms"]
+        ));
+    }
+    if stage_regressions["insufficient_history"]
+        .as_array()
+        .is_some_and(|blocks| !blocks.is_empty())
+    {
+        limitations.push("Some blocks have fewer than 5 earlier completed timings, so their duration was not compared.");
+    }
+
     let cost = estimate_cost(hourly_rate, duration.total_ms, &mut limitations);
     json!({
         "pipeline": pipeline, "history_available": events.is_some(),
         "runs": runs, "completed": completed, "failed": failed, "cancelled": cancelled,
         "duration": duration, "runs_with_stages": runs_with_stages, "bottlenecks": bottlenecks,
+        "stage_regressions": stage_regressions,
         "worker_usage": {"cpu": summarize(cpu), "peak_rss_bytes": peak_rss_bytes, "before_samples": before_samples},
         "cost": cost, "suggestions": suggestions, "limitations": limitations
     })
