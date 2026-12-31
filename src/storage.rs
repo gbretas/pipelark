@@ -121,11 +121,21 @@ pub async fn recent_for(root: &Path, pipelines: &[String]) -> Result<Value> {
     if env::var_os("PIPELARK_PG_SERVICE").is_none() {
         return crate::history::recent_for(root, DEFAULT_LIMIT, pipelines);
     }
+    // Literal values let the planner use pipeline statistics, unlike an array built at run time.
+    let names: Vec<_> = (0..pipelines.len())
+        .map(|i| format!("pipeline_{i}"))
+        .collect();
+    let list: Vec<_> = names.iter().map(|name| format!(":'{name}'")).collect();
+    let vars: Vec<_> = names
+        .iter()
+        .map(String::as_str)
+        .zip(pipelines.iter().map(String::as_str))
+        .collect();
     read_postgres(
         root,
         DEFAULT_LIMIT,
-        "AND event->>'pipeline' = ANY(ARRAY(SELECT jsonb_array_elements_text(:'pipelines'::jsonb)))",
-        &[("pipelines", &serde_json::to_string(pipelines)?)],
+        &format!("AND event->>'pipeline' IN ({})", list.join(",")),
+        &vars,
     )
     .await
 }

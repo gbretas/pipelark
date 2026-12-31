@@ -97,6 +97,22 @@ response. The server resolves the selected secret reference on each check.
 Keep driver packages in the configured Python environment. The check
 runs Python in isolated mode and ignores `PYTHONPATH`.
 
+A failed check names the step that stopped it, using fixed text.
+
+| The check says | Where to look |
+| --- | --- |
+| Could not read the secret | The file path and permissions seen by the controller, or the vault or AWS reference. A private subnet needs a route to AWS Secrets Manager. |
+| Settings are missing or invalid | The variable named by `env`, its format and `PIPELARK_SQL_PROXIES`. |
+| The hostname did not resolve | The name, the private zone association and any [forwarding rule](networking.md). |
+| No answer in time or no route | Routes in both directions, security groups, network ACLs and firewalls that drop packets. An unreachable DNS resolver or proxy upstream can also stall here. |
+| The address refused the connection | The port and the server's listen address. The host answered, so DNS and routing work. |
+| TLS failed | The CA file, the certificate's hostname and the server's TLS support. |
+| The server refused the session | The user, password, database, `pg_hba.conf` or MySQL host rules, and the connection limit. |
+| The test query failed | The server or the proxy's link to its upstream. |
+
+A step still waiting after 12 seconds is reported before the overall deadline.
+Failures the check cannot classify keep the general message.
+
 **Scope matters.** This checks the Studio controller. An executor on
 another host can have different [DNS and routing](networking.md), secrets
 and dependencies. Verify remote access separately before scheduling work.

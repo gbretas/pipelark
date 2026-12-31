@@ -201,3 +201,7 @@ Run `python3 -B -S tests/stress_schedule_priority.py` to check a scheduled
 retry competing with a backfill on the same pipeline. A recovered worker
 must serve the scheduled minute first. A failed check must leave that minute
 queued without blocking the rest of the batch.
+
+Run `python3 -B -S tests/stress_shutdown.py` to send SIGTERM during a
+synthetic scheduled run. It checks a 30-second drain budget, admission
+during shutdown, queued work after restart and idle exit.

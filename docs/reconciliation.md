@@ -211,8 +211,10 @@ starts only. When enabled, the scheduler persists
 `<scheduled_minute>-<pipeline>.claim` before dispatch.
 For example, `30000000-daily_sales.claim` holds JSON with the pipeline,
 original Unix minute, partition and Git revision (null for local runs).
-Changing the revision or schedule name leaves the key unchanged. A collision
-or claim storage error stops dispatch and holds the minute for review.
+Changing the revision or schedule name leaves the key unchanged. If preparing a claim fails before reservation, the scheduler keeps the
+minute pending within its recovery window. Restore the mount, permissions
+or free space promptly. A collision or failure to commit a prepared claim
+holds the minute for review. Check the destination before releasing it.
 Claims survive completion, cancellation, failure and review. They never
 expire automatically. Monitor free space and inodes.
 

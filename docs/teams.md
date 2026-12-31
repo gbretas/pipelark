@@ -393,7 +393,7 @@ tracks the last matching minute, even when the queue was full.
 | `preflight_error`, `retry_at` | Reason the worker check failed and next eligible attempt in Unix seconds. Retry delays double from 30 seconds to 15 minutes. The first failure opens an incident and triggers configured alerts. |
 | `last_accepted`, `last_rejected` | Most recent scheduled Unix minute for each outcome, or null. A `202` confirms admission only. |
 | `last_uncertain`, `review_minute` | The outstanding minute and the minute requiring operator review. During execution only the first is set. |
-| `coverage_gap` | Last unscanned interval outside the recovery window, in inclusive Unix minutes. Check the destination before backfilling. Gaps over seven days may include no scheduled starts. |
+| `coverage_gap` | Envelope of unreviewed intervals outside the recovery window, in inclusive Unix minutes. Check the destination before backfilling. Gaps over seven days may include no scheduled starts. |
 | `dropped`, `cancelled` | Cumulative expired or overflowed starts, and starts cleared by a pause or edit. Minutes outside the recovery window are never scanned or counted. Configured alerts report drops at most once every six hours per pipeline while the scheduler stays up. |
 | `unsaved` | The workspace has a pending storage write. Studio stops dispatching until a save succeeds. Check stderr, permissions and free space. |
 
@@ -401,3 +401,15 @@ The file contains both configuration and live queue state. Back it up
 with Studio stopped before upgrading. Older versions that reject unknown
 fields cannot read the new queue. Restoring an older copy can replay slots
 already processed. Reconcile external writes before restoring or downgrading.
+
+## Recheck a worker or dismiss a reviewed gap
+
+With schedule and run permissions, use **Check now** to end a worker retry
+delay. The next scheduler check can start the queued run immediately.
+**Mark as reviewed** clears the displayed gap after you reconcile deliveries.
+It does not replay or cancel any runs.
+
+From CLI or MCP, read `schedules.get` and send the unchanged settings to
+`schedules.set` with either `check_now: true` or `review_gap` set to the
+exact pair from `queue.coverage_gap`. Both operations preserve the schedule
+revision. Refresh after a conflict and check the current queue before acting.

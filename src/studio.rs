@@ -417,16 +417,31 @@ pub async fn visible_history(
     }
 }
 
-async fn history(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
+#[derive(Deserialize)]
+struct HistoryFilter {
+    pipeline: Option<String>,
+}
+async fn history(
+    axum::extract::Query(filter): axum::extract::Query<HistoryFilter>,
+    access: Option<Extension<Access>>,
+    State((project, _)): State<App>,
+) -> Response {
     respond(
-        visible_history(&project, access.as_ref().map(|a| &a.0))
-            .await
-            .map(|mut data| {
-                if let Some(Extension(a)) = access {
-                    scope(&mut data, &a);
+        match filter.pipeline {
+            Some(id) => {
+                if access.as_ref().is_some_and(|a| !a.0.allows(&id, "view")) {
+                    return StatusCode::FORBIDDEN.into_response();
                 }
-                Json(data)
-            }),
+                storage::recent_for(&project.root, &[id]).await
+            }
+            None => visible_history(&project, access.as_ref().map(|a| &a.0)).await,
+        }
+        .map(|mut data| {
+            if let Some(Extension(a)) = access {
+                scope(&mut data, &a);
+            }
+            Json(data)
+        }),
     )
 }
 
@@ -640,6 +655,7 @@ pub async fn serve(project: Project) -> Result<()> {
             "Split roles require PIPELARK_EXECUTORS or managed SSH"
         );
     }
+    let drain_limit = runs::drain_limit()?;
     let mut runs = runs::Runs::new(limit);
     runs.schedule =
         crate::schedule::Store::open(&project, if recovery() { "combined" } else { &role })?;
@@ -648,7 +664,10 @@ pub async fn serve(project: Project) -> Result<()> {
         let store = runs.schedule.clone().context("Missing schedule")?;
         crate::outbox::start(&project)?;
         eprintln!("Scheduler ready without HTTP");
-        store.watch(project, runs).await;
+        tokio::select! {
+            _ = store.watch(project, runs.clone()) => {},
+            result = shutdown(&runs, drain_limit) => result?,
+        }
         return Ok(());
     }
     let (user_policy, token_policy) = if crate::auth::enabled() {
@@ -725,6 +744,7 @@ pub async fn serve(project: Project) -> Result<()> {
     } else {
         app
     };
+    let closing = runs.clone();
     let app = app
         .with_state((project, runs))
         .route_layer(middleware::from_fn_with_state(
@@ -746,7 +766,30 @@ pub async fn serve(project: Project) -> Result<()> {
     };
     eprintln!("Pipe Studio ready at http://127.0.0.1:{port}");
     eprintln!("MCP Code Mode at http://127.0.0.1:{port}/mcp");
-    axum::serve(listener, app).await?;
+    tokio::select! {
+        result = async { axum::serve(listener, app).await } => result?,
+        result = shutdown(&closing, drain_limit) => result?,
+    }
+    Ok(())
+}
+
+async fn shutdown(runs: &runs::Runs, limit: std::time::Duration) -> Result<()> {
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await?;
+    #[cfg(not(unix))]
+    runs.drain(limit).await;
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate())?;
+        let mut int = signal(SignalKind::interrupt())?;
+        tokio::select! { _ = term.recv() => {}, _ = int.recv() => {} }
+        tokio::select! {
+            _ = runs.drain(limit) => {},
+            _ = term.recv() => {},
+            _ = int.recv() => {},
+        }
+    }
     Ok(())
 }
 

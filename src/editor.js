@@ -32,6 +32,7 @@
       #pinned { color:#9cd9ff; font:12px/1.5 ui-monospace,monospace }
       #checked { display:block; color:#b1bbca; margin-top:3px }
       #warning { color:#ffce84; margin-top:5px }
+      #unavailable { color:#ffce84 }
       #warning:empty { display:none }
       output { display:block; margin:12px 0 }
       progress { width:100%; accent-color:#79e8be }
@@ -68,6 +69,7 @@
       <details id="steps" hidden>
         <summary></summary>
         <ol aria-label="Block status and elapsed time" tabindex="0"></ol>
+        <div id="unavailable" role="status"></div>
         <div id="events" role="log" aria-label="Recent run events"></div>
       </details>
       <button id="start">Run saved pipeline</button>
@@ -79,30 +81,24 @@
   const output = el('output'), progress = el('progress');
   const steps = el('#steps');
 
-  // Selects a line, or only focuses the block when line is omitted. Never edits or saves.
-  function revealLine(block, line) {
+  // Goes to a block without editing or saving. Returns why its code cannot be shown, or ''.
+  function revealBlock(block) {
     const header = Array.from(document.querySelectorAll('.code-block-header-sticky')).find(node =>
       Array.from(node.querySelectorAll('*')).some(child => !child.childElementCount && child.textContent === block));
-    // The first editor beside the header holds the block. A later one holds its callback.
-    const node = header?.parentElement.querySelector('.monaco-editor');
-    const editor = node && window.monaco?.editor.getEditors().find(item => item.getDomNode() === node);
-    const model = editor?.getModel();
-    if (!model || (line !== undefined && !(Number.isInteger(line) && line > 0 && line <= model.getLineCount()))) return false;
+    if (!header) return block + ' is not shown in the editor. Unhide it, or check whether it was renamed or removed.';
     // Mage blurs the editor of a block that is not selected.
     header.click();
-    if (line) editor.setSelection({
-      startLineNumber:line, startColumn:1, endLineNumber:line, endColumn:model.getLineMaxColumn(line),
-    });
-    editor.focus();
-    // The editor grows with its content, so the page has to scroll instead.
+    // The first editor beside the header holds the block. A later one holds its callback.
+    const node = header.parentElement.querySelector('.monaco-editor');
+    if (node) window.monaco?.editor.getEditors().find(item => item.getDomNode() === node)?.focus();
+    // The header is sticky, so scroll to the top of its container instead.
     const mark = document.createElement('div');
-    mark.style.cssText = 'position:absolute;height:1px;top:' + (editor.getTopForLineNumber(line || 1) - editor.getScrollTop()) + 'px';
-    node.append(mark);
+    mark.style.cssText = 'position:absolute;height:1px;top:0';
+    header.parentElement.append(mark);
     mark.scrollIntoView({ block:'center' });
     mark.remove();
-    return true;
+    return node ? '' : block + ' has no open code. Expand the block to see it.';
   }
-  window.pipelark = { revealLine };
 
   function showSteps(run, active) {
     steps.hidden = !run.blocks.length;
@@ -111,16 +107,14 @@
       steps.dataset.partition = run.partition;
       steps.open = true;
       el('#events').replaceChildren();
+      el('#unavailable').textContent = '';
       el('ol').replaceChildren(...run.blocks.map(name => {
         const row = document.createElement('li');
         const label = document.createElement('button');
         label.textContent = name;
-        label.onclick = () => {
-          const line = Number(row.dataset.line) || undefined;
-          if (!revealLine(name, line)) output.textContent = line
-            ? 'Cannot show line ' + line + ' of ' + name + '. Expand the block or check whether the code changed.'
-            : 'Cannot show ' + name + '. Expand the block in the editor first.';
-        };
+        label.title = 'Go to block';
+        // Status polling rewrites the main output, so this notice has its own element.
+        label.onclick = () => { el('#unavailable').textContent = revealBlock(name); };
         row.append(label, document.createElement('small'));
         return row;
       }));
@@ -132,12 +126,9 @@
       if (i < run.completed) state = 'Done';
       else if (count) state = run.state[0].toUpperCase() + run.state.slice(1);
       row.dataset.state = state;
-      const line = state === 'Failed' && run.error_line || '';
-      row.dataset.line = line;
-      row.firstChild.title = line ? 'Go to line ' + line : 'Go to block';
       const ms = run.stage_ms?.[i];
       const time = ms == null ? '' : ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(2) + ' s';
-      row.lastChild.textContent = state + (line ? ' · line ' + line : '') + (count > 1 ? ' · ×' + count : '') + (time ? ' · ' + time : '');
+      row.lastChild.textContent = state + (count > 1 ? ' · ×' + count : '') + (time ? ' · ' + time : '');
     });
     const events = el('#events');
     const lines = run.logs?.slice(-4).map(e => [e.block,e.message].filter(Boolean).join(' · ')).join('\n');
@@ -176,7 +167,7 @@
       expand(false);
       toggle.textContent = 'Run with Pipelark';
       el('strong').textContent = id ? decodeURIComponent(id) : '';
-      output.textContent = '';
+      output.textContent = el('#unavailable').textContent = '';
       progress.hidden = steps.hidden = true;
     }
   }

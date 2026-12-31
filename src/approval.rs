@@ -29,6 +29,9 @@ struct Proposal {
     // Accepted Git revision those blocks were read from. None for local files and other actions.
     #[serde(default)]
     revision: Option<String>,
+    // What a schedule change does to the state it was checked against. Empty for other actions.
+    #[serde(default)]
+    effects: String,
 }
 
 // Any value except 0 enables the gate, so a typo cannot silently disable it.
@@ -146,13 +149,22 @@ fn stop_target(args: &Value) -> Result<(&str, &str)> {
     Ok((id, batch))
 }
 
+fn minute_line(minute: &Value) -> String {
+    let time = minute.as_i64().and_then(local_time);
+    format!(
+        "  {minute}  {}\n",
+        time.as_deref().unwrap_or("unknown time")
+    )
+}
+
 /// Refuses settings that `schedules.set` would reject as stale, using the same read as `schedules.get`.
+/// Returns the effects of the change on that state, for the operator's review.
 async fn check_schedule(
     project: &Project,
     runs: &crate::runs::Runs,
     access: Option<&Access>,
     args: &Value,
-) -> Result<()> {
+) -> Result<String> {
     let id = args["pipeline"].as_str().context("Expected pipeline")?;
     let input = &args["input"];
     ensure!(
@@ -162,6 +174,10 @@ async fn check_schedule(
     let parsed: crate::schedule::Schedule = serde_json::from_value(input.clone())
         .map_err(|e| anyhow::anyhow!("Invalid schedule settings: {e}"))?;
     let wanted = json!(parsed);
+    ensure!(
+        !studio::recovery() || wanted["enabled"] != true,
+        "Recovery mode allows schedule pauses only"
+    );
     let report = operations::call(
         (project.clone(), runs.clone()),
         access.cloned().map(axum::Extension),
@@ -186,20 +202,101 @@ async fn check_schedule(
         let items = value.as_array().into_iter().flatten();
         items.map(Value::to_string).collect()
     };
+    let changed: Vec<&str> = [
+        "enabled",
+        "times",
+        "days",
+        "calendar",
+        "parameters",
+        "hold_on_failure",
+        "schedule_name",
+    ]
+    .into_iter()
+    .filter(|&k| match k {
+        "times" | "days" => set(&wanted[k]) != set(&current[k]),
+        // Omitting these keeps the saved value.
+        "hold_on_failure" => !wanted[k].is_null() && wanted[k] != json!(current[k] == true),
+        "schedule_name" => !wanted[k].is_null() && wanted[k] != current[k],
+        _ => wanted[k] != current[k],
+    })
+    .collect();
     let clears = wanted["enabled"] != true
-        || current["enabled"] != true
-        || ["calendar", "parameters"]
+        || changed
             .iter()
-            .any(|k| wanted[*k] != current[*k])
-        || ["times", "days"]
-            .iter()
-            .any(|k| set(&wanted[*k]) != set(&current[*k]));
+            .any(|k| !matches!(*k, "hold_on_failure" | "schedule_name"));
+    let check = input["check_now"] == true;
+    let gap = &input["review_gap"];
+    let quick = check || !gap.is_null();
+    ensure!(
+        !quick || (changed.is_empty() && release.is_null()),
+        "Send check_now or review_gap with the current settings unchanged and without acknowledge_minute"
+    );
+    let pending = queue["pending"].as_array().map_or(&[][..], Vec::as_slice);
+    ensure!(
+        !check
+            || (!pending.is_empty()
+                && !queue["retry_at"].is_null()
+                && queue["last_uncertain"].is_null()),
+        "No start is waiting for a retry, or another one is in progress or held. Read schedules.get and check queue"
+    );
+    ensure!(
+        gap.is_null() || *gap == queue["coverage_gap"],
+        "Interval {gap} is not the current queue.coverage_gap. Read schedules.get and review it again"
+    );
     let expected = &input["expected_pending"];
     ensure!(
         expected.is_null() || !(clears || !release.is_null()) || *expected == queue["pending"],
         "Queued starts changed. Read schedules.get, review queue.pending and propose the change again"
     );
-    Ok(())
+    let mut effects = String::new();
+    for k in changed {
+        if k == "parameters" {
+            // Names only. The new values are in the arguments and old ones are not copied to disk.
+            let (old, new) = (current[k].as_object(), wanted[k].as_object());
+            let names: BTreeSet<&String> = old
+                .into_iter()
+                .chain(new)
+                .flat_map(|map| map.keys())
+                .filter(|name| old.and_then(|m| m.get(*name)) != new.and_then(|m| m.get(*name)))
+                .collect();
+            effects.push_str(&format!("Changes parameters {names:?}\n"));
+        } else {
+            effects.push_str(&format!(
+                "Changes {k} from {} to {}\n",
+                current[k], wanted[k]
+            ));
+        }
+    }
+    if clears && !pending.is_empty() {
+        effects.push_str(&format!("Cancels waiting starts: {}\n", pending.len()));
+        effects.extend(pending.iter().map(minute_line));
+        if expected.is_null() {
+            effects.push_str("Starts that join the queue after this proposal are cancelled too\n");
+        }
+    }
+    if !release.is_null() {
+        effects.push_str("Releases this held start without running it again\n");
+        effects.push_str(&minute_line(release));
+    }
+    if check {
+        effects.push_str("Retries the oldest waiting start on the next scheduler pass. It runs if its checks pass\n");
+        effects.extend(pending.first().map(minute_line));
+    }
+    if let Some(range) = queue["coverage_gap"].as_array()
+        && (clears || !gap.is_null())
+    {
+        effects
+            .push_str("Dismisses the warning for this unchecked interval. Runs nothing for it\n");
+        effects.extend(range.iter().map(minute_line));
+    }
+    if quick {
+        effects.push_str("Keeps the settings, waiting starts and schedule revision\n");
+    } else if effects.is_empty() {
+        effects.push_str(
+            "Changes no setting. Advances the schedule revision and retries a postponed start\n",
+        );
+    }
+    Ok(effects)
 }
 
 fn selected_minutes(args: &Value) -> Option<BTreeSet<i64>> {
@@ -262,9 +359,11 @@ pub async fn gate(
         let (id, batch) = stop_target(args)?;
         crate::backfill::validate_stop(id, batch)?;
     }
-    if action == "schedules.set" {
-        check_schedule(project, runs.context("Missing Studio")?, access, args).await?;
-    }
+    let effects = if action == "schedules.set" {
+        check_schedule(project, runs.context("Missing Studio")?, access, args).await?
+    } else {
+        String::new()
+    };
     let (risk_blocks, revision) = if action == "backfills.run" {
         let id = args["pipeline"].as_str().context("Expected pipeline")?;
         let (blocks, sha) =
@@ -316,6 +415,7 @@ pub async fn gate(
             approved: false,
             risk_blocks,
             revision,
+            effects,
         });
         Ok(())
     })?;
@@ -414,8 +514,7 @@ fn describe(proposal: &Proposal) -> Result<String> {
         && let Some(minutes) = selected_minutes(&args)
     {
         for minute in &minutes {
-            let time = local_time(*minute).unwrap_or_else(|| "unknown time".into());
-            changes.push_str(&format!("  {minute}  {time}\n"));
+            changes.push_str(&minute_line(&json!(minute)));
         }
         changes.push_str(&format!(
             "Backfill {} scheduled minutes, one run each, oldest first\n",
@@ -424,6 +523,7 @@ fn describe(proposal: &Proposal) -> Result<String> {
         changes.push_str(&risk_summary(proposal.risk_blocks.as_deref()));
         args["input"]["minutes"] = json!("(listed below)");
     }
+    changes.push_str(&proposal.effects);
     Ok(printable(&format!("{args:#}\n{changes}")))
 }
 

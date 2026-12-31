@@ -56,7 +56,7 @@
 #overviewAttention li > div:first-child { display:grid; gap:3px; flex:1 1 280px; min-width:0; overflow-wrap:anywhere }
 #overviewAttention li strong { font:600 13px var(--mono) }
 #overviewAttention li span { color:var(--red); font-size:12px }
-#overviewAttention li[data-state=started] span { color:var(--amber) }
+#overviewAttention li:is([data-state=started],[data-state=plan]) span { color:var(--amber) }
 #overviewAttention button { min-height:30px; padding:0 10px; font-size:12px }
 #attentionMore { margin-top:8px }
 #overviewStats {
@@ -219,7 +219,7 @@
     <section id="overviewAttention" aria-labelledby="attentionTitle" hidden>
       <div class="row spread overview-heading">
         <h3 id="attentionTitle">Needs attention</h3>
-        <small>Latest run failed or has no result · Check destinations before running again</small>
+        <small>Failures, missing results and plan issues · Check destinations before running again</small>
       </div>
       <ul id="attentionList"></ul>
       <button id="attentionMore" type="button" aria-controls="attentionList" hidden></button>
@@ -439,43 +439,73 @@ function compareRuns(groups, selected = current?.uuid) {
   // A start without a result, confirmed absent from a later live snapshot.
   const unresolved = e => e.state === 'started' && e.timestamp_ms < liveAt && !entries.has(key(e)) && !leaving.has(key(e));
 
-  // Uncertain runs first. Skips pipelines that are running again, and those missing from the workspace.
+  // Saved metadata or source findings already in the inventory. No extra requests.
+  function planIssue(p) {
+    if (p.verdict !== 'plannable') return {text:'Plan issue at last reload · ' + (p.reason || 'Review the plan.')};
+    const finding = p.findings?.[0];
+    return finding && {text:'Source issue at last check · ' + finding.block + ' · ' + finding.reason, block:finding.block};
+  }
+
+  // Uncertain runs first. A later run on another partition does not settle an earlier start.
+  // Skips failures of pipelines that are running again, and pipelines missing from the workspace.
   function incidents() {
     const groups = new Map(), retrying = new Set([...entries.keys()].map(id => JSON.parse(id)[0]));
     for (const event of runs) {
       const id = event.pipeline;
-      if (retrying.has(id) || (event.state === 'started' && (groups.has(id) || !unresolved(event)))) continue;
-      if (!groups.has(id)) groups.set(id, []);
-      groups.get(id).push(event);
+      if (event.state === 'started' ? !unresolved(event) : retrying.has(id)) continue;
+      if (!groups.has(id)) {
+        const pipeline = inventory?.pipelines.find(p => p.uuid === id);
+        groups.set(id, {id, pipeline, latest:event, settled:[], open:[], issue:pipeline && planIssue(pipeline)});
+      }
+      groups.get(id)[event.state === 'started' ? 'open' : 'settled'].push(event);
     }
-    return [...groups.values()].filter(([latest]) => ['failed', 'started'].includes(latest.state) &&
-      inventory?.pipelines.some(p => p.uuid === latest.pipeline))
-      .sort(([a], [b]) => (b.state === 'started') - (a.state === 'started'));
+    const rank = r => r.latest.state === 'started' ? 0 : r.latest.state === 'failed' ? 1 : r.open.length ? 2 : 3;
+    return [...groups.values()].filter(r => r.pipeline && (rank(r) < 3 || r.issue)).sort((a, b) => rank(a) - rank(b));
   }
 
-  function attentionRow(events) {
-    const [event] = events, id = event.pipeline, uncertain = event.state === 'started';
-    const other = events.findIndex(e => e.state !== 'failed');
-    const streak = other < 0 ? events.length : other;
-    const success = events.find(e => e.state === 'completed');
+  function showStarts(id) {
+    filter = 'started';
+    search.value = id;
+    render();
+    $('overviewStats').scrollIntoView({block:'start'});
+    search.focus({preventScroll:true});
+  }
+
+  function attentionRow({id, latest, settled, open, issue}) {
+    const failed = latest.state === 'failed', uncertain = !failed && open.length > 0;
+    const event = uncertain ? open[0] : latest;
+    const other = settled.findIndex(e => e.state !== 'failed');
+    const streak = other < 0 ? settled.length : other;
+    const success = settled.find(e => e.state === 'completed');
     const ended = event.blocks?.length > 0 && event.completed >= event.blocks.length;
-    const reason = uncertain ? 'No result recorded. It may still be running. Check the worker and destination before retrying.'
+    const reason = uncertain ? event === latest ? 'No result recorded. It may still be running. Check the worker and destination before retrying.'
+        : 'An earlier start has no result. Later runs do not confirm its writes. Check its destination.'
+      : !failed ? issue.text
       : event.quality_failed ? (event.block || 'A block') + ' failed its quality check'
       : ended ? 'Failed after the last block' : event.block ? 'Failed at ' + event.block : 'Failed before the first block';
     const item = element('li'), text = element('div'), actions = element('div', 'row');
-    item.dataset.state = event.state;
-    text.append(element('strong', '', id), element('span', '', reason),
-      element('small', '', [(uncertain ? 'Started ' : '') + stamp(event.timestamp_ms), uncertain && 'Partition ' + event.partition, streak > 1 && streak + ' failures in a row',
-        success ? 'Last success ' + stamp(success.timestamp_ms) : 'No success in recent history'].filter(Boolean).join(' · ')));
-    function action(name, target, after) {
+    item.dataset.state = uncertain ? 'started' : failed ? 'failed' : 'plan';
+    text.append(element('strong', '', id), element('span', '', reason));
+    if (issue && (uncertain || failed)) text.append(element('span', '', issue.text));
+    text.append(element('small', '', [
+      (uncertain ? 'Started ' : failed ? '' : 'Last run ' + label(latest.state).toLowerCase() + ' ') + stamp(event.timestamp_ms),
+      uncertain && event.schedule_name, uncertain && 'Partition ' + event.partition,
+      uncertain ? open.length > 1 && open.length + ' starts without a result'
+        : open.length > 0 && open.length + (open.length === 1 ? ' earlier start' : ' earlier starts') + ' without a result',
+      streak > 1 && streak + ' failures in a row',
+      (uncertain || failed) && (success ? 'Last success ' + stamp(success.timestamp_ms) : 'No success in recent history')
+    ].filter(Boolean).join(' · ')));
+    function add(name) {
       const button = element('button', '', name);
-      pipelineLink(button, id, target, after);
       button.setAttribute('aria-label', name + ' for ' + id);
       button.dataset.action = JSON.stringify([id, name]);
       actions.append(button);
+      return button;
     }
-    if (event.block && !ended && !uncertain) action('Open failed block', event.block);
-    action('Run details', null, () => showMonitor('historyTab'));
+    if (failed && event.block && !ended) pipelineLink(add('Open failed block'), id, event.block);
+    if (issue) pipelineLink(add(issue.block ? 'Open source issue' : 'Review plan'), id, issue.block);
+    if (open.length > 1 || (open.length && !uncertain)) add('Show missing results').onclick = () => showStarts(id);
+    pipelineLink(add('Run details'), id, null, () => showMonitor('historyTab'));
     item.append(text, actions);
     return item;
   }

@@ -56,6 +56,22 @@ partition against `runs.active`, check the worker and reconcile the destination
 before retrying. Acknowledging a schedule hold releases the queue without
 inventing an outcome for the interrupted partition.
 
+### Find the failing line
+
+When native Python reports where a block failed, the outcome event includes
+two optional fields beside `block`.
+
+| Field | Meaning |
+| --- | --- |
+| `error_line` | Line number in that block's source at the event's `revision` |
+| `error_kind` | Fixed category such as `key`, `type` or `connection` |
+
+Exception messages, class names and file paths stay out of history. Null or
+missing means the cause was not captured, as in older records. A captured
+line does not establish what the block already wrote. Check the destination
+before retrying. An older binary removes both fields from local history the
+next time it writes the file.
+
 ## Downgrade with named schedules
 
 A controller built from `372eba1` rejects a schedule file containing
@@ -104,6 +120,34 @@ Local files live under `$PIPELARK_STATE_DIR/history` or
 Keep the directory private and outside Git. Each write replaces the entire
 JSON file under a lock. For large histories, use PostgreSQL.
 
+## Index an existing PostgreSQL history
+
+New databases get these indexes from [events.sql](../deploy/events.sql).
+Databases created with an earlier version need them added once. Without
+them, pipeline history and the scheduler's startup check can scan the whole
+project and reach the three-second statement limit. If the startup check
+fails, the scheduler repeats `Scheduled starts paused. Cannot check run
+history` and starts nothing.
+
+1. Connect with `psql` as the table owner. Run each statement on its own,
+   outside a transaction. `CONCURRENTLY` lets runs keep recording events
+   while the index builds.
+
+   ```sql
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS pipelark_pipeline_events
+       ON public.pipelark_events (project, (event->>'pipeline'), id DESC);
+   CREATE INDEX CONCURRENTLY IF NOT EXISTS pipelark_scheduled_events
+       ON public.pipelark_events (project, ((event->>'scheduled_minute')::bigint));
+   ANALYZE public.pipelark_events;
+   ```
+
+2. Run `\d public.pipelark_events`. If an interrupted build left an index
+   marked `INVALID`, remove it with `DROP INDEX CONCURRENTLY` and create it
+   again. `IF NOT EXISTS` skips an invalid index.
+
+No restart is needed. The indexes use extra disk space and leave events
+unchanged. Older binaries work with them.
+
 ## Opt in to PostgreSQL cleanup
 
 With [PostgreSQL storage](agent-storage.md), the local file maximum has no
@@ -134,7 +178,7 @@ Messages omit the `psql` output because it can name private hosts.
 | Message | Check |
 | --- | --- |
 | `PostgreSQL connection failed or was lost` | The libpq service, password file, network and server availability. |
-| `PostgreSQL rejected the history operation` | [events.sql](../deploy/events.sql), grants, locks, the three-second statement limit and whether the server is a read-only replica. |
+| `PostgreSQL rejected the history operation` | [events.sql](../deploy/events.sql), grants, locks, [missing indexes](#index-an-existing-postgresql-history), the three-second statement limit and whether the server is a read-only replica. |
 | `PostgreSQL history operation timed out after 7s` | Server load and network stalls. |
 
 After a lost connection or timeout on a write, the event may already be

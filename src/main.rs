@@ -73,7 +73,7 @@ enum Outcome {
 }
 
 enum BlockEvent {
-    FailureLine(u32),
+    FailureLine(u32, String),
     Attempt(u64),
     Completed,
 }
@@ -93,6 +93,7 @@ struct Trace<'a> {
     blocks: Vec<String>,
     worker_usage: Option<history::WorkerUsage>,
     quality_failed: bool,
+    failure: Option<(u32, String)>,
     stage_ms: Vec<u64>,
     stage_start: Option<std::time::Instant>,
 }
@@ -109,7 +110,9 @@ impl Trace<'_> {
             .and_then(|m| u64::try_from(m).ok())
             .and_then(|m| m.checked_mul(60_000))
             .and_then(|due| self.started_ms.checked_sub(due));
+        let failure = self.failure.as_ref().filter(|_| state == "failed");
         let event = serde_json::json!({
+            "error_line":failure.map(|f| f.0), "error_kind":failure.map(|f| &f.1),
             "started_ms": self.started_ms, "schedule_delay_ms": schedule_delay_ms,
             "schedule_elapsed_ms": schedule_delay_ms.and_then(|delay| delay.checked_add(duration_ms)),
             "worker_usage": self.worker_usage, "quality_failed": self.quality_failed,
@@ -308,6 +311,7 @@ impl Project {
             blocks: blocks.iter().map(|b| b.uuid.clone()).collect(),
             worker_usage: None,
             quality_failed: false,
+            failure: None,
             stage_ms: Vec::new(),
             stage_start: None,
         };
@@ -330,14 +334,18 @@ impl Project {
                 |block, event| {
                     trace.block = Some(block.to_owned());
                     match event {
-                        BlockEvent::FailureLine(_) => {}
+                        BlockEvent::FailureLine(line, ref kind) => {
+                            trace.failure = Some((line, kind.clone()))
+                        }
                         BlockEvent::Attempt(_) => {
+                            trace.failure = None;
                             trace.attempts += 1;
                             trace
                                 .stage_start
                                 .get_or_insert_with(std::time::Instant::now);
                         }
                         BlockEvent::Completed => {
+                            trace.failure = None;
                             trace.completed += 1;
                             trace.stage_ms.push(
                                 trace
@@ -526,7 +534,10 @@ impl Project {
                                         | "other"
                                 )
                             {
-                                progress(&block.uuid, BlockEvent::FailureLine(line as u32));
+                                progress(
+                                    &block.uuid,
+                                    BlockEvent::FailureLine(line as u32, kind.to_owned()),
+                                );
                                 failure = format!(" Python error ({kind}) at line {line}.");
                             }
                             continue;
@@ -1112,7 +1123,7 @@ async fn run_cli(args: Vec<String>) -> Result<()> {
                         BlockEvent::Attempt(attempt) => {
                             eprintln!("Running {b} · attempt {attempt}")
                         }
-                        BlockEvent::FailureLine(_) => {}
+                        BlockEvent::FailureLine(..) => {}
                         BlockEvent::Completed => eprintln!("Completed {b}"),
                     },
                 )

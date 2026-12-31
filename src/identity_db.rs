@@ -1,6 +1,10 @@
 use crate::auth::now;
 use anyhow::{Context, Result, anyhow, ensure};
-use postgres::{Config, IsolationLevel, config::SslMode};
+use postgres::{
+    Config, IsolationLevel, Socket,
+    config::{SslMode, SslNegotiation},
+    tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream},
+};
 use rusqlite::{Connection, TransactionBehavior};
 use rustls::{
     ClientConfig, RootCertStore,
@@ -10,9 +14,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     env, fs,
+    future::Future,
+    io,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::OnceLock,
+    task::{Context as Task, Poll},
     time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    time::{Instant, Sleep, sleep_until, timeout_at},
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 
@@ -42,9 +54,114 @@ const SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS oauth_expiration ON oauth_grants(expires);
     CREATE INDEX IF NOT EXISTS oauth_family ON oauth_grants(family,stage,used);";
 
+// Must exceed the server-side statement and lock timeouts set below.
+const DEADLINE: Duration = Duration::from_secs(10);
+const SSL_REQUEST: [u8; 8] = [0, 0, 0, 8, 4, 210, 22, 47];
+
+type RustlsConnect = <MakeRustlsConnect as MakeTlsConnect<Socket>>::TlsConnect;
+type RustlsStream = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Stream;
+
+// The driver only limits the TCP connect. A server that accepts and then stalls
+// would hold a sign-in forever, so everything after it shares one deadline.
+#[derive(Clone)]
+struct DeadlineTls(MakeRustlsConnect);
+struct DeadlineConnect(RustlsConnect);
+struct DeadlineStream {
+    stream: RustlsStream,
+    deadline: Pin<Box<Sleep>>,
+}
+
+fn timed_out() -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, "identity database deadline")
+}
+
+impl MakeTlsConnect<Socket> for DeadlineTls {
+    type Stream = DeadlineStream;
+    type TlsConnect = DeadlineConnect;
+    type Error = <MakeRustlsConnect as MakeTlsConnect<Socket>>::Error;
+
+    fn make_tls_connect(&mut self, host: &str) -> Result<DeadlineConnect, Self::Error> {
+        MakeTlsConnect::<Socket>::make_tls_connect(&mut self.0, host).map(DeadlineConnect)
+    }
+}
+
+impl TlsConnect<Socket> for DeadlineConnect {
+    type Stream = DeadlineStream;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = io::Result<DeadlineStream>> + Send>>;
+
+    fn connect(self, mut socket: Socket) -> Self::Future {
+        Box::pin(async move {
+            let deadline = Instant::now() + DEADLINE;
+            let handshake = async {
+                // Standard TLS negotiation, done here so the deadline covers it.
+                socket.write_all(&SSL_REQUEST).await?;
+                if socket.read_u8().await? != b'S' {
+                    return Err(io::Error::other("server does not support TLS"));
+                }
+                self.0.connect(socket).await
+            };
+            let stream = timeout_at(deadline, handshake)
+                .await
+                .map_err(|_| timed_out())??;
+            Ok(DeadlineStream {
+                stream,
+                deadline: Box::pin(sleep_until(deadline)),
+            })
+        })
+    }
+}
+
+impl DeadlineStream {
+    fn poll_live<T>(
+        &mut self,
+        cx: &mut Task<'_>,
+        poll: impl FnOnce(Pin<&mut RustlsStream>, &mut Task<'_>) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        if self.deadline.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(timed_out()));
+        }
+        poll(Pin::new(&mut self.stream), cx)
+    }
+}
+
+impl AsyncRead for DeadlineStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Task<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.poll_live(cx, |stream, cx| stream.poll_read(cx, buf))
+    }
+}
+
+impl AsyncWrite for DeadlineStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Task<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.poll_live(cx, |stream, cx| stream.poll_write(cx, buf))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Task<'_>) -> Poll<io::Result<()>> {
+        self.poll_live(cx, |stream, cx| stream.poll_flush(cx))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Task<'_>) -> Poll<io::Result<()>> {
+        self.poll_live(cx, |stream, cx| stream.poll_shutdown(cx))
+    }
+}
+
+impl TlsStream for DeadlineStream {
+    fn channel_binding(&self) -> ChannelBinding {
+        self.stream.channel_binding()
+    }
+}
+
 enum Backend {
     Sqlite(PathBuf),
-    Postgres(Box<Config>, MakeRustlsConnect),
+    Postgres(Box<Config>, DeadlineTls),
 }
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
@@ -103,11 +220,13 @@ fn postgres(path: &Path, root: &Path) -> Result<Backend> {
         .user(&settings.user)
         .password(settings.password)
         .ssl_mode(SslMode::Require)
+        // Skips the driver's unbounded negotiation. DeadlineConnect performs it.
+        .ssl_negotiation(SslNegotiation::Direct)
         .connect_timeout(Duration::from_secs(5))
         .options("-c search_path=pipelark_identity -c statement_timeout=5000 -c lock_timeout=3000 -c idle_in_transaction_session_timeout=10000");
     Ok(Backend::Postgres(
         Box::new(config),
-        MakeRustlsConnect::new(tls),
+        DeadlineTls(MakeRustlsConnect::new(tls)),
     ))
 }
 

@@ -1290,14 +1290,14 @@ function controls() {
   $('save').hidden = gitMode() && !canPublish();
   $('save').firstChild.textContent = gitMode() ? 'Commit & push ' : 'Save ';
   $('save').title = gitMode() ? 'Publish this block to origin/' + gitBranch() : 'Save changes';
-  const draftOnly = !recovering() && canPublish() && online && plan?.revision && !changed() && (busy() || run?.editing_locked);
+  const draftOnly = !recovering() && canPublish() && online && plan?.revision && (changed() || busy() || run?.editing_locked);
   code.readOnly = !!file?.pendingRevision || current?.edit === false || !file?.loaded || (!draftOnly && !canEdit()) || !!locked;
   $('save').disabled = code.readOnly || !canEdit() || !dirty();
   $('dirty').hidden = !dirty();
-  $('fileState').textContent = file?.saving ? 'Saving…' : draftOnly && !code.readOnly ? 'Local draft · publish after the run' : dirty() ? 'Unsaved changes'
+  $('fileState').textContent = file?.saving ? 'Saving…' : draftOnly && !code.readOnly && dirty() ? (changed() ? 'Local draft · compare before switching commits' : 'Local draft · publish after the run') : dirty() ? 'Unsaved changes'
     : file?.pendingRevision ? 'Published · review revision'
     : !file?.loaded ? '' : recovering() ? 'Read-only · recovery' : current?.edit === false ? 'Read-only · team policy'
-    : !online ? 'Read-only · offline' : busy() || run?.editing_locked ? 'Read-only during run'
+    : !online ? 'Read-only · offline' : draftOnly && !code.readOnly ? 'Editing locally' : busy() || run?.editing_locked ? 'Read-only during run'
     : changed() ? 'Read-only · review commit' : canPublish() ? 'Git · ' + gitBranch()
     : gitMode() ? 'Read-only · Git' : file.saved ? 'Saved' : 'Saved on disk';
   if ($('settingsDialog').open) renderSettings();
@@ -2301,7 +2301,7 @@ function showSource() {
   $('revisionBar').hidden = !warning;
   $('revisionNote').textContent = warning;
   $('useRevision').hidden = !newer;
-  $('useRevision').textContent = 'Use ' + short(available);
+  $('useRevision').textContent = (dirty() ? 'Compare with ' : 'Use ') + short(available);
   $('useRevision').title = available || '';
   $('useRevision').disabled = !!busy() || submitting;
   $('sourceText').textContent = git
@@ -2561,8 +2561,47 @@ $('settingsReview').onclick = () => {
   $('pipelines').querySelector('button')?.focus();
 };
 $('checkSource').onclick = () => status();
-$('useRevision').onclick = () => {
-  if (!canLeave() || busy() || !changed()) return;
+$('useRevision').onclick = async () => {
+  if (busy() || !changed()) return;
+  if (dirty()) {
+    const target = file, revision = run.sync.revision;
+    const dialog = element('dialog', 'revision-review');
+    const close = element('button', 'ghost', 'Keep editing');
+    const body = element('div', 'revision-columns');
+    const note = element('p', '', 'Loading the new revision…');
+    const draft = element('textarea');
+    draft.readOnly = true;
+    draft.rows = 16;
+    draft.value = code.value;
+    draft.setAttribute('aria-label', 'Local draft');
+    const local = element('div');
+    local.append(element('strong', '', 'Local draft'), draft);
+    body.append(local);
+    close.onclick = () => dialog.close();
+    dialog.append(element('h2', '', 'Review ' + short(revision)), note, body, close);
+    dialog.setAttribute('aria-label', 'Review incoming changes');
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+    try {
+      const incoming = await api(target.path);
+      if (incoming.revision !== revision || target !== file) throw Error();
+      const remote = element('div');
+      remote.append(element('strong', '', short(revision)), element('pre', '', incoming.code));
+      body.append(remote);
+      note.textContent = (incoming.code === target.original ? 'This block is unchanged. ' : 'This block changed. ') +
+        'Copy your draft before switching. Nothing has been published.';
+      const use = element('button', 'danger', 'Discard draft and switch');
+      use.onclick = () => {
+        if (file !== target || run.sync.revision !== revision || busy() || !canLeave()) return;
+        dialog.close();
+        loadPlan(revision, target.uuid);
+      };
+      dialog.append(use);
+    } catch { note.textContent = 'Cannot compare this revision. Your draft is still in the editor.'; }
+    return;
+  }
+  if (!canLeave()) return;
   $('actionError').textContent = '';
   loadPlan(run.sync.revision, file?.uuid);
 };
@@ -2800,10 +2839,29 @@ async function loadSchedule(p, refresh = false) {
     $('pendingTimes').replaceChildren(...pendingStarts.map(minute =>
       element('li', '', new Date(minute * 60000).toISOString().slice(0,16).replace('T',' '))));
     if (queue) {
+      const queueAction = (title, action) => {
+        if (recovering() || !schedule.enabled) return;
+        const button = element('button', 'ghost', title);
+        button.type = 'button';
+        button.onclick = async () => {
+          if (p !== current || request !== scheduleRequest || $('scheduleToggle').disabled) return;
+          if (action.check_now && !confirm('Check the worker now? The queued run can start immediately.')) return;
+          button.disabled = true;
+          try { await saveSchedule({...schedule, ...action}); }
+          finally { button.disabled = false; }
+        };
+        line.append(button);
+      };
       line.replaceChildren(element(count ? 'b' : 'span', '', count + ' queued'));
       if (queue.coverage_gap) {
         const dates = queue.coverage_gap.map(m => new Date(m * 60000).toISOString().slice(0,16).replace('T',' '));
         line.append(element('span', 'warning', 'Not scanned: ' + dates.join(' – ') + ' UTC. Check deliveries before backfilling.'));
+      }
+      if (queue.coverage_gap) queueAction('Mark as reviewed', {review_gap:queue.coverage_gap});
+      if (schedule.enabled && !recovering() && queue.checked_through != null && Date.now()/60000 - queue.checked_through >= 3) {
+        $('scheduleState').textContent = 'Scheduler check overdue';
+        $('scheduleState').dataset.state = 'waiting';
+        line.append(element('span','warning','Last scan: ' + new Date(queue.checked_through * 60000).toISOString()));
       }
       if (queue.unsaved) line.append(element('span', 'warning', 'Queue changes not persisted'));
       const parts = [];
@@ -2813,6 +2871,7 @@ async function loadSchedule(p, refresh = false) {
       if (queue.last_uncertain != null && review == null) line.append(element('span', '', 'Scheduled run in progress'));
       const issue = preflightDiagnostic(queue);
       if (issue) line.append(issue);
+      if (queue.retry_at != null && count && queue.last_uncertain == null) queueAction('Check now', {check_now:true});
       if (queue.last_rejected != null) line.append(element('span', 'warning', 'Last rejection at ' + new Date(queue.last_rejected * 60000).toLocaleString()));
     }
     $('scheduleEdit').hidden = $('ackSchedule').hidden = recovering();
@@ -3090,7 +3149,7 @@ async function saveSchedule(next) {
   try {
     ++scheduleRequest;
     const {enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure} = next;
-    await api(settingsPath(p),'PUT',JSON.stringify({enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure, expected_pending:clearsQueue || acknowledge_minute != null ? pendingStarts : []}));
+    await api(settingsPath(p),'PUT',JSON.stringify({check_now:next.check_now, review_gap:next.review_gap, enabled, times, days, calendar, parameters, revision, acknowledge_minute, schedule_name, hold_on_failure, expected_pending:clearsQueue || acknowledge_minute != null ? pendingStarts : []}));
     if (p !== current) return;
     $('scheduleDialog').close();
     await loadSchedule(p);
@@ -3260,7 +3319,7 @@ async function loadHistory() {
   const panel = $('history');
   panel.replaceChildren(element('p', 'center', 'Loading history…'));
   try {
-    const { events } = minute == null ? await api('/api/history')
+    const { events } = minute == null ? await api('/api/history?pipeline=' + encodeURIComponent(current.uuid))
       : await api('/api/operate', 'POST', JSON.stringify({
           action:'runs.history', pipeline:current.uuid, input:{scheduled_minute:minute}
         }));
@@ -3297,6 +3356,7 @@ async function loadHistory() {
       summary.title = date.toLocaleString('en');
       const info = element('dl');
       details(info, { Completed:event.completed, Attempts:event.attempts, 'Last block':event.block,
+        ...(event.error_line && event.error_kind ? {'Python error':event.error_kind + ' · line ' + event.error_line} : {}),
         ...(event.started_ms != null ? {Started:new Date(event.started_ms).toISOString()} : {}),
         ...(event.schedule_delay_ms != null ? {'Start delay':duration(event.schedule_delay_ms)} : {}),
         ...(event.schedule_elapsed_ms != null && event.state !== 'running' ?

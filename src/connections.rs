@@ -56,6 +56,37 @@ pub fn list() -> Result<Value> {
     Ok(json!({"scope":"controller","connections":aliases}))
 }
 
+// Fixed text only. Driver messages can contain hosts, users and paths.
+fn failure_hint(code: Option<i32>) -> &'static str {
+    match code {
+        Some(10) => {
+            "Could not read the secret. Check its reference, file permissions and the route to its provider."
+        }
+        Some(11) => {
+            "The connection settings are missing or invalid. Check the variable named by this alias and any SQL proxy entry."
+        }
+        Some(12) => {
+            "The database hostname did not resolve. Check the name, private DNS zone and forwarding rules."
+        }
+        Some(13) => {
+            "No answer in time or no route. Check the DNS resolver, routes in both directions, firewall rules for the port and any proxy upstream."
+        }
+        Some(14) => {
+            "The address refused the connection. Check the port and that the database or proxy is listening on that address."
+        }
+        Some(15) => {
+            "TLS failed. Check the CA file, that the certificate covers this hostname and that the server accepts TLS."
+        }
+        Some(16) => {
+            "The server answered but refused the session. Check the user, password, database, server access rules and connection limit."
+        }
+        Some(17) => {
+            "The session opened, but the test query failed. Check the server and any proxy upstream."
+        }
+        _ => "Verify the secret reference, DNS, route, TLS and database permissions.",
+    }
+}
+
 // Use the same drivers and secret references as native execution. No client SQL.
 pub async fn check(project: &Project, alias: &str) -> Result<Value> {
     static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
@@ -72,19 +103,62 @@ pub async fn check(project: &Project, alias: &str) -> Result<Value> {
         "\n",
         include_str!("../sql_blocks.py"),
         r#"
-import time
-load_secret_files(only=_sql_registry(os.environ['PIPELARK_CONNECTIONS'])[sys.argv[1]]['env'])
-driver,value,_,_ = _sql_connection({'configuration':{'connection':sys.argv[1]}})
-if driver not in ('mysql','postgresql'):
-    raise SystemExit(1)
+import errno, re, socket, ssl, threading, time
+SECRET, SETTINGS, DNS, UNREACHABLE, REFUSED, TLS, LOGIN, QUERY = range(10, 18)
+
+def _check_failure(error):
+    if getattr(error, 'pipelark_sql_stage', None) != 'connect':
+        return QUERY
+    # PyMySQL keeps the socket error. libpq reports only text, so drop quoted names.
+    wrapped = getattr(error, 'original_exception', None)
+    cause = wrapped or error
+    code = error.args[0] if error.args else None
+    text = '' if wrapped else re.sub(r'"[^"]*"', '', str(error)).lower()
+    if isinstance(cause, ssl.SSLError) or code in (2026, 3159):
+        return TLS
+    if 'fatal:' in text or 'no password supplied' in text or (type(code) is int and code // 1000 in (1, 3, 4)):
+        return LOGIN
+    if 'ssl' in text or 'certificate' in text or (not wrapped and isinstance(error, (FileNotFoundError, PermissionError))):
+        return TLS
+    if isinstance(cause, socket.gaierror) or 'could not translate host name' in text or 'failed to resolve host' in text:
+        return DNS
+    if isinstance(cause, ConnectionRefusedError) or 'connection refused' in text:
+        return REFUSED
+    if (isinstance(cause, TimeoutError) or getattr(cause, 'errno', None) in (errno.EHOSTUNREACH, errno.ENETUNREACH)
+            or any(part in text for part in ('timeout expired', 'timed out', 'no route to host', 'network is unreachable'))):
+        return UNREACHABLE
+    return SETTINGS if type(error).__name__ == 'ProgrammingError' else 1
+
+# Dropped packets can outlast the driver timeout. Report the stalled step before the controller deadline.
+stalled = SECRET
+watchdog = threading.Timer(12, lambda: os._exit(stalled))
+watchdog.daemon = True
+watchdog.start()
 try:
+    name = _sql_registry(os.environ['PIPELARK_CONNECTIONS'])[sys.argv[1]]['env']
+    load_secret_files(only=name)
+except (Exception, SystemExit):
+    raise SystemExit(SECRET)
+try:
+    driver,value,_,_ = _sql_connection({'configuration':{'connection':sys.argv[1]}})
+    if driver not in ('mysql','postgresql'):
+        raise SystemExit(1)
     query = _sql_runner(driver,value,'SELECT 1 AS probe')
 except ImportError:
     raise SystemExit(2)
+except Exception:
+    raise SystemExit(SETTINGS)
+stalled = UNREACHABLE
 begin = time.perf_counter_ns()
-if query({}) != [{'probe':1}]:
-    raise SystemExit(1)
-print((time.perf_counter_ns()-begin)//1000)
+try:
+    rows = query({})
+except Exception as error:
+    raise SystemExit(_check_failure(error))
+elapsed = (time.perf_counter_ns()-begin)//1000
+watchdog.cancel()
+if rows != [{'probe':1}]:
+    raise SystemExit(QUERY)
+print(elapsed)
 "#
     );
     let mut cmd = project.python();
@@ -112,7 +186,8 @@ print((time.perf_counter_ns()-begin)//1000)
     );
     ensure!(
         output.status.success(),
-        "Connection check failed. Verify the secret reference, DNS, route, TLS and database permissions."
+        "Connection check failed. {}",
+        failure_hint(output.status.code())
     );
     let micros = String::from_utf8_lossy(&output.stdout)
         .trim()

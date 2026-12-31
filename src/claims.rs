@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
-    io::Write,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
@@ -20,14 +20,23 @@ fn separate(dir: &Path, state: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn reserve(
+/// A synced claim that is not published yet. Dropping it leaves no trace of the minute.
+pub(super) struct Claim {
+    file: NamedTempFile,
+    path: PathBuf,
+    directory: fs::File,
+}
+
+/// Checks the storage and writes the claim without publishing it. On error nothing was
+/// claimed, so the minute can stay pending.
+pub(super) fn prepare(
     revision: &crate::source::Revision,
     id: &str,
     minute: i64,
     partition: &str,
-) -> Result<bool> {
+) -> Result<Option<Claim>> {
     let Some(path) = env::var_os("PIPELARK_SCHEDULE_CLAIM_DIR").map(PathBuf::from) else {
-        return Ok(false);
+        return Ok(None);
     };
     ensure!(
         path.is_absolute()
@@ -65,18 +74,51 @@ pub(super) fn reserve(
         );
     }
 
-    let mut claim = NamedTempFile::new_in(&dir)?;
-    claim.write_all(&serde_json::to_vec(&serde_json::json!({
+    let mut file = NamedTempFile::new_in(&dir).context("Cannot write to claim storage")?;
+    file.write_all(&serde_json::to_vec(&serde_json::json!({
         "pipeline": id,
         "scheduled_minute": minute,
         "partition": partition,
         "revision": revision.sha,
     }))?)?;
-    claim.as_file().sync_all()?;
-    // The validated pipeline ID and original minute are stable across retries and revisions.
-    claim
-        .persist_noclobber(dir.join(format!("{minute}-{id}.claim")))
-        .context("Scheduled minute already claimed or claim storage unavailable")?;
-    directory.sync_all()?;
-    Ok(true)
+    file.as_file().sync_all()?;
+    Ok(Some(Claim {
+        file,
+        // The validated pipeline ID and original minute are stable across retries and revisions.
+        path: dir.join(format!("{minute}-{id}.claim")),
+        directory,
+    }))
+}
+
+impl Claim {
+    /// Publishes the claim. On error the minute may be claimed and must be held for review.
+    pub(super) fn commit(self) -> Result<()> {
+        if let Err(error) = self.file.persist_noclobber(&self.path) {
+            ensure!(
+                error.error.kind() != ErrorKind::AlreadyExists,
+                "Scheduled minute already claimed by {}",
+                owner(&self.path)
+            );
+            return Err(error.error).context("Claim unconfirmed");
+        }
+        self.directory
+            .sync_all()
+            .context("Claim saved but not confirmed on disk")
+    }
+}
+
+fn owner(path: &Path) -> String {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(|claim| claim["partition"].is_string())
+        .map_or_else(
+            || "an unreadable claim".into(),
+            |claim| {
+                format!(
+                    "partition {} at revision {}",
+                    claim["partition"], claim["revision"]
+                )
+            },
+        )
 }

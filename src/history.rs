@@ -36,6 +36,8 @@ struct Event {
     revision: Option<String>,
     completed: u64,
     block: Option<String>,
+    error_line: Option<u32>,
+    error_kind: Option<String>,
     attempts: u64,
     timestamp_ms: u64,
     started_ms: Option<u64>,

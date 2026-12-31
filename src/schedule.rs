@@ -76,6 +76,7 @@ struct Queue {
     #[serde(skip_serializing_if = "Option::is_none")]
     retry_at: Option<i64>,
     // First and last minute never checked because the scheduler was down too long.
+    // Another outage before the review extends it, so no unchecked minute is hidden.
     // Starts due then are not in `dropped`, because their number is unknown.
     #[serde(skip_serializing_if = "Option::is_none")]
     coverage_gap: Option<(i64, i64)>,
@@ -96,6 +97,11 @@ pub struct Schedule {
     acknowledge_minute: Option<i64>,
     #[serde(default, skip_serializing)]
     expected_pending: Option<VecDeque<i64>>,
+    // Requests, never stored. They keep the revision, so a running backfill continues.
+    #[serde(default, skip_serializing)]
+    check_now: bool,
+    #[serde(default, skip_serializing)]
+    review_gap: Option<(i64, i64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hold_on_failure: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,7 +153,11 @@ impl Schedule {
                 missed = self.due(minute)?;
             }
             if missed {
-                self.queue.coverage_gap = Some((first, oldest - 1));
+                let start = self
+                    .queue
+                    .coverage_gap
+                    .map_or(first, |gap| gap.0.min(first));
+                self.queue.coverage_gap = Some((start, oldest - 1));
             }
         }
         for minute in first.max(oldest)..=now {
@@ -1025,12 +1035,62 @@ pub async fn settings(
                 .into_response();
         }
         let now = now_seconds() / 60;
-        let reset = !s.enabled
-            || !current.enabled
-            || s.times != current.times
+        let edited = s.times != current.times
             || s.days != current.days
             || s.calendar != current.calendar
             || s.parameters != current.parameters;
+        if s.check_now || s.review_gap.is_some() {
+            if edited
+                || releasing.is_some()
+                || s.enabled != current.enabled
+                || s.schedule_name != current.schedule_name
+                || s.hold_on_failure
+                    .is_some_and(|hold| hold != current.hold_on_failure.unwrap_or(false))
+            {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Send check_now or review_gap without other schedule changes.",
+                )
+                    .into_response();
+            }
+            if s.review_gap.is_some() && s.review_gap != current.queue.coverage_gap {
+                return (
+                    StatusCode::CONFLICT,
+                    "The unchecked interval changed or was already reviewed. Reopen the schedule.",
+                )
+                    .into_response();
+            }
+            if s.check_now && current.queue.last_uncertain.is_some() {
+                return (
+                    StatusCode::CONFLICT,
+                    "A scheduled start is in progress or awaiting review. Check it first.",
+                )
+                    .into_response();
+            }
+            if s.check_now && (current.queue.pending.is_empty() || current.queue.retry_at.is_none())
+            {
+                return (StatusCode::CONFLICT, "No worker retry is waiting.").into_response();
+            }
+            let old = current.clone();
+            if s.review_gap.is_some() {
+                current.queue.coverage_gap = None;
+            }
+            // Only the wait ends. The scheduler still runs every check before the start.
+            if s.check_now {
+                current.queue.retry_at = None;
+            }
+            state.entries.insert(id.clone(), current);
+            if store.save(&mut state).is_err() {
+                state.entries.insert(id, old);
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not save schedule.",
+                )
+                    .into_response();
+            }
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        let reset = !s.enabled || !current.enabled || edited;
         let expected = s.expected_pending.take();
         if (reset || releasing.is_some())
             && expected

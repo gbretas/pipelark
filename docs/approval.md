@@ -125,6 +125,14 @@ consuming the approval:
 | `revision` | The schedule was saved after it was read. |
 | `expected_pending` | The waiting starts differ and the change would clear them or release a held start. |
 | `acknowledge_minute` | It is not the current `queue.review_minute`. |
+| `check_now` | No start is waiting for a retry, or another start is in progress or held. |
+| `review_gap` | It is not exactly the current `queue.coverage_gap`. |
+
+The review lists the effects below the arguments: each setting with its old and
+new value, the names of changed parameters, and the starts that would be
+cancelled or released. Times use the server's time zone. Effects describe the
+schedule when the proposal was created. If you omit `expected_pending`, starts
+that join the queue later are cancelled too.
 
 Unknown fields, wrong types and callers without the `view`, `run` and
 `schedule` grants are refused at the same point. No proposal is created and no
@@ -136,6 +144,28 @@ after the approval is spent, for example if a start becomes due at that moment,
 the times are invalid or the pipeline plan no longer loads. Omitting
 `expected_pending` skips the queue check, so waiting starts can be cancelled
 without a comparison.
+
+### Retry a start or dismiss a gap
+
+Two requests in `input` leave the settings, waiting starts and `revision`
+unchanged, so an active backfill continues:
+
+- `"check_now": true` ends the wait before the next retry. The scheduler still
+  runs every check, then can start the oldest waiting run.
+- `"review_gap": [FIRST, LAST]` dismisses the `coverage_gap` warning after you
+  check the destination. Copy both minutes from `queue.coverage_gap`. It does
+  not run the missed minutes. Use a [backfill](backfill.md) for that.
+
+Send them with the current `enabled`, `times`, `days`, `calendar`,
+`parameters` and `revision` from `settings`, without `acknowledge_minute`:
+
+```json
+{"action":"schedules.set","pipeline":"daily_sales","input":{"revision":7,"enabled":true,"times":["08:00"],"days":[1,2,3,4,5],"parameters":{},"check_now":true}}
+```
+
+Any other schedule change in the same call is refused. If the start already ran
+or the gap grew during the review, the approved call is refused without
+spending the approval. In recovery mode, only pauses can be proposed.
 
 ## What an approval covers
 

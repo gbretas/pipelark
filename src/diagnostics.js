@@ -29,19 +29,63 @@ function diagnosisLists(causes, steps) {
   return nodes;
 }
 
-// Takes one runs.history event. Returns a section, or null unless a quality check failed.
+// Takes a live run or a history event. Returns null unless it has a valid block line.
+// The kind is optional and must match a label in native.py FAILURE_KINDS.
+function pythonFailure({error_line: line, error_kind: kind}) {
+  if (!Number.isInteger(line) || line < 1 || line > 4294967295) return null;
+  const guidance = {
+    exit:['The code ended the process, for example with sys.exit.', 'Return from the block instead of ending the process.'],
+    import:['A module, or a name inside it, could not be imported.', 'Install the package in the worker environment, or correct the import.'],
+    syntax:['Code loaded at this line has invalid syntax.', 'Correct the file or expression that this line loads.'],
+    name:['A variable or function was used before it was defined.', 'Check the spelling and whether every path defines it.'],
+    attribute:['An object does not have the attribute or method used here. It may be None or another type.', 'Check what the object is before this line.'],
+    key:['A dictionary key or DataFrame column is missing.', 'Compare the names used at this line with the fields in the input.'],
+    index:['A position is out of range, often because a list or table is empty.', 'Check the input size and handle empty input.'],
+    type:['A value has a type that this operation does not accept, such as None or text instead of a number.', 'Check the types of the values used at this line.'],
+    encoding:['Text could not be encoded or decoded.', 'Check the encoding of the source file or response.'],
+    value:['A value has an accepted type but invalid content, such as a malformed number, date or JSON text.', 'Check the input for empty or malformed values.'],
+    arithmetic:['A calculation failed, for example a division by zero.', 'Check for zero or very large values.'],
+    assertion:['An assertion in the code was not met.', 'Compare the asserted condition with the input.'],
+    memory:['The worker could not allocate enough memory.', 'Process less data at a time, or give the worker more memory.'],
+    file_not_found:['A file or folder does not exist on the worker.', 'Check the path on the machine that runs the worker.'],
+    permission:['The worker user is not allowed to do this operation.', 'Check the permissions of the worker user for the file or resource.'],
+    timeout:['An operation in the code timed out. This is not the block time limit.', 'Check the service used at this line and the timeout set in the code.'],
+    connection:['A connection opened by the code was refused, reset or closed.', 'Check that the worker can reach the service used at this line.'],
+    io:['A file, network or other system operation failed.', 'Check the file or service used at this line, and free disk space.'],
+    runtime:['The code or a library reported a runtime error.'],
+    other:['The code or a library raised an error outside the common categories.']
+  };
+  const known = typeof kind === 'string' && Object.hasOwn(guidance, kind) ? kind : null;
+  const name = known?.replaceAll('_', ' ');
+  const [cause, step] = known ? guidance[known] : ['The code at this line raised an exception.'];
+  return {
+    line, cause, step,
+    input:['attribute', 'index', 'key', 'type', 'value'].includes(known),
+    fact:(name ? name + ' · ' : '') + 'line ' + line,
+    text:'Python error' + (name ? ' (' + name + ')' : '') + ' at line ' + line
+  };
+}
+
+// Takes one runs.history event. Returns a section, or null unless it failed a quality check
+// or recorded a Python error line.
 // Uses only the event, so it also works for old runs whose worker log is gone.
 function historyQualityFailure(event) {
-  if (event?.state !== 'failed' || event.quality_failed !== true) return null;
-  const {causes, steps} = qualityGuidance();
+  if (event?.state !== 'failed') return null;
+  const quality = event.quality_failed === true;
+  const python = quality ? null : pythonFailure(event);
+  if (!quality && !python) return null;
+  const {causes, steps} = quality ? qualityGuidance() : {causes:[python.cause], steps:python.step ? [python.step] : []};
   const block = event.block || 'A block';
   const earlier = (event.blocks || []).slice(0, event.completed);
-  steps.push('The check runs after the block, so ' + [...earlier, block].join(', ') +
+  steps.push((quality ? 'The check runs after the block, so ' : '') + [...earlier, block].join(', ') +
     ' may already have written data. Check their destinations before running again.');
   const section = element('section');
-  section.append(element('p', '', block + ' returned, but its output failed a quality check. Later blocks did not start.'),
+  section.append(element('p', '', (quality ? block + ' returned, but its output failed a quality check.' : python.text + ' of ' + block + '.') +
+      ' Later blocks did not start.'),
     ...diagnosisLists(causes, steps),
-    element('small', '', 'History records that a check failed, not which rule.'));
+    element('small', '', quality ? 'History records that a check failed, not which rule.'
+      : 'The line refers to ' + (event.revision ? 'revision ' + short(event.revision) : 'the file used by this run, which may have changed since') +
+        '. History does not record the error text.'));
   return section;
 }
 
@@ -122,6 +166,17 @@ function diagnoseBlock(block) {
   const logs = 'Find “Running ' + run.pipeline + ' in ' + run.partition +
     '” in the terminal or service log of the controller that ran it. Read the error that follows.';
   const confirmStopped = 'Confirm that no worker from this run is still active' + (remote ? ' on ' + plan.executor : '') + '.';
+  // The line belongs to the block that was running. Keep it visible even if the run ended another way.
+  const python = index === at && language === 'python' ? pythonFailure(run) : null;
+  if (python) facts['Python error'] = python.fact;
+  const inputCause = 'Input from ' + list(block.upstream) + ' was empty or had an unexpected type or columns.';
+  const explainPython = () => {
+    result.code = 'Python error';
+    causes.push(python.cause);
+    if (python.input && block.upstream.length) causes.push(inputCause);
+    if (python.step) steps.push(python.step);
+    steps.push(logs + ' If line ' + python.line + ' calls other code, the traceback shows where that code failed.');
+  };
   const reviewWrites = () => {
     steps.push((block.kind === 'data_exporter' || language === 'sql' ? 'Check' : 'If this block writes to an external system, check') +
       ' the destination for partial or committed writes before running again.');
@@ -148,6 +203,11 @@ function diagnoseBlock(block) {
       result.summary = 'Waiting for ' + last + '. Blocks run one at a time.';
     } else if (run.state === 'stopping') {
       result.summary = 'Stop requested. Waiting for the worker to close.';
+      reviewWrites();
+    } else if (python) {
+      result.summary = python.text + '. The worker has not closed yet.';
+      explainPython();
+      steps.push('Wait for the final result before running again.');
       reviewWrites();
     } else if (!run.stalled) {
       result.summary = attempts ? 'Running now. No problem reported.' : 'Next in order. No attempt reported yet.';
@@ -226,7 +286,17 @@ function diagnoseBlock(block) {
     return result;
   }
 
-  if (message.includes('Block ' + uuid + ' timed out after ')) {
+  const timedOut = message.includes('Block ' + uuid + ' timed out after ');
+  // The error came first. A lost connection or timeout after it is a consequence, not the cause.
+  if (python) {
+    result.summary = python.text + '. ' + (timedOut ? 'The worker then did not close within the time limit.' : 'Later blocks did not start.');
+    explainPython();
+    if (remote) steps.push(confirmStopped);
+    reviewWrites();
+    return result;
+  }
+
+  if (timedOut) {
     result.code = 'Block timed out';
     result.summary = 'The block exceeded its time limit and the ' + (remote ? 'controller closed the connection. The worker may still be stopping.' : 'worker was stopped.');
     causes.push(language === 'sql' ? 'The query is slow, reads more data than usual or waits for a lock.'
@@ -271,7 +341,7 @@ function diagnoseBlock(block) {
   } else if (language === 'python') {
     causes.push(native ? 'The block raised an exception, including a missing import or failed quality check.'
       : 'The block or one of its tests raised an exception.');
-    if (block.upstream.length) causes.push('Input from ' + list(block.upstream) + ' was empty or had an unexpected type or columns.');
+    if (block.upstream.length) causes.push(inputCause);
     if (block.output?.policy === 'parquet') causes.push('The output is not one flat pandas DataFrame, which the parquet policy requires.');
   } else {
     causes.push(['go', 'rust'].includes(language) ? 'The code did not compile, or the program exited with an error.' : 'The program exited with an error.');
@@ -301,6 +371,7 @@ function supportDetails(block, {code, state, facts}) {
     Block:block.kind + ' · ' + (block.language || 'python') + ' · ' + (plan.blocks.indexOf(block) + 1) + ' of ' + plan.blocks.length,
     State:state,
     Diagnosis:code,
+    'Python error':facts['Python error'],
     Attempts:facts.Attempts,
     Duration:facts.Duration,
     'Time limit':facts['Time limit']

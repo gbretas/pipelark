@@ -7,6 +7,7 @@ const HELP: &str = "Usage: pipelark preview <project> <revision>
 
 Open Pipe Studio on a private, disposable copy of a local Git revision.
 Edits stay in the copy and are deleted when the preview stops.
+Only block code and pipeline metadata are kept. Data and config files are left out.
 Runs, schedules, Git publishing and configured credentials are unavailable.
 
 Example: pipelark preview ./sales-demo HEAD~1";
@@ -114,6 +115,36 @@ async fn isolate(root: &Path, repo: &Path) -> Result<()> {
     Ok(())
 }
 
+// Studio reads nothing else. Keep the extensions in step with plan::extension.
+fn needed(path: &str) -> bool {
+    let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+    // Mage saves block outputs and old versions in hidden directories.
+    !dir.split('/').any(|part| part.starts_with('.'))
+        && (matches!(file, "metadata.yaml" | "triggers.yaml")
+            || matches!(
+                file.rsplit_once('.'),
+                Some((_, "py" | "rs" | "go" | "ts" | "sh" | "sql"))
+            ))
+}
+
+async fn leave_out(repo: &Path, sha: &str, copy: &Path) -> Result<usize> {
+    let tracked = output(
+        file_git(repo).args(["ls-tree", "-r", "-z", "--name-only", sha]),
+        "file inventory",
+    )
+    .await?;
+    let mut removed = 0;
+    for name in tracked.split_terminator('\0').filter(|name| !needed(name)) {
+        let file = copy.join(name);
+        // Submodules are empty directories here.
+        if file.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            fs::remove_file(&file).with_context(|| format!("Cannot leave out {name:?}"))?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
 async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
     for name in [
         "GIT_DIR",
@@ -147,10 +178,14 @@ async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
             .arg(format!("{revision}^{{commit}}")),
         "revision lookup",
     )
-    .await?;
+    .await
+    .with_context(|| {
+        format!("Cannot find commit {revision:?} locally. Check the name or run git fetch first")
+    })?;
     let repo = work.join("repo").join(name);
     isolate(&root, &repo).await?;
     let (_snapshot, path) = source::checkout(&repo, &sha).await?;
+    let removed = leave_out(&repo, &sha, &path).await?;
     let home = work.join("home");
     fs::create_dir(&home)?;
 
@@ -181,6 +216,9 @@ async fn serve(project: &Path, revision: &str, work: &Path) -> Result<()> {
     }
     eprintln!("Previewing {sha}");
     eprintln!("Temporary copy: {}", path.display());
+    if removed > 0 {
+        eprintln!("Left out {removed} tracked files that are not block code or pipeline metadata.");
+    }
     eprintln!("Edits are deleted when you press Ctrl+C. Copy anything you want to keep first.");
     let mut studio = cmd.spawn().context("Cannot start the preview")?;
     #[cfg(unix)]

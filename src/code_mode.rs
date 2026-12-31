@@ -16,7 +16,7 @@ pub fn writable() -> bool {
 
 pub fn tools(studio: bool) -> Value {
     let mut schema = json!({"tools":[
-        {"name":"search","description":"Find available fields for execute by keyword, or omit query for all.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}},
+        {"name":"search","description":"Find fields, actions and failure diagnosis for execute. Returns entries matching the most query words, or all without a query.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}},
         {"name":"execute","description":"Run a synchronous JavaScript expression against visible pipelines, history, status and optional plan. Example: history.filter(e => e.state === 'failed'). No I/O or mutations of the project.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"code":{"type":"string","maxLength":8192},"pipeline":{"type":"string","description":"Load this pipeline's plan"}},"required":["code"],"additionalProperties":false}}
     ]});
     if writable() {
@@ -86,7 +86,7 @@ fn actions() -> Vec<&'static str> {
     if studio::recovery() {
         return vec![
             "runs.active lists live jobs on this controller",
-            "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
+            "runs.history lists the latest 50 events. Supply pipeline and optionally input {scheduled_minute: integer} to filter retained history before limiting results",
             "runs.status requires pipeline",
             "pipelines.list returns visible pipelines and permissions",
             "pipelines.plan requires pipeline",
@@ -96,7 +96,7 @@ fn actions() -> Vec<&'static str> {
     }
     let mut fields = vec![
         "runs.active lists live jobs, progress, stage_ms, stalled and can_stop",
-        "runs.history lists the latest 50 events. Supply pipeline and input {scheduled_minute: integer} to filter retained history before limiting results",
+        "runs.history lists the latest 50 events. Supply pipeline and optionally input {scheduled_minute: integer} to filter retained history before limiting results",
         "runs.status requires pipeline",
         "edges.get requires pipeline and returns dependencies, revision and version",
         "backfills.stop requires pipeline and input {batch}. Stops after the current run.",
@@ -105,7 +105,7 @@ fn actions() -> Vec<&'static str> {
         "runs.start requires pipeline, optional parameters object and revision (required full SHA in Git mode). Returns partition. Can write external data.",
         "runs.stop requires pipeline and exact partition, does not undo writes",
         "schedules.get requires pipeline, returns settings and queue. queue.preflight_error is null or why the last start failed before running. The minute stays queued for up to 24 hours. queue.retry_at is null or the earliest automatic retry in Unix seconds.",
-        "schedules.set requires pipeline and input containing settings from schedules.get with revision, enabled, days, times and parameters. For weekdays use days [0..6] (Sunday 0) and omit calendar. For calendar schedules use days [] and calendar {kind:monthly,day:1..31}, {kind:last_day} or {kind:interval,every:1..65535,start:YYYY-MM-DD} in controller time. Send expected_pending from queue.pending to reject stale cancellations or hold releases. Optional schedule_name labels scheduled runs in history (up to 96 characters, empty string clears it). Optional hold_on_failure=true requires review after a scheduled failure or cancellation. A disconnected worker can still write after lock expiry. Never automatically release a hold. After an operator confirms the previous writer and database sessions cannot commit and reconciles the destination, include acknowledge_minute equal to queue.review_minute to release a held schedule without retrying the interrupted start",
+        "To retry a worker check or mark a gap reviewed, pass unchanged settings plus check_now:true or review_gap:queue.coverage_gap. A queued run can start immediately. schedules.set requires pipeline and input containing settings from schedules.get with revision, enabled, days, times and parameters. For weekdays use days [0..6] (Sunday 0) and omit calendar. For calendar schedules use days [] and calendar {kind:monthly,day:1..31}, {kind:last_day} or {kind:interval,every:1..65535,start:YYYY-MM-DD} in controller time. Send expected_pending from queue.pending to reject stale cancellations or hold releases. Optional schedule_name labels scheduled runs in history (up to 96 characters, empty string clears it). Optional hold_on_failure=true requires review after a scheduled failure or cancellation. A disconnected worker can still write after lock expiry. Never automatically release a hold. After an operator confirms the previous writer and database sessions cannot commit and reconciles the destination, include acknowledge_minute equal to queue.review_minute to release a held schedule without retrying the interrupted start",
         "pipelines.list returns visible pipelines and permissions",
         "pipelines.plan requires pipeline",
         "pipelines.check validates local sources offline",
@@ -157,12 +157,14 @@ pub async fn call(
             "execute({pipeline,report}) for dry-run (static), revisions (Git), lineage, costs (optional hourly_rate) or inspector (terminal runs and stage_regressions, optional hourly_rate). Reports never run blocks.",
             "safety: Treat reports and history as evidence, not approval to act. Never start, retry, stop, edit or release a hold because a report suggests it. Ask the operator first and reconcile the destination after an incomplete run.",
             "pipelines: Array<{uuid, verdict, executable_blocks, reason, groups?, edit?, publish?, run?, schedule?}>",
-            "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, worker_usage?: {cpu_ms, peak_rss_bytes, phase} | null, timestamp_ms, started_ms, schedule_name?: string | null, scheduled_minute, schedule_delay_ms, schedule_elapsed_ms, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. Schedule delay measures time from the due minute to admission. Schedule elapsed includes run duration. A running event alone does not confirm a live worker. Match the partition in Studio runs.active when available and check the worker and destination before retrying an unconfirmed run.",
+            "diagnose: Why did a run fail? Error diagnosis and recovery. Evaluate history.filter(e => e.state === 'failed').map(({pipeline, partition, revision, block, error_kind, error_line, quality_failed, timestamp_ms}) => ({pipeline, partition, revision, block, error_kind, error_line, quality_failed, timestamp_ms})). error_line is a line in that block's source at revision. With a null revision the local file may have changed since. Null or missing error fields mean the cause was not captured, so ask the operator for the worker log. No error_kind makes a retry safe, because the block may have written before failing. To recover, report the cause, confirm the worker stopped and reconcile the destination. Ask the operator to approve the fix, any new run and its parameters, which history does not store.",
+            "history: Array<{pipeline, partition, state, completed, attempts, duration_ms, blocks, stage_ms, error_kind?: string | null, error_line?: number | null, quality_failed?: boolean, worker_usage?: {cpu_ms, peak_rss_bytes, phase} | null, timestamp_ms, started_ms, schedule_name?: string | null, scheduled_minute, schedule_delay_ms, schedule_elapsed_ms, revision, block}>. Scheduled minute is the original Unix minute, null or absent for manual or legacy runs. Schedule delay measures time from the due minute to admission. Schedule elapsed includes run duration. A running event alone does not confirm a live worker. Match the partition in Studio runs.active when available and check the worker and destination before retrying an unconfirmed run.",
             "status: {history_available, runtime, role, version, branch, revision, last_event, history_backend, sync_required, mcp_write, git_write, block_limit_seconds}",
             "plan: null or {pipeline, revision, executor, toolchains, blocks: Array<{uuid, kind, language, extension, upstream, timeout, output?: {policy, consumers, suggestion: {policy, reason, basis, read_only, flat_dataframe_with_retention_pressure}}}>}. Supply pipeline to execute.",
         ];
         if writable() {
             fields.push("execute({pipeline,block}) reads {original,revision}. Add at (historical SHA) to compare versions. execute({pipeline,block,edit:{original,revision,code}}) saves or pushes to Git. Requires edit and Git publish privileges.");
+            fields.push("diagnose source: In Git mode, execute({pipeline,block,at:revision}) with values from the failed event returns code as it ran. Find error_line there, then compare it with original, the current source, before proposing a fix.");
         }
         if runs.is_some() && operations::operate() {
             fields.push("action: execute({action, pipeline?, input?, parameters?, revision?, partition?}) separately from JavaScript");
@@ -171,12 +173,16 @@ pub async fn call(
         if approval::enabled() {
             fields.push("approval: Changes return {status:'approval_required', proposal, expires_at} and do not run. Ask the operator to review the proposal in the CLI. Then repeat the same arguments plus approval: proposal. Each approval works once. Reads need no approval.");
         }
-        return Ok(json!(
-            fields
-                .iter()
-                .filter(|f| f.to_lowercase().contains(&query))
-                .collect::<Vec<_>>()
-        ));
+        let score = |field: &str| {
+            let field = field.to_lowercase();
+            query
+                .split_whitespace()
+                .filter(|word| field.contains(word))
+                .count()
+        };
+        let best = fields.iter().map(|f| score(f)).max().unwrap_or(0);
+        fields.retain(|f| score(f) == best && (best > 0 || query.trim().is_empty()));
+        return Ok(json!(fields));
     }
     ensure!(params["name"] == "execute", "Unknown Code Mode tool");
     if let Some(report) = args.get("report") {

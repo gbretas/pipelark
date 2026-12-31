@@ -122,6 +122,7 @@ Open **Connect agent · MCP** or connect to
 this endpoint presents two tools, both read-only by default.
 
 1. Call `search` with `{}` or `{"query":"history"}` to discover available fields.
+   With several words, it returns the entries that match the most of them.
 2. Call `execute` with a synchronous JavaScript expression. Supply `pipeline`
    to include its plan.
 
@@ -334,6 +335,36 @@ The history window covers up to 50 project events, so busy projects often
 lack a baseline. Failed and cancelled runs are excluded. Stage time includes
 retries, and the comparison can span revisions, parameters and data volumes.
 A slower block is a lead to investigate. It does not identify the cause.
+
+## Diagnose a failed run
+
+Call `search` with `{"query":"diagnose"}` for these steps, or evaluate this
+expression to list the failures in the visible history.
+
+```json
+{"code":"history.filter(e => e.state === 'failed').map(({pipeline, partition, revision, block, error_kind, error_line, quality_failed}) => ({pipeline, partition, revision, block, error_kind, error_line, quality_failed}))"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `block` | Last block that reported progress before the failure. |
+| `error_kind` | Fixed category of a native Python error, such as `key` or `connection`. |
+| `error_line` | Line in that block's source at `revision`. |
+| `quality_failed` | True when a data quality check failed the run. |
+
+`error_kind` and `error_line` are optional. Null or missing means the cause was
+not captured, as with older events, SQL blocks or a lost worker. Ask the
+operator for the worker log. Messages and values never reach history.
+
+1. Check `history_available`, then report the pipeline, block, line and category.
+2. Read the source at the failed `revision`. With source access in Git mode,
+   send `{"pipeline":"daily_sales","block":"revenue","at":"<revision>"}`.
+   `code` is the version that ran and `original` is the current one. A null
+   revision means a local file, which may have changed since the run.
+3. Confirm the worker stopped and [reconcile the destination](reconciliation.md).
+   No category makes a retry safe. The block may have written before it failed.
+4. Ask the operator to approve the fix and any new run. History does not store
+   parameters, so ask for those too.
 
 ## Operate safely
 

@@ -114,6 +114,45 @@ Unset `PIPELARK_IMAGE` before returning to local builds.
   service. Keep the same Compose project name to reuse the volume across
   upgrades. Use a different `COMPOSE_PROJECT_NAME` for each Mage project.
 
+## Stop without interrupting a run
+
+On the first `SIGTERM` or `SIGINT`, native Studio and the standalone scheduler
+stop accepting manual, scheduled, webhook and backfill starts, along with source
+edits. Active runs can finish within `PIPELARK_DRAIN_SECONDS` (default 8, maximum
+86400). An idle controller exits immediately. Studio keeps serving progress and
+**Stop** while it waits. A second signal ends the wait.
+
+Set the limit to cover your longest run, and give the service manager at least
+10 seconds more. Otherwise it kills the controller first.
+
+| Manager | Setting |
+| --- | --- |
+| Docker Compose | `stop_grace_period` in a private override (default 10s) |
+| systemd | `TimeoutStopSec` and `KillMode=mixed` |
+| Amazon ECS | `stopTimeout` (default 30s, maximum 120s on Fargate) |
+
+With systemd, the default `KillMode=control-group` also signals the Python
+workers, which ends their runs at once. `mixed` signals only the controller.
+
+For example, to allow two minutes in a private Compose override:
+
+```yaml
+services:
+  pipelark:
+    stop_grace_period: 130s
+    environment:
+      PIPELARK_DRAIN_SECONDS: "120"
+```
+
+Queued minutes stay in the schedule file and start after the restart, within
+the normal [queue limits](teams.md#queue-limits-and-recovery). A backfill closes
+as interrupted. Preview its remaining minutes to continue.
+
+At the limit, the log lists the runs still in progress and the controller exits.
+Their workers stop and their writes may be partial. An interrupted scheduled
+minute stays on hold for review and is never repeated automatically. Check the
+destination before releasing it. `SIGKILL` and host loss skip this wait.
+
 ## Optional Git sync
 
 Mount a dedicated clone owned by UID 1000 with the Mage project at its root.

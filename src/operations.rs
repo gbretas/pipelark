@@ -213,16 +213,23 @@ pub async fn call(
     let response = match action {
         Active {} => runs::active(state, access).await,
         History {
-            pipeline: None,
+            pipeline,
             input: None,
-        } => history(access, state).await,
+        } => {
+            history(
+                axum::extract::Query(super::HistoryFilter { pipeline }),
+                access,
+                state,
+            )
+            .await
+        }
         History {
             pipeline: Some(id),
             input: Some(filter),
         } => {
             return storage::scheduled_history(&state.0.0.root, &id, filter.scheduled_minute).await;
         }
-        History { .. } => anyhow::bail!("Supply both pipeline and input.scheduled_minute"),
+        History { .. } => anyhow::bail!("Supply pipeline when using input.scheduled_minute"),
         Status { pipeline } => runs::status(state, Path(pipeline)).await,
         Start {
             pipeline,

@@ -9,6 +9,30 @@ The panel describes the latest run in this controller. If the pipeline
 revision or block list has changed since that run, it says so and gives no
 cause.
 
+## Python errors
+
+When a Python block raises an exception in the native runtime, the worker
+reports a fixed category and the line in the block file. The panel then shows,
+for example, `Python error (key) at line 12`, what that category usually means
+and what to check. It does not suggest a lost connection or a killed worker,
+because the error came first.
+
+- The error text, class name, variables and traceback are never sent. Read them
+  in the worker log.
+- If the line calls other code, the traceback shows where that code failed.
+- If the category is missing or unknown, the panel shows only the line. If the
+  line is missing or invalid, it shows the general causes for a failed block.
+- A syntax error in the block file stops the worker before the first block, so
+  it has no line here.
+
+An exception does not undo writes. Check the destination before running again,
+and confirm that a [remote worker](#remote-workers-that-may-still-be-running)
+has stopped.
+
+Failed runs in **History** show the same guidance when the event includes
+`error_line`. `error_kind` is optional. The line refers to the revision of that
+run, so compare it with that version of the file.
+
 ## Share a failure safely
 
 When a run failed, stalled or lost its controller, open **Support details** in
@@ -16,8 +40,8 @@ the panel and select **Copy**. Paste the text into a bug report and add the OS
 and Python version of the worker.
 
 It contains the Pipelark version, runtime, controller and executor type, source
-type, block kind, language and position, state, a fixed diagnosis label,
-attempts, duration and time limit. It leaves out pipeline and block names,
+type, block kind, language and position, state, a fixed diagnosis label, the
+Python error category and line, attempts, duration and time limit. It leaves out pipeline and block names,
 executor aliases, hosts, paths, variables, revisions and error text. Studio
 sends nothing. The text only goes to your clipboard.
 

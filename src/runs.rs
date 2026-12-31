@@ -8,12 +8,14 @@ use axum::{
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::{fs, io::Write, path::PathBuf};
+use std::{fs, io::Write, path::PathBuf, time::Duration};
 use tempfile::NamedTempFile;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore, TryAcquireError, oneshot};
 
 #[path = "claims.rs"]
 mod claims;
+
+const CLOSING: &str = "Controller shutting down. Nothing was started. Try again after it restarts.";
 
 #[derive(Default, Serialize)]
 struct Run {
@@ -33,6 +35,8 @@ struct Run {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     error_line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_kind: Option<String>,
     #[serde(skip)]
     stop: Option<oneshot::Sender<()>>,
 }
@@ -85,7 +89,7 @@ impl Live {
     async fn stopped(&self, partition: &str) {
         let path = self.stop_path();
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            tokio::time::sleep(Duration::from_millis(350)).await;
             if let Ok(contents) = tokio::fs::read(&path).await
                 && serde_json::from_slice::<String>(&contents).is_ok_and(|s| s == partition)
             {
@@ -100,6 +104,8 @@ pub struct Runs {
     pub schedule: Option<crate::schedule::Store>,
     latest: Arc<Mutex<HashMap<String, Run>>>,
     permits: Arc<Semaphore>,
+    // Each run task holds a read guard until its final notification.
+    tasks: Arc<RwLock<()>>,
     limit: u32,
 }
 
@@ -109,12 +115,27 @@ impl Default for Runs {
     }
 }
 
+/// Reads the shutdown limit. The default fits in Docker's 10 second stop timeout.
+pub fn drain_limit() -> anyhow::Result<Duration> {
+    let seconds = std::env::var("PIPELARK_DRAIN_SECONDS")
+        .unwrap_or_else(|_| "8".into())
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| *seconds <= 86_400);
+    anyhow::ensure!(
+        seconds.is_some(),
+        "PIPELARK_DRAIN_SECONDS must be 0 to 86400"
+    );
+    Ok(Duration::from_secs(seconds.unwrap_or_default()))
+}
+
 impl Runs {
     pub fn new(limit: u32) -> Self {
         Self {
             schedule: None,
             latest: Default::default(),
             permits: Arc::new(Semaphore::new(limit as usize)),
+            tasks: Default::default(),
             limit,
         }
     }
@@ -122,7 +143,62 @@ impl Runs {
         self.schedule.as_ref()?.live_path(id).map(Live)
     }
     pub fn can_start(&self, id: &str) -> bool {
-        self.permits.available_permits() > 0 && !self.active(id)
+        !self.permits.is_closed() && self.permits.available_permits() > 0 && !self.active(id)
+    }
+
+    /// Refuses new starts and source edits, then waits up to `limit` for accepted work.
+    /// Returns false when the limit passes first. Keep serving HTTP meanwhile, so progress
+    /// and Stop still work. Then return from main. `process::exit` could cut off a refused
+    /// start before the scheduler puts its minute back in the queue.
+    pub async fn drain(&self, limit: Duration) -> bool {
+        self.permits.close();
+        let deadline = tokio::time::Instant::now() + limit;
+        let slots_held = || self.permits.available_permits() < self.limit as usize;
+        let waited = slots_held() || self.tasks.try_write().is_err();
+        if waited {
+            eprintln!(
+                "Shutting down. Waiting up to {}s for active work. {}",
+                limit.as_secs(),
+                self.running()
+            );
+        }
+        let done = tokio::time::timeout_at(deadline, async {
+            // A held slot is a run, a start being checked or a source edit.
+            while slots_held() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            // Only accepted runs remain. They release the slot before notifying.
+            drop(self.tasks.write().await);
+        })
+        .await
+        .is_ok();
+        if !done {
+            eprintln!(
+                "Shutdown limit reached. {} Check the destination before retrying.",
+                self.running()
+            );
+        } else if waited {
+            // shortcut: a backfill polls once a second to record its finished minute. Track it
+            // here if its history query can take longer than this pause.
+            let settled = tokio::time::Instant::now() + Duration::from_secs(2);
+            tokio::time::sleep_until(settled.min(deadline)).await;
+        }
+        done
+    }
+
+    fn running(&self) -> String {
+        let latest = self.latest.lock().unwrap();
+        let mut ids: Vec<_> = latest
+            .values()
+            .filter(|run| matches!(run.state, "running" | "stopping"))
+            .map(|run| run.pipeline.as_str())
+            .collect();
+        ids.sort_unstable();
+        if ids.is_empty() {
+            "No run in progress.".into()
+        } else {
+            format!("Runs in progress: {}.", ids.join(", "))
+        }
     }
 
     pub fn active(&self, id: &str) -> bool {
@@ -160,7 +236,12 @@ pub async fn start(
         return StatusCode::FORBIDDEN.into_response();
     }
     let Ok(permit) = runs.reserve() else {
-        return (StatusCode::CONFLICT, "All run slots are busy").into_response();
+        let reason = if runs.permits.is_closed() {
+            CLOSING
+        } else {
+            "All run slots are busy"
+        };
+        return (StatusCode::CONFLICT, reason).into_response();
     };
     let revision = match project.revision().await {
         Ok(r) => r,
@@ -192,6 +273,12 @@ pub fn admit(
     if std::env::var("PIPELARK_DISABLE_RUNS").as_deref() == Ok("1") {
         return (StatusCode::FORBIDDEN, "Runs disabled on this controller").into_response();
     }
+    // The caller may have reserved its slot before the shutdown began. Schedules and
+    // backfills keep the minute on a conflict.
+    let task = match runs.tasks.clone().try_read_owned() {
+        Ok(task) if !runs.permits.is_closed() => task,
+        _ => return (StatusCode::CONFLICT, CLOSING).into_response(),
+    };
     let mut locks = Vec::new();
     if let Some(store) = &runs.schedule {
         let Ok(project) = store.project_lock(true) else {
@@ -244,6 +331,23 @@ pub fn admit(
         Ok(blocks) => blocks,
         Err(e) => return (StatusCode::UNPROCESSABLE_ENTITY, e.to_string()).into_response(),
     };
+    let partition = revision
+        .session
+        .as_ref()
+        .map_or_else(crate::partition, |s| s.partition.clone());
+    let prepared = match scheduled_minute.filter(|_| runs.schedule.is_some()) {
+        Some(minute) => match claims::prepare(&revision, &id, minute, &partition) {
+            Ok(claim) => claim,
+            Err(error) => {
+                eprintln!(
+                    "Claim storage unavailable. Minute {minute} for {id} not started: {error:#}"
+                );
+                return (StatusCode::CONFLICT, "Claim storage unavailable").into_response();
+            }
+        },
+        None => None,
+    };
+    let durable_claim = prepared.is_some();
     let mut latest = runs.latest.lock().unwrap();
     if latest
         .get(&id)
@@ -251,26 +355,14 @@ pub fn admit(
     {
         return (StatusCode::CONFLICT, "This pipeline is already running").into_response();
     }
-    let partition = revision
-        .session
-        .as_ref()
-        .map_or_else(crate::partition, |s| s.partition.clone());
-    let durable_claim = if let (Some(minute), Some(store)) = (scheduled_minute, &runs.schedule) {
-        match store
+    if let (Some(minute), Some(store)) = (scheduled_minute, &runs.schedule)
+        && let Err(error) = store
             .claim_minute(&id, minute)
-            .and_then(|()| claims::reserve(&revision, &id, minute, &partition))
-        {
-            Ok(claimed) => claimed,
-            Err(error) => {
-                eprintln!(
-                    "Cannot claim {id} at minute {minute}: {error:#}. Review the destination."
-                );
-                return StatusCode::PRECONDITION_FAILED.into_response();
-            }
-        }
-    } else {
-        false
-    };
+            .and_then(|()| prepared.map_or(Ok(()), claims::Claim::commit))
+    {
+        eprintln!("Cannot claim {id} at minute {minute}: {error:#}. Review the destination.");
+        return StatusCode::PRECONDITION_FAILED.into_response();
+    }
     let (stop, cancel) = oneshot::channel();
     let started_ms = now();
     let started = std::time::Instant::now();
@@ -292,6 +384,7 @@ pub fn admit(
             state: "running",
             message: format!("Starting {id}"),
             error_line: None,
+            error_kind: None,
             stop: Some(stop),
         },
     );
@@ -317,6 +410,7 @@ pub fn admit(
         serde_json::json!({"pipeline":id,"partition":partition,"revision":revision.sha,"status":202}),
     );
     tokio::spawn(async move {
+        let _task = task;
         let _permit = permit;
         let mut snapshot = revision;
         let session = snapshot.session.take();
@@ -327,15 +421,20 @@ pub fn admit(
             let index = run.completed;
             run.progress_ms = now();
             match event {
-                BlockEvent::FailureLine(line) => run.error_line = Some(line),
+                BlockEvent::FailureLine(line, kind) => {
+                    run.error_line = Some(line);
+                    run.error_kind = Some(kind);
+                }
                 BlockEvent::Attempt(attempt) => {
                     run.error_line = None;
+                    run.error_kind = None;
                     run.stage_start_ms.get_or_insert(run.progress_ms);
                     run.attempts[index] = attempt;
                     run.message = format!("Running {id} · {block} · attempt {attempt}");
                 }
                 BlockEvent::Completed => {
                     run.error_line = None;
+                    run.error_kind = None;
                     if run.stage_start_ms.is_none() {
                         // Restored blocks complete without a fresh attempt.
                         run.stage_ms.push(0);
@@ -381,7 +480,7 @@ pub fn admit(
             loop {
                 tokio::select! {
                     result=&mut execution=>break result,
-                    _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{
+                    _=tokio::time::sleep(Duration::from_secs(1))=>{
                         let seconds=crate::alerts::threshold(&project.workspace);
                         let block={
                             let latest=runs.latest.lock().unwrap();
@@ -505,9 +604,12 @@ pub async fn status(
     if crate::studio::recovery() {
         data["role"] = serde_json::json!("recovery");
     }
-    data["editing_locked"] =
-        serde_json::json!(crate::studio::recovery() || active || available < runs.limit as usize);
-    data["busy"] = serde_json::json!(available == 0 && !active);
+    let draining = runs.permits.is_closed();
+    data["draining"] = serde_json::json!(draining);
+    data["editing_locked"] = serde_json::json!(
+        crate::studio::recovery() || active || draining || available < runs.limit as usize
+    );
+    data["busy"] = serde_json::json!((draining || available == 0) && !active);
     data["sync"] = serde_json::json!(&*project.sync.lock().unwrap());
     data["git_branch"] = serde_json::json!(std::env::var("PIPELARK_GIT_BRANCH").ok());
 
@@ -537,7 +639,7 @@ async fn notify(id: &str, partition: &str, state: &str, recipients: Vec<String>)
         }
         child.wait().await
     };
-    if !matches!(tokio::time::timeout(std::time::Duration::from_secs(10),send).await,Ok(Ok(status)) if status.success())
+    if !matches!(tokio::time::timeout(Duration::from_secs(10),send).await,Ok(Ok(status)) if status.success())
     {
         eprintln!("Notification delivery failed for {id}");
     }

@@ -27,12 +27,18 @@ copying files.
 
 ## What is isolated
 
+- **Data and config files.** The copy keeps only `metadata.yaml`,
+  `triggers.yaml` and code files (`.py`, `.sql`, `.rs`, `.go`, `.ts`, `.sh`).
+  Everything else, such as `io_config.yaml`, CSV files, keys and `.env.*`, is
+  removed before Studio starts. So is anything inside a hidden directory,
+  including the block outputs Mage saves in `.variables`. The terminal prints
+  how many files were left out. The source repository is not changed.
 - **Files.** The copy lives in a temporary directory that only your OS
   account can open. It is not a Git checkout and has no remote, so Studio
   cannot commit or push.
 - **Git configuration.** Checkout ignores the source repository's
-  configuration and skips hooks and content filters. Git LFS files appear as
-  pointers and line endings stay as committed. The command stops if
+  configuration and skips hooks and content filters. Line endings stay as
+  committed. The command stops if
   `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` is set, because those settings
   could turn hooks back on. Unset them first.
 - **Execution.** Studio rejects every run. No schedule, webhook, executor or
@@ -47,8 +53,18 @@ can identify a disposable copy. The variable is internal. Setting it yourself
 does not isolate a regular Studio.
 
 A revision that tracks `.env`, `.pipelark`, `secrets`, `id_rsa`,
-`id_ed25519` or `mage-ai.db` is rejected. Other tracked files are copied as
-committed, including any credentials inside them.
+`id_ed25519` or `mage-ai.db` is rejected. To find the file, run
+`git ls-tree -r --name-only <revision>` in the project.
+
+Kept files are copied as committed. Credentials or customer data written
+directly in block code, metadata or trigger variables remain visible.
+
+## Review a migration
+
+A preview suits a first look at a Mage project because it needs no access to
+your data. Open **Migrate from Mage** in Studio to see which pipelines the
+native runtime can plan and which need review. The preview shows no rows and
+does not check connections, dependencies or helper files in other formats.
 
 ## Limits
 

@@ -48,6 +48,17 @@ failed database connection at startup also stops Studio. If PostgreSQL
 becomes unavailable later, authentication fails closed. Studio never
 switches to a local identity database automatically.
 
+Studio opens a new connection for each identity operation, so it recovers
+without a restart once PostgreSQL is back. For each server address, it allows
+5 seconds to open the TCP connection and 10 seconds for everything after it:
+TLS, login, queries and commit. A server or proxy that accepts connections but
+stops answering therefore fails the request and does not hold it open. DNS
+lookup time is not included. Set proxy queue timeouts below 10 seconds.
+
+If the deadline passes during a commit, the change may still have been saved.
+After a failed sign-in, request a new code. Reconnect an OAuth client if its refresh
+is rejected. Check the key list before you create a personal key again.
+
 ## Switch storage or restore a backup
 
 With only `PIPELARK_AUTH_DIR` set, Studio continues to use the existing
