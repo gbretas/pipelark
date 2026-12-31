@@ -1,22 +1,35 @@
 name: Bug report
-description: Report unexpected behavior in Pipelark.
+description: Show how to reproduce a problem in Pipelark.
 body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing reports](https://github.com/gbretas/pipelark/issues?q=is%3Aissue) first.
+        Use fictional data. For security problems, [report privately](https://github.com/gbretas/pipelark/security/policy).
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include pipelark --version or the commit, OS and how you installed Pipelark.
+      placeholder: "Beta 14, Ubuntu 24.04, Docker, separate scheduler and executor"
+    validations:
+      required: true
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
-      description: Include the command or editor steps. Use dummy data and remove credentials.
+      label: How can we reproduce this?
+      description: Include the smallest example you can share. Say whether you used Studio, CLI or MCP.
     validations:
       required: true
   - type: textarea
     id: behavior
     attributes:
-      label: Expected and actual behavior
-      description: What did you expect? What happened instead? Include any relevant error message.
+      label: What did you expect and what happened instead?
+      description: If a run stopped, say whether the destination received any writes. Do not rerun it just to check.
     validations:
       required: true
-  - type: input
-    id: environment
+  - type: textarea
+    id: evidence
     attributes:
-      label: Environment
-      description: Include the Pipelark version or commit, OS and relevant Python and Mage versions.
+      label: Additional evidence
+      description: A short error excerpt, screenshot or last working version helps. Remove tokens, internal URLs and customer data.

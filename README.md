@@ -8,20 +8,16 @@
 [![Self-hosted with Docker](https://img.shields.io/badge/Docker-self--hosted-1676cc?logo=docker&logoColor=white)](docs/deployment.md)
 [![MCP Code Mode](https://img.shields.io/badge/MCP-Code_Mode-168579?logo=modelcontextprotocol&logoColor=white)](docs/agents.md)
 
-**Bring the AI agent you already use. Give it the access you choose.**
+**Build pipelines in Pipe Studio, from the CLI or with your own AI agent.**
 
-Pipelark is a self-hosted data pipeline platform built in Rust for control
-through MCP. Connect your own agent to Pipe Studio and ask it to create
-a pipeline, explain a failed run or propose a fix. You can also work
-directly in the editor or CLI. Pipelark requires no built-in AI model.
-
-Start with read-only access. Enable editing and execution separately.
-Pipelark checks permissions, rejects stale edits and holds interrupted
-scheduled runs for review before later starts can proceed.
+Pipelark is a self-hosted pipeline orchestrator written in Rust. Connect an
+MCP client to investigate a failed run, edit a block or propose a fix. Start
+with read-only access and enable editing and execution separately.
+Pipelark checks for stale edits and holds interrupted scheduled runs for review.
 
 [Quickstart](#quickstart) · [Benchmarks](#cli-benchmarks) · [CLI](docs/cli.md) · [MCP](#connect-an-agent) · [Sign-in](docs/authentication.md) ·
 [Webhooks](docs/webhooks.md) · [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) · [AWS Fargate](docs/ecs.md) ·
-[Coming from Mage](#coming-from-mage)
+[Coming from Mage](#coming-from-mage) · [Contribute](#contributing)
 
 > **Beta 14** · Start with the included demo or a disposable project.
 > Native [schedules](docs/teams.md#manage-a-local-schedule) require one scheduler
@@ -31,12 +27,15 @@ scheduled runs for review before later starts can proceed.
 
 ## Before you change a pipeline
 
-Open **Lineage** to trace a block or a declared column to the tables it feeds.
-Use **Inspect runs** to see which stages slowed down, then **Costs** to estimate
-the time and money spent on failed runs. Your MCP client can request the
-same reports with read access.
+Use [Dry run](docs/dry-run.md) to check block order, inputs and possible
+writes. [Lineage](docs/lineage.md) shows which tables depend on a block or
+declared column. In a writable Git workspace, [Compare revisions](docs/git-create.md#restore-a-block)
+lets you review an earlier block before publishing a change.
 
-- [Declare lineage](docs/lineage.md) · [Estimate costs](docs/costs.md) · [Diagnose regressions](docs/inspector.md)
+To investigate a slow run, start with [Inspect runs](docs/inspector.md).
+[Costs](docs/costs.md) estimates the time and money spent on failed runs.
+Your MCP client can read these reports with read-only access.
+
 - [Compare exported partitions offline](docs/reconciliation.md#batch-parity) · [Resume from a checkpoint](docs/checkpoints.md) · [Pool SQL connections](docs/connections.md)
 
 ## New in Beta 14
@@ -360,7 +359,7 @@ the remote branch has moved. Each plan and run uses a temporary
 snapshot of one accepted commit. **If `main` moves after the loader starts,
 the exporter still runs the loader's revision.**
 
-Starting in Beta 8, set `PIPELARK_GIT_REQUIRED_PIPELINES=daily_sales`
+Set `PIPELARK_GIT_REQUIRED_PIPELINES=daily_sales`
 to [check selected plans and block files](docs/deployment.md#require-pipelines-to-pass-before-syncing)
 before publishing or accepting a commit. A rejected update leaves the
 previous revision available for runs.
@@ -448,16 +447,20 @@ precedence. This does not activate a schedule or create a Mage run record.
 
 </details>
 
-## Review a change before it runs
+## Operations reference
 
-In Pipe Studio, open **Dry run** to see block order, inputs and possible writes.
-Use **Inspect runs** to find slow blocks in recorded history. In a writable
-Git workspace, **Compare revisions** lets you load an earlier block into the
-editor. Review it before publishing a new commit.
-
-- [Static preview](docs/dry-run.md) · [Pipeline Inspector](docs/inspector.md) · [Git restore](docs/git-create.md#restore-a-block)
 - [Automatic block transfers](docs/agent-storage.md#automatic-block-transfers) · [Database connections](docs/connections.md)
 - [Sign-in with PostgreSQL](docs/identity-postgres.md) · [Scheduler failover](docs/scheduler-ha.md) · [Scheduled claims](docs/reconciliation.md#durable-scheduled-claims) · [Offline recovery](docs/recovery.md)
+
+## Contributing
+
+Found a bug? [Report it with a small example](https://github.com/gbretas/pipelark/issues/new?template=bug_report.yml)
+or send a focused fix. For new features, [discuss the workflow](https://github.com/gbretas/pipelark/issues/new?template=feature_request.yml)
+before you build it.
+
+The [contribution guide](CONTRIBUTING.md) covers local setup, where to find
+the code, how review works and the [Vouch policy](CONTRIBUTING.md#vouch).
+Report security problems [privately](SECURITY.md).
 
 ## Credits
 
@@ -466,4 +469,4 @@ Pipelark is independent. The project layout and block conventions come from
 The optional compatibility mode uses `mage-ai==0.9.78` for the original editor,
 server, worker integration and variable storage.
 
-[Apache 2.0](LICENSE) · [Notice](NOTICE) · [Contributing](CONTRIBUTING.md) · [CI and images](docs/ci.md)
+[Apache 2.0](LICENSE) · [Notice](NOTICE) · [CI and images](docs/ci.md)

@@ -1,6 +1,6 @@
 # Pipelark
 
-Read [README.md](README.md) for the supported execution model. Keep user-facing
+Read [README.md](README.md) and [CONTRIBUTING.md](CONTRIBUTING.md). Keep user-facing
 project files in English. Preserve independent branding and upstream credits.
 
 - Build with `cargo build`. Format Rust with `cargo fmt`.
@@ -9,5 +9,5 @@ project files in English. Preserve independent branding and upstream credits.
   project data, generated variables or virtual environments.
 - The Rust planner must reject unsupported semantics before dispatching workers.
   The Mage server remains responsible for its own native actions.
-- No automated test suite is configured. Do not execute pipelines as a build
-  check. Blocks can make external writes.
+- Use [isolated checks](docs/ci.md) when verification is requested. Never run
+  a real pipeline as a build check. Blocks can make external writes.

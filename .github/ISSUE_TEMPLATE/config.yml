@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security concern privately
+    url: https://github.com/gbretas/pipelark/security/policy
+    about: Read the security policy before sharing sensitive details.
+  - name: Contribute a fix
+    url: https://github.com/gbretas/pipelark/blob/main/CONTRIBUTING.md
+    about: Check the scope, set up your fork and prepare a pull request.
