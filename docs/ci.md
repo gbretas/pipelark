@@ -2,36 +2,35 @@
 
 ## Automated checks
 
-[CI](../.github/workflows/ci.yml) runs on pushes to `main` and pull requests
-targeting `main`. It skips changes confined to `docs/` and Markdown files.
-A new run cancels the previous run for the same branch or pull request.
+Every PR targeting `main` runs these checks, including documentation PRs.
 
-One read-only Ubuntu job checks installer syntax and resolves both Compose
-files with placeholder paths, without starting services. It also checks both the inline Pipe Studio JavaScript and the
-legacy editor script for syntax errors. Its other commands include the following.
+| Check | What it verifies |
+| --- | --- |
+| [validate](../.github/workflows/commits.yml) | The PR title follows the [commit format](../CONTRIBUTING.md#titles-and-review). The validator comes from the base branch. |
+| [build](../.github/workflows/ci.yml) | Installer and Compose configuration, embedded scripts, Rust formatting and build, calendar tests, Python dependency pins and isolated stress scenarios. |
+| [images](../.github/workflows/ci.yml) | Both Studio and executor images build and report their version with networking disabled at runtime. |
 
-```sh
-node --check src/editor.js
-cargo fmt --all --check
-cargo build --locked
-uv run --no-project --python 3.11 python -m py_compile local.py server.py worker.py native.py sql_blocks.py workspace.py secret_files.py deploy/worker-entry.py
-uv pip compile --python 3.11 --universal --no-annotate --no-header pyproject.toml -o requirements.txt
-git diff --exit-code -- requirements.txt
-```
+On pushes to `main`, the commit check reads each new commit subject. The
+build and image jobs skip pushes confined to `docs/` and Markdown files.
+A newer CI run supersedes the previous run for the same branch or PR.
 
-The Cargo cache groups downloads and build output by runner OS, architecture,
-Rust version and `Cargo.lock`. The uv cache tracks `requirements.txt`. Keep the
-uv version in CI aligned with the [Dockerfile](../Dockerfile).
+The build job uses temporary projects and a debug binary. It covers worker
+loss, scheduling, recovery, CLI and MCP operations, Git sync and migration.
+See the [workflow](../.github/workflows/ci.yml) for the exact scenarios.
+Live cloud deployments, external database services and the browser are
+outside these checks. The image job does not publish images.
+
+## Updating Python dependencies
 
 The Python 3.11 runtime is declared in [pyproject.toml](../pyproject.toml).
 The local installer and Docker build share the generated dependency pins in
-[requirements.txt](../requirements.txt). After changing dependencies, run
-the compile command above and commit the updated pins. CI fails if regenerating
-them changes the file. CI runs nine stress scripts with the debug binary and Python 3.11
-without site packages. These cover alerts, live controls across CLI, HTTP MCP and the stdio bridge, native blocks, SQL, workspace transfers,
-mixed data, two-way Git sync over file-only remotes and synthetic migration. Only temporary fixtures
-are executed. Cloud services, deployment environments, database containers
-and the browser are outside this job. CI does not publish an image.
+[requirements.txt](../requirements.txt). After editing `pyproject.toml`, use the same uv version as CI
+and the [Dockerfile](../Dockerfile). Review and commit the regenerated pins.
+
+```sh
+uv pip compile --python 3.11 --universal --no-annotate --no-header pyproject.toml -o requirements.txt
+git diff -- requirements.txt
+```
 
 ## Publish a private image
 

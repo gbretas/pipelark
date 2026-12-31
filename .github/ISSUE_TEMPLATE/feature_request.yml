@@ -1,17 +1,28 @@
 name: Feature request
-description: Suggest an improvement to Pipelark.
+description: Discuss a workflow before starting a feature PR.
 body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing ideas](https://github.com/gbretas/pipelark/issues?q=is%3Aissue) and
+        read the [contribution guide](https://github.com/gbretas/pipelark/blob/main/CONTRIBUTING.md).
+        Please use fictional examples.
   - type: textarea
     id: problem
     attributes:
       label: What are you trying to do?
-      description: Describe where the current workflow falls short. Use fictional examples.
+      description: Where do you get stuck today? How do you work around it?
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: What would you like to change?
-      description: Show how the command or editor would work for your example.
+      label: What would a successful outcome look like?
+      description: Show one example in Studio, the CLI or an MCP client.
     validations:
       required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Compatibility and rollout
+      description: If relevant, describe what should happen to existing projects, permissions or pending runs.
