@@ -66,3 +66,12 @@ Call `inspector::analyze(&history, pipeline, hourly_rate)` with a newest-first
 filters by exact pipeline ID and does no I/O. Propagate storage errors or
 pass JSON null for unavailable history. An empty array means a successful
 read with no visible events.
+
+## Stage regressions
+
+The inspector compares each block of the newest completed run with its
+median across earlier completed runs in the visible window. A slowdown
+requires at least five prior timings, an increase of at least one second
+and a duration at least 1.5 times the median. Check the revision, input
+size and attempts before attributing a change to code. Restored stages
+can contribute zero-duration samples.
