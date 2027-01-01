@@ -6,7 +6,7 @@ existing offline checks into one decision.
 | Evidence | Command it runs | What must hold |
 | --- | --- | --- |
 | Inventory | `pipelark pipelines check` | Every pipeline is listed. Selected ones are plannable without source issues. |
-| Static plan | `pipelark pipelines dry-run` | The [plan](dry-run.md) loads and matches the inventory's block count. |
+| Static plan | `pipelark pipelines dry-run` | The static [plan](dry-run.md) names the selected pipeline and has unique blocks in order with the expected count. |
 | Offline parity | `pipelark parity` | Every declared exporter has [export pairs](reconciliation.md#batch-parity). All pairs match and each block has at least one with rows. |
 
 The gate never runs a pipeline or changes a schedule. It calls these commands
@@ -103,7 +103,15 @@ An empty pair is accepted only with `allow_empty` in the parity manifest.
 Otherwise it is a `parity_error`. `empty_pairs` counts pairs without Mage
 rows. Confirm each one was expected, even when the status is `ready`.
 
-A top-level `error` means no decision was made.
+A missing export produces `parity_error` for its pipeline. A missing parity
+manifest produces a top-level `parity_failed`. Both exit with code 2.
+
+The gate checks that comparison indexes run from 1 through the reported total
+in order. A match requires row and null counts on both sides to agree and all
+five difference counts to be zero. Missing counts, inconsistent summaries or
+a parity exit code that disagrees with the checks invalidate the report.
+Regenerate the evidence before retrying. A top-level `error` means no
+decision was made.
 
 | Error | Fix |
 | --- | --- |

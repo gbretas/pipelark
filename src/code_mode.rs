@@ -18,7 +18,7 @@ pub fn can_propose() -> bool {
     crate::branch::enabled() && std::env::var("PIPELARK_MCP_WRITE").as_deref() == Ok("1")
 }
 
-pub fn tools(studio: bool) -> Value {
+pub fn tools(studio: bool, access: Option<&Access>) -> Value {
     let mut schema = json!({"tools":[
         {"name":"search","description":"Find fields, actions and failure diagnosis for execute. Returns entries matching the most query words, or all without a query.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}},
         {"name":"execute","description":"Run a synchronous JavaScript expression against visible pipelines, history, status and optional plan. Example: history.filter(e => e.state === 'failed'). No I/O or mutations of the project.","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object","properties":{"code":{"type":"string","maxLength":8192},"pipeline":{"type":"string","description":"Load this pipeline's plan"}},"required":["code"],"additionalProperties":false}}
@@ -52,7 +52,7 @@ pub fn tools(studio: bool) -> Value {
             variants.push(json!({"required":["pipeline","block"]}));
         }
         input["oneOf"] = json!(variants);
-        input["properties"]["action"] = json!({"type":"string","enum":actions().iter().map(|a|a.split_whitespace().next().unwrap()).collect::<Vec<_>>()});
+        input["properties"]["action"] = json!({"type":"string","enum":actions(access).iter().map(|a|a.split_whitespace().next().unwrap()).collect::<Vec<_>>()});
         for field in ["parameters", "input"] {
             input["properties"][field] = json!({"type":"object"});
         }
@@ -86,7 +86,7 @@ pub fn tools(studio: bool) -> Value {
     schema
 }
 
-fn actions() -> Vec<&'static str> {
+fn actions(access: Option<&Access>) -> Vec<&'static str> {
     if studio::recovery() {
         return vec![
             "runs.active lists live jobs on this controller",
@@ -132,7 +132,8 @@ fn actions() -> Vec<&'static str> {
     if can_propose() {
         fields.push("blocks.propose requires pipeline and input {block,edit:{original,code,revision}}. Pushes a separate review branch. Open pull_request to request review.");
     }
-    if operations::admin() {
+    if access.is_none() && operations::admin() {
+        fields.push("readiness.get inspects controller configuration without contacting services. Send only action.");
         fields.push("maintenance.set requires input {enabled:boolean}. Holds new starts across the workspace.");
         fields.extend(["connections.list lists aliases on this controller without connection strings",
         "connections.check requires alias to open one connection for SELECT 1 on the controller",
@@ -183,7 +184,7 @@ pub async fn call(
         }
         if runs.is_some() && operations::operate() {
             fields.push("action: execute({action, pipeline?, input?, parameters?, revision?, partition?}) separately from JavaScript");
-            fields.extend(actions());
+            fields.extend(actions(access));
         }
         if approval::enabled() {
             fields.push("approval: Changes return {status:'approval_required', proposal, expires_at} and do not run. Ask the operator to review the proposal in the CLI. Then repeat the same arguments plus approval: proposal. Each approval works once. Reads need no approval.");
@@ -233,6 +234,17 @@ pub async fn call(
             .as_str()
             .context("Expected an action name")?
             .to_owned();
+        if action == "readiness.get" {
+            ensure!(
+                !studio::recovery() && access.is_none() && operations::admin(),
+                "Operator access required"
+            );
+            ensure!(
+                args.as_object().is_some_and(|obj| obj.len() == 1),
+                "readiness.get accepts only action"
+            );
+            return Ok(crate::readiness::report());
+        }
         if let Some(proposal) =
             approval::gate(Some(runs), project, access, &action, &mut args).await?
         {

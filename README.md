@@ -19,7 +19,7 @@ Pipelark checks for stale edits and holds interrupted scheduled runs for review.
 [Webhooks](docs/webhooks.md) · [Git sync](#ship-pipeline-changes-without-redeploying) · [Docker](docs/deployment.md) · [AWS Fargate](docs/ecs.md) ·
 [Coming from Mage](#coming-from-mage) · [Contribute](#contributing)
 
-> **Beta 14** · Start with the included demo or a disposable project.
+> **Beta 17** · Start with the included demo or a disposable project.
 > Native [schedules](docs/teams.md#manage-a-local-schedule) require one scheduler
 > per workspace. Starts wait up to 24 hours for a busy pipeline or worker,
 > then expire. Keep production schedules on their existing runner while
@@ -59,10 +59,18 @@ Upgrade all controllers and workers together. Finish batches with cached checkpo
 before upgrading. Earlier versions ignore maintenance and cannot read the new cache
 settings. Keep external triggers stopped during rollback.
 
-## New in Beta 14
+## New in Beta 17
 
-[Download Beta 14](https://github.com/gbretas/pipelark/releases/tag/v0.1.0-beta.14) or [build from source](#build-from-source).
-Check your installation with `pipelark --version`. It should print `pipelark 0.1.0-beta.14`.
+[Build from source](#build-from-source) and check for `pipelark 0.1.0-beta.17` with `pipelark --version`.
+
+| Before switching schedulers | Where to look | What remains to verify |
+| --- | --- | --- |
+| Check the controller | Run `pipelark readiness --json` in its environment, open Migration Center or use [MCP](docs/agents.md) | The report checks configuration. Review warnings even if `blocked` is false. |
+| Find incompatible pipelines | Filter blocked pipelines in Migration Center | Inspect live triggers separately from files in Git. |
+| Compare outputs | Open a [Shadow Mode](docs/shadow.md) or parity JSON report in Migration Center. The file stays in your browser. | Compare every exporter on the same input snapshot using [the migration gate](docs/migration-gate.md). |
+| Investigate an interruption | [Review runs in a verified backup](docs/recovery.md) | Check the destination before retrying. A stopped worker may have committed a write. |
+
+## Earlier features
 
 | When this happens | Beta 14 can | Know the limit |
 | --- | --- | --- |

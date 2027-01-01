@@ -191,10 +191,23 @@ same actions and input fields. The following switches are independent.
 - `PIPELARK_MCP_WRITE=1` enables source access and edits. With live controls
   it also permits creating local pipelines. Git writes require the separate
   publishing switch and team publish permission.
-- `PIPELARK_MCP_ADMIN=1` adds connection checks, alerts, SSH identities and Git refresh to live
-  controls for single-operator installations only. Enabling this trusts the
-  agent to register remote workers and change notification destinations.
+- `PIPELARK_MCP_ADMIN=1` adds readiness, connection checks, alerts, SSH identities
+  and Git refresh to live controls for single-operator installations only.
+  Enabling this trusts the agent to register remote workers and change
+  notification destinations.
   Private keys and delivery passwords stay on the controller.
+
+### Inspect controller readiness
+
+On a single-operator Studio with both `PIPELARK_MCP_OPERATE=1` and
+`PIPELARK_MCP_ADMIN=1`, send only `{"action":"readiness.get"}` to `execute`.
+This read-only check inspects the controller configuration without contacting
+services or running pipelines. It is unavailable in recovery mode or with a
+team access file.
+
+Review each entry in `checks` for its `id`, `status` and `message`. A status
+of `block` sets `blocked` to true. A false value can still include warnings
+and does not confirm service availability or authorize a cutover.
 
 ## Edit a block
 

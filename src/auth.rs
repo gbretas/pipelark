@@ -218,6 +218,7 @@ pub async fn guard(
                 "GET",
                 "/"
                 | "/api/inspect"
+                | "/api/readiness"
                 | "/api/history"
                 | "/api/runs/active"
                 | "/api/maintenance"

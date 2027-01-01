@@ -318,6 +318,13 @@ pub fn scope(data: &mut serde_json::Value, access: &Access) {
     }
 }
 
+async fn readiness(access: Option<Extension<Access>>) -> Response {
+    if access.is_some() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    axum::Json(crate::readiness::report()).into_response()
+}
+
 async fn inspect(access: Option<Extension<Access>>, State((project, _)): State<App>) -> Response {
     respond(
         inventory::inventory(&project.root, project.runtime == "native").map(|mut data| {
@@ -594,7 +601,13 @@ fn page() -> String {
                 include_str!("costs.js"),
                 include_str!("advisor.js"),
                 include_str!("calendar_view.js"),
-                include_str!("compare.js")
+                concat!(
+                    include_str!("compare.js"),
+                    "\n",
+                    include_str!("readiness.js"),
+                    "\n",
+                    include_str!("shadow_review.js")
+                )
             ),
             1,
         )
@@ -715,6 +728,7 @@ pub async fn serve(project: Project) -> Result<()> {
                 },
             ),
         )
+        .route("/api/readiness", get(readiness))
         .route("/api/inspect", get(inspect))
         .route("/api/report/{id}/{report}", get(crate::reports::http))
         .route("/api/check", post(check))

@@ -17,6 +17,7 @@ Projects
   preview <project> <revision | --branch name>  Open a private Studio snapshot
   approvals | approve <id> | reject <id>  Review MCP proposals
   audit [limit]          Read the local audit trail
+  readiness [--json]     Inspect local configuration without contacting services
   migration-gate <project> <manifest>  Check offline migration evidence
   recovery --help        Back up, verify, rehearse or restore offline state
   checkpoint <directory> <pipeline> <batch>  Inspect a batch without resuming
@@ -169,6 +170,17 @@ pub fn parse(args: Vec<String>) -> Result<Option<Vec<String>>> {
             "{:#}",
             serde_json::json!({"mcpServers":{"pipelark":{"url":"http://127.0.0.1:7788/mcp"}}})
         );
+        return Ok(None);
+    }
+    if args.first().is_some_and(|arg| arg == "readiness") {
+        match &args[1..] {
+            [] => println!("{:#}", crate::readiness::report()),
+            [flag] if flag == "--json" => println!("{}", crate::readiness::report()),
+            [flag] if matches!(flag.as_str(), "-h" | "--help") => println!(
+                "pipelark readiness [--json]\nInspect local configuration. Check blocked before proceeding."
+            ),
+            _ => bail!("Usage: pipelark readiness [--json]"),
+        }
         return Ok(None);
     }
     let mut words = Vec::new();

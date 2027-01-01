@@ -29,6 +29,7 @@ mod outbox;
 mod plan;
 mod preview;
 mod publish;
+mod readiness;
 mod reports;
 mod runs;
 mod schedule;

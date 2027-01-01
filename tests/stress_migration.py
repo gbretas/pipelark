@@ -1,8 +1,9 @@
-"""Rounds 96–115. Assess synthetic Mage exports and run only local Python ports."""
+"""Rounds 96–115 and the offline gate. Assess synthetic Mage exports and run only local Python ports."""
 
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -338,6 +339,10 @@ def exercise(home, number):
         port()
         return 'renamed pipeline reconciled with its directory'
 
+    if number == 'offline-gate':
+        save()
+        return offline_gate(home, root, env)
+
     assert number == 115
     save()
     for i in range(200):
@@ -365,9 +370,80 @@ def exercise(home, number):
     return '201 pipelines, 151 static, 50 streaming, 40 trigger files, shared blocks'
 
 
+def offline_gate(home, root, env):
+    exports = home / 'exports'
+    exports.mkdir()
+    manifest = exports / 'gate.json'
+    batch = exports / 'batch.json'
+    mage, candidate = exports / 'mage.jsonl', exports / 'candidate.jsonl'
+    pair = dict(mage=mage.name, pipelark=candidate.name, key=['id'], allow_empty=True)
+    selected = dict(id='daily_stock', checks={'publish': [1]})
+    gate = dict(format='pipelark-migration-gate-v1', parity=batch.name, pipelines=[selected])
+    manifest.write_text(json.dumps(gate))
+    batch.write_text(json.dumps(dict(format='pipelark-parity-v1', checks=[pair])))
+
+    def check(code, reason=None):
+        result = subprocess.run([BIN, 'migration-gate', root, manifest], cwd=home, env=env,
+                                text=True, capture_output=True, timeout=30)
+        report = json.loads(result.stdout)
+        assert result.returncode == code and report['status'] == ('ready', 'blocked', 'error')[code], report
+        assert not (root / 'result.json').exists()
+        assert all(name not in result.stdout for name in ('daily_stock', 'publish', 'private-id', str(home)))
+        if 'error' in report:
+            assert report['error'] == reason, report
+        else:
+            assert report['pipelines'][0]['reasons'] == ([reason] if reason else []), report
+
+    mage.write_text('{"id":"private-id"}\n')
+    check(2, 'parity_error')
+    candidate.write_text('{"id":"other"}\n')
+    check(1, 'parity_different')
+    candidate.write_text(mage.read_text())
+    check(0)
+
+    # Exercise malformed subprocess output with a fresh comparison as the control.
+    module = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/migration_gate.py'))
+    report = json.loads(subprocess.check_output([BIN, 'parity', batch], cwd=home, env=env, timeout=30))
+    module['validate_parity'](0, report)
+    comparison, = report['checks']
+    invalid = [
+        (2, {}), (0, {'status': 'different'}), (0, {'total': 2}),
+        (0, {'summary': {'match': True, 'different': 0, 'error': 0}}),
+    ]
+    for patch in [
+        {'status': 'unknown'}, {'index': 2}, {'candidate': {}},
+        {'candidate': {'rows': 2, 'null_fields': 0}},
+        {'baseline': {'rows': -1, 'null_fields': 0}},
+        {'missing_keys': 1}, {'changed_keys': False},
+    ]:
+        invalid.append((0, {'checks': [comparison | patch]}))
+    for code, changes in invalid:
+        try:
+            module['validate_parity'](code, report | changes)
+        except module['GateError'] as error:
+            assert str(error) == 'parity_failed'
+        else:
+            raise AssertionError((code, changes))
+
+    selected['checks'] = {'units': [1]}
+    manifest.write_text(json.dumps(gate))
+    check(1, 'exporter_not_covered')
+    selected['checks'] = {'publish': [1, 2]}
+    manifest.write_text(json.dumps(gate))
+    check(2, 'checks_not_assigned')
+    selected['checks'] = {'publish': [1]}
+    manifest.write_text(json.dumps(gate))
+    mage.write_text('')
+    candidate.write_text('')
+    check(1, 'no_rows_compared')
+    batch.unlink()
+    check(2, 'parity_failed')
+    return 'offline migration gate checks exporter coverage, missing files, differences and empty pairs'
+
+
 if __name__ == '__main__':
     failures = []
-    for number in range(96, 116):
+    for number in (*range(96, 116), 'offline-gate'):
         start = monotonic()
         try:
             with TemporaryDirectory(prefix='migration-') as tmp:
