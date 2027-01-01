@@ -224,6 +224,70 @@ def verify(root, pin):
     return manifest, checksum
 
 
+def review_history(events):
+    # Each project file is newest first. Consume each later outcome at most once.
+    outcomes = {}
+    for index, event in enumerate(events):
+        state = event.get("state")
+        pipeline, partition = event.get("pipeline"), event.get("partition")
+        started, minute = event.get("started_ms"), event.get("scheduled_minute")
+        if (not isinstance(pipeline, str) or not pipeline or not isinstance(partition, str)
+                or type(started) is not int or started < 0
+                or (minute is not None and type(minute) is not int)):
+            yield index, "unmatched_metadata"
+            continue
+        key = pipeline, partition, started, minute
+        if state in ("completed", "failed", "cancelled"):
+            outcomes[key] = outcomes.get(key, 0) + 1
+            if state != "completed":
+                yield index, state
+        elif state == "running":
+            if outcomes.get(key, 0):
+                outcomes[key] -= 1
+            else:
+                yield index, "missing_outcome"
+        else:
+            yield index, "unknown_state"
+
+
+def review_runs(root, manifest):
+    parts = manifest["parts"]
+    findings = []
+    if "history" in parts:
+        for name in sorted(parts["history"]):
+            if "/" in name or not name.endswith(".json") or not parts["history"][name]:
+                continue
+            events = json.loads((root / "history" / name).read_bytes())
+            for index, reason in review_history(events):
+                findings.append({"history_file": name, "event_index": index, "reason": reason})
+    if "schedules" in parts:
+        schedules = json.loads((root / "schedules" / manifest["schedule_file"]).read_bytes())
+        for pipeline, settings in schedules.items():
+            queue = settings.get("queue", {}) if isinstance(settings, dict) else None
+            if not isinstance(queue, dict):
+                findings.append({"pipeline": pipeline, "reason": "unknown_queue"})
+                continue
+            minute = queue.get("last_uncertain")
+            if type(minute) is int:
+                findings.append({"pipeline": pipeline, "reason": "uncertain_minute",
+                                 "scheduled_minute": minute})
+            elif minute is not None:
+                findings.append({"pipeline": pipeline, "reason": "unknown_queue"})
+
+    steps = ["Keep admission blocked. Confirm old workers and database sessions cannot commit.",
+             "Compare retained history and claims with current destination receipts by partition."]
+    missing = sorted({"history", "schedules"} - parts.keys())
+    reasons = {item["reason"] for item in findings}
+    if missing or reasons & {"unknown_state", "unmatched_metadata", "unknown_queue"}:
+        steps.append("Recover missing or ambiguous evidence from the original controller and audit trail.")
+    if reasons & {"uncertain_minute", "unknown_queue"}:
+        steps.append("Keep holds in place. Inspect schedules.get and pending starts before any release.")
+    steps.append("Do not replay confirmed writes. Resolve partial or unknown writes with the owner "
+                 "before approving any replay.")
+    return {"missing_components": missing,
+            "findings": findings, "next_steps": steps}
+
+
 def restore(root, manifest, destination):
     target = reserve(destination, [root])
     for name, expected in manifest["parts"].items():
@@ -261,6 +325,9 @@ def main():
         command = commands.add_parser(action, allow_abbrev=False, help=text)
         command.add_argument("snapshot", type=Path)
         command.add_argument("--sha256", help="expected SHA-256 of manifest.json")
+        if action == "verify":
+            command.add_argument("--review-runs", action="store_true",
+                                 help="report possible interruptions and manual reconciliation steps")
         if action == "restore":
             command.add_argument("destination", type=Path, help="new isolated directory")
         if action == "rehearse":
@@ -278,6 +345,8 @@ def main():
                   "parts": sorted(manifest["parts"])}
         if args.action == "rehearse":
             report["restore_seconds"] = rehearse(root, manifest, checksum, args.workdir)
+        if args.action == "verify" and args.review_runs:
+            report["run_review"] = review_runs(root, manifest)
         print(json.dumps(report))
     except FileExistsError:
         sys.exit("Destination already exists. Choose a new directory.")

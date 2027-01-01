@@ -94,6 +94,44 @@ and local history. Without `--sha256` the script trusts the local manifest.
 A matching digest cannot establish freshness, release compatibility or
 successful delivery.
 
+## Review possible interruptions
+
+After an unexpected shutdown, keep admission blocked and inspect a verified
+offline snapshot before restarting any scheduler.
+
+```sh
+pipelark recovery verify "$snapshot" --sha256 "$pin" --review-runs
+```
+
+Exit 0 and `status: ok` mean the snapshot passed verification. **Even an empty
+`run_review.findings` list cannot authorize a restart or replay.** Read
+`run_review.next_steps` and check `missing_components` for omitted history or
+schedules. Consult the original stores separately, including PostgreSQL if
+used. Keep the report private because it can identify pipelines and files.
+
+| Finding | What to check |
+| --- | --- |
+| `missing_outcome` | A start has no matching later result. Confirm the worker and its database sessions can no longer commit. Check the partition for writes made before history stopped. |
+| `failed` or `cancelled` | Inspect the last block and destination receipts. A failure or cancellation can follow a successful external write. |
+| `uncertain_minute` | The saved queue has a `last_uncertain` Unix minute. Keep the hold. Check claims, pending starts and the current review minute in the isolated controller below. |
+| `unmatched_metadata`, `unknown_state` or `unknown_queue` | Resolve incomplete or unfamiliar records against the original controller and audit trail. Keep delivery blocked while evidence is missing. |
+
+For history findings, open `history_file` under the snapshot's `history/`
+and look up the zero-based `event_index` in the original JSON array. Within
+each project file, the scan pairs a `running` event with one newer
+`completed`, `failed` or `cancelled` event by pipeline, partition, start
+millisecond and scheduled minute. It reports all retained failures and
+cancellations, including previously resolved incidents. Retention, missing
+events and stale snapshots can hide work. A saved queue entry alone cannot
+establish whether a worker is still active.
+
+Compare the exact input window and business keys with committed destination
+records. Skip confirmed writes. For partial or uncertain results, reconcile
+with the destination owner. Only consider a separately approved replay after
+confirming the old writer is fenced, the missing work is identified and
+duplicate effects are prevented. Releasing a hold can dispatch other queued
+minutes immediately. This command never releases holds or retries work.
+
 ## Rehearse a restore
 
 Prove regularly that a snapshot restores. This command needs no destination

@@ -141,7 +141,7 @@ async fn respond(
                 "serverInfo": {"name": "pipelark", "version": env!("CARGO_PKG_VERSION")}
             })
         }
-        "tools/list" => crate::code_mode::tools(studio),
+        "tools/list" => crate::code_mode::tools(studio, access),
         // Agents often call an action such as runs.start as if it were a tool.
         "tools/call" if params["name"] != "search" && params["name"] != "execute" => tool_error(
             "Unknown tool. Only search and execute exist. Pass an action such as runs.active to execute as {\"action\":\"runs.active\"}. Call search to list what this server allows.",

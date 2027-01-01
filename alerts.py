@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from datetime import datetime, timezone
 from email.headerregistry import Address
 from email.message import EmailMessage
@@ -93,12 +94,17 @@ def send_email(config, subject, body, alert_id):
         client = smtplib.SMTP_SSL(host, port, timeout=TIMEOUT, context=context)
     else:
         client = smtplib.SMTP(host, port, timeout=TIMEOUT)
-    with client:
+    try:
         if tls == "starttls":
             client.starttls(context=context)
             client.ehlo()
         client.login(user, password)
         client.send_message(message, from_addr=config["from"], to_addrs=[config["to"]])
+        # The relay accepted DATA. A failed QUIT must not trigger a duplicate.
+        with suppress(OSError):
+            client.quit()
+    finally:
+        client.close()
 
 
 def send_sms(config, _subject, body, _alert_id):

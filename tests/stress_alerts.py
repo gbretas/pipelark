@@ -6,6 +6,7 @@ from io import BytesIO, StringIO, TextIOWrapper
 import json
 import os
 from pathlib import Path
+import smtplib
 import ssl
 import sys
 from tempfile import TemporaryDirectory
@@ -48,7 +49,6 @@ def deliveries(smtp, secure, https):
     sms.getresponse.return_value.__enter__.return_value.status = 201
     for i in range(24):
         mail = (secure if i % 2 else smtp).return_value
-        mail.__enter__.return_value = mail
         mail.reset_mock()
         mode = SMTP | {"tls": "tls", "port": 465} if i % 2 else SMTP
         state = ("stalled", "failed", "unknown", "cancelled")[i % 4]
@@ -95,6 +95,17 @@ def failures(smtp, https):
     assert send(config) == 2
     mail.send_message.assert_called_once()
     assert sms.request.call_count == 2
+    # Both SMTP.quit() and the context manager issue QUIT.
+    mail.quit.side_effect = mail.__exit__.side_effect = smtplib.SMTPResponseException(
+        500, b"QUIT failed"
+    )
+    assert send(config) == 2
+    response.status = 201
+    assert send(config) == 0
+    mail.quit.side_effect = mail.__exit__.side_effect = None
+    mail.send_message.side_effect = smtplib.SMTPDataError(550, b"DATA rejected")
+    assert send(config) == 1
+    mail.send_message.side_effect = None
     smtp.reset_mock()
     https.reset_mock()
     assert send({"smtp": SMTP | {"tls": "off"}}) == 1

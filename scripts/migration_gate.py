@@ -11,6 +11,9 @@ import sys
 
 FORMAT = "pipelark-migration-gate-v1"
 PARITY_FORMAT = "pipelark-parity-v1"
+PARITY_CODES = {"match": 0, "different": 1, "error": 2}
+DIFFERENCES = ("missing_keys", "extra_keys", "changed_keys",
+               "baseline_duplicate_keys", "candidate_duplicate_keys")
 MAX_MANIFEST = 1024 * 1024
 EXIT_CODES = {"ready": 0, "blocked": 1, "error": 2}
 
@@ -59,7 +62,7 @@ def read_manifest(path):
     for item in doc["pipelines"]:
         if (not isinstance(item, dict) or item.keys() != {"id", "checks"}
                 or not is_name(item["id"]) or not isinstance(item["checks"], dict)
-                or not item["checks"]):
+                or not item["checks"] or not all(map(is_name, item["checks"]))):
             raise GateError("invalid_manifest")
         names.append(item["id"])
         for numbers in item["checks"].values():
@@ -80,9 +83,46 @@ def run_json(binary, *args):
     try:
         result = subprocess.run([binary, *args], env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        return result.returncode, json.loads(result.stdout)
-    except (OSError, ValueError):
+        return result.returncode, json.loads(result.stdout, object_pairs_hook=unique_object)
+    except (OSError, ValueError, RecursionError):
         return None, None
+
+
+def count(value):
+    return type(value) is int and value >= 0
+
+
+def validate_parity(code, report):
+    # Positions bind comparisons to blocks. Never infer a match from missing fields.
+    if (not isinstance(report, dict) or report.get("format") != PARITY_FORMAT
+            or "error" in report or not isinstance(report.get("checks"), list)
+            or not report["checks"] or not count(report.get("total"))
+            or report["total"] != len(report["checks"])):
+        raise GateError("parity_failed")
+    summary = dict.fromkeys(PARITY_CODES, 0)
+    for index, pair in enumerate(report["checks"], 1):
+        if (not isinstance(pair, dict) or not count(pair.get("index"))
+                or pair["index"] != index):
+            raise GateError("parity_failed")
+        if pair.get("status") == "error":
+            if not isinstance(pair.get("error"), str) or not pair["error"]:
+                raise GateError("parity_failed")
+        else:
+            a, b = pair.get("baseline"), pair.get("candidate")
+            if ("error" in pair or not all(count(pair.get(k)) for k in DIFFERENCES)
+                    or not all(isinstance(side, dict) and count(side.get("rows"))
+                               and count(side.get("null_fields")) for side in (a, b))):
+                raise GateError("parity_failed")
+            different = any(pair[k] for k in DIFFERENCES)
+            if (pair.get("status") != ("different" if different else "match")
+                    or not different and (a["rows"] != b["rows"]
+                                          or a["null_fields"] != b["null_fields"])):
+                raise GateError("parity_failed")
+        summary[pair["status"]] += 1
+    status = max(filter(summary.get, summary), key=PARITY_CODES.get)
+    if (report.get("summary") != summary or not all(map(count, report["summary"].values()))
+            or report.get("status") != status or code != PARITY_CODES[status]):
+        raise GateError("parity_failed")
 
 
 def review(item, row, issues, checks, binary, project):
@@ -102,9 +142,13 @@ def review(item, row, issues, checks, binary, project):
             reasons.append("source_issues")
         code, plan = run_json(binary, "pipelines", "dry-run", "--cwd", project,
                               "--json", "--", item["id"])
-        if code != 0 or plan["executed"] is not False:
+        if (code != 0 or plan["executed"] is not False or plan["pipeline"] != item["id"]
+                or plan["mode"] != "static" or not isinstance(plan["steps"], list)):
             reasons.append("plan_failed")
-        elif len(plan["steps"]) != row["executable_blocks"]:
+        elif (not count(row["executable_blocks"]) or len(plan["steps"]) != row["executable_blocks"]
+              or len({step["uuid"] for step in plan["steps"]}) != len(plan["steps"])
+              or any(not is_name(step["kind"]) or not count(step["order"]) or step["order"] != i
+                     for i, step in enumerate(plan["steps"], 1))):
             reasons.append("plan_changed")
         else:
             declared = [step for step in plan["steps"] if step["kind"] == "data_exporter"]
@@ -140,13 +184,19 @@ def gate(project, manifest, binary):
     if code != 0:
         raise GateError("inventory_failed")
     code, parity = run_json(binary, "parity", str(folder / doc["parity"]))
-    if code not in (0, 1, 2) or parity.get("format") != PARITY_FORMAT or "checks" not in parity:
-        raise GateError("parity_failed")
+    validate_parity(code, parity)
     if assigned != list(range(1, len(parity["checks"]) + 1)):
         raise GateError("checks_not_assigned")
 
     rows = {row["uuid"]: row for row in inventory["pipelines"]}
     issues = inventory["source_issues"]
+    plannable = sum(row["verdict"] == "plannable" for row in rows.values())
+    summary = {"total": len(rows), "plannable": plannable,
+               "not_plannable": len(rows) - plannable, "source_issues": len(issues)}
+    if (len(rows) != len(inventory["pipelines"]) or not isinstance(issues, dict)
+            or issues.keys() - rows.keys() or inventory["summary"] != summary
+            or not all(map(count, inventory["summary"].values()))):
+        raise GateError("inventory_failed")
     results = [
         {"index": index, **review(item, rows.get(item["id"]), issues, parity["checks"],
                                   binary, str(project))}

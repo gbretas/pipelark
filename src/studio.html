@@ -795,8 +795,8 @@ pipelark dev --cwd sales-demo</textarea>
 </dialog>
 <dialog id="migrationDialog" aria-labelledby="migrationTitle">
   <header class="row spread">
-    <h2 id="migrationTitle">Migrate from Mage</h2>
-    <button id="closeMigration" class="icon" aria-label="Close migration assistant"><svg aria-hidden="true"><use href="#close"/></svg></button>
+    <h2 id="migrationTitle">Migration Center</h2>
+    <button id="closeMigration" class="icon" aria-label="Close Migration Center"><svg aria-hidden="true"><use href="#close"/></svg></button>
   </header>
   <div id="migrationBody">
     <span id="migrationStep" class="eyebrow"></span>
@@ -804,19 +804,22 @@ pipelark dev --cwd sales-demo</textarea>
     <div id="migrationError" class="notice" role="alert"></div>
     <div id="migrationStats"></div>
     <section id="migrationSetup">
-      <p>Assess the saved workspace on a copy of your Mage project. The assistant reads metadata without running blocks, moving credentials or changing triggers.</p>
+      <p>Assess the saved workspace on a copy of your Mage project. Studio reads metadata without running blocks, moving credentials or changing triggers.</p>
       <details>
         <summary>Shadow Mode · compare saved exports</summary>
         <p>Run <code>pipelark shadow checks.json day1 day2 &gt; report.json</code> locally. Select the report to inspect differences here. No files are uploaded.</p>
         <input type="file" accept=".json" id="shadowFile" aria-label="Select a shadow report">
         <div id="shadowResult" role="status"></div>
       </details>
+      <div id="shadowReview"></div>
+      <div id="readinessReview"></div>
       <p id="migrationScope"></p>
       <label id="sourceChoice"><input id="migrationCheck" type="checkbox" checked>Check saved block files, Python compilation and SQL aliases.</label>
     </section>
     <section id="migrationReview" hidden>
-      <small id="migrationCoverage"></small>
-      <label><input id="migrationFilter" type="checkbox">Only pipelines with plan or source issues</label>
+      <p>Keep Mage as the only production writer and scheduler until you verify output parity and recovery. Passing static checks does not authorize cutover.</p>
+      <small id="migrationCoverage" role="status"></small>
+      <label><input id="migrationFilter" type="checkbox">Show only blocked pipelines</label>
       <div id="migrationFindings"></div>
     </section>
     <section id="migrationPlan" hidden>
@@ -1510,11 +1513,19 @@ function migrationStats(pipelines) {
     stats.append(cell);
   }
 }
+function migrationCompatibility(p, sourceIssues, checked) {
+  const blockers = [];
+  if (p.verdict !== 'plannable' || p.reason) {
+    blockers.push({type:'plan', reason:p.reason || 'Studio could not build a plan. Review metadata.yaml.'});
+  }
+  for (const {block, reason} of sourceIssues) blockers.push({type:'source', block, reason});
+  return {compatibility:blockers.length ? 'blocked' : checked ? 'checks_passed' : 'plan_only', blockers};
+}
 function renderFindings() {
   const {pipelines, source_check} = migrationScan;
   const list = $('migrationFindings');
-  const issues = pipelines.filter(p => p.reason || p.source_issues.length);
-  $('migrationCoverage').textContent = issues.length + ' of ' + pipelines.length + ' with issues · ' +
+  const issues = pipelines.filter(p => p.blockers.length);
+  $('migrationCoverage').textContent = issues.length + ' of ' + pipelines.length + ' blocked · ' +
     (source_check ? 'Saved sources checked for plannable pipelines.' : 'Plans only. Block files were not checked.');
   list.replaceChildren();
   for (const row of $('migrationFilter').checked ? issues : pipelines) {
@@ -1528,13 +1539,19 @@ function renderFindings() {
       selectPipeline(target, row.source_issues[0]?.block);
     };
     const status = element('span','status');
-    const review = row.reason || row.source_issues.length;
-    status.dataset.state = review ? 'busy' : 'ready';
-    status.textContent = review ? 'Review' : countLabel(row.executable_blocks);
+    const blocked = row.compatibility === 'blocked';
+    status.dataset.state = blocked ? 'failed' : source_check ? 'ready' : 'waiting';
+    status.textContent = blocked ? 'Blocked' : source_check ? 'Static checks passed' : 'Plan only';
     heading.append(link,status);
     item.append(heading);
-    if (row.reason) item.append(element('p','issue',row.reason));
-    for (const issue of row.source_issues) item.append(element('p','issue',issue.block + ' · ' + issue.reason));
+    if (row.verdict === 'plannable') {
+      item.append(element('p','',countLabel(row.executable_blocks) +
+        (source_check ? '' : ' · Run a native source check before migration.')));
+    }
+    for (const blocker of row.blockers) {
+      const title = blocker.type === 'plan' ? 'Plan blocker' : 'Source blocker · ' + blocker.block;
+      item.append(element('p','issue',title + ' · ' + blocker.reason));
+    }
     if (row.triggers_file) item.append(element('p','','triggers.yaml present. Confirm active schedules in Mage.'));
     if (row.exporters_to_review?.length) item.append(element('p','','Verify writes from ' + row.exporters_to_review.join(', ') + '.'));
     list.append(item);
@@ -1584,6 +1601,8 @@ $('openMigration').onclick = () => {
   for (const input of $('migrationPlan').querySelectorAll('input')) input.checked = false;
   migrationStats(inventory.pipelines);
   migration.showModal();
+  if (typeof renderShadowReview === 'function') renderShadowReview(document.getElementById('shadowReview'));
+  if (typeof renderReadiness === 'function') renderReadiness(document.getElementById('readinessReview'));
   migrationPage(0);
 };
 $('migrationNext').onclick = async () => {
@@ -1597,11 +1616,14 @@ $('migrationNext').onclick = async () => {
   try {
     const data = check ? await api('/api/check','POST') : await api('/api/inspect');
     if (migrationScan !== token || !migration.open) return;
-    const pipelines = data.pipelines.map(p => ({
-      uuid:p.uuid, verdict:p.verdict, executable_blocks:p.executable_blocks, reason:p.reason,
-      triggers_file:p.triggers_file, exporters_to_review:check ? p.exporters_to_review ?? [] : null,
-      source_issues:check && Object.hasOwn(data.source_issues,p.uuid) ? data.source_issues[p.uuid] : []
-    }));
+    const pipelines = data.pipelines.map(p => {
+      const source_issues = check && Object.hasOwn(data.source_issues,p.uuid) ? data.source_issues[p.uuid] : [];
+      return {
+        uuid:p.uuid, verdict:p.verdict, executable_blocks:p.executable_blocks, reason:p.reason,
+        triggers_file:p.triggers_file, exporters_to_review:check ? p.exporters_to_review ?? [] : null,
+        source_issues, ...migrationCompatibility(p, source_issues, check)
+      };
+    });
     const limitations = [...(data.limitations || []),
       'Only visible pipelines are included. A trigger file does not confirm an active schedule. Verify credentials, data and replay safety separately.'];
     Object.assign(token, {generated_at:new Date().toISOString(), runtime:inventory.runtime, source_check:!!check,
